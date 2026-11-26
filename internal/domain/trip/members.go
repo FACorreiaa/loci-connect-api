@@ -117,7 +117,7 @@ type MembersRepository interface {
 	// ListWithMember lists userID's own trips and the trips they are a
 	// member of, most recently updated first, with their member role for the
 	// latter.
-	ListWithMember(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error)
+	ListWithMember(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error)
 	// CoPlannersMayApply is the owner's rule for tripID: whether co-planners
 	// may apply suggestions. ErrNotFound when there is no such trip.
 	CoPlannersMayApply(ctx context.Context, tripID uuid.UUID) (bool, error)
@@ -325,10 +325,14 @@ func (r *membersRepository) JoinsSince(ctx context.Context, userID uuid.UUID, si
 	return n, nil
 }
 
-func (r *membersRepository) ListWithMember(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error) {
-	trips, total, err := r.trips.listTrips(ctx,
-		`user_id = $1 OR id IN (SELECT trip_id FROM trip_members WHERE user_id = $1)`,
-		[]any{userID}, limit, offset)
+func (r *membersRepository) ListWithMember(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error) {
+	// Deleted trips are the owner's alone; members never see them.
+	where := `(user_id = $1 OR id IN (SELECT trip_id FROM trip_members WHERE user_id = $1))`
+	if filter == ListDeleted {
+		where = `user_id = $1`
+	}
+	fw, order := filterClause(filter)
+	trips, total, err := r.trips.listTripsOrdered(ctx, where+` AND `+fw, order, []any{userID}, limit, offset)
 	if err != nil {
 		return nil, nil, 0, err
 	}

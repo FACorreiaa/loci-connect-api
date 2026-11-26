@@ -250,6 +250,11 @@ func (r *sharingRepository) ListFollowedTrips(ctx context.Context, following, fr
 // listTrips lists the trips matching where (its arguments are args), most
 // recently updated first, days included, with the total.
 func (r *sharingRepository) listTrips(ctx context.Context, where string, args []any, limit, offset int) ([]*Trip, int, error) {
+	return r.listTripsOrdered(ctx, where, "updated_at DESC", args, limit, offset)
+}
+
+// listTripsOrdered is listTrips with its own ORDER BY expression.
+func (r *sharingRepository) listTripsOrdered(ctx context.Context, where, order string, args []any, limit, offset int) ([]*Trip, int, error) {
 	var total int
 	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trips WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count visible trips: %w", err)
@@ -258,7 +263,7 @@ func (r *sharingRepository) listTrips(ctx context.Context, where string, args []
 	rows, err := r.db.Query(ctx, `
 		SELECT `+tripColumns+` FROM trips
 		WHERE `+where+`
-		ORDER BY updated_at DESC
+		ORDER BY `+order+`
 		LIMIT $`+strconv.Itoa(n+1)+` OFFSET $`+strconv.Itoa(n+2), append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list visible trips: %w", err)

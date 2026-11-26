@@ -212,7 +212,7 @@ func (h *Handler) ListTrips(ctx context.Context, req *connect.Request[tripv1.Lis
 // listWithMember is ListTrips with the trips the caller is a member of mixed
 // in, each marked with the caller's role and, when not theirs, its owner.
 func (h *Handler) listWithMember(ctx context.Context, uid uuid.UUID, page, limit int) (*connect.Response[tripv1.ListTripsResponse], error) {
-	trips, roles, total, err := h.members.ListWithMember(ctx, uid, limit, (page-1)*limit)
+	trips, roles, total, err := h.members.ListWithMember(ctx, uid, ListAll, limit, (page-1)*limit)
 	if err != nil {
 		return nil, toConnectErr(err)
 	}

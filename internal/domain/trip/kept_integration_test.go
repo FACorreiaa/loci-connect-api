@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func keptRepo() Repository {
+func keptRepo() TrackingRepository {
 	return NewRepository(testTripDB, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 

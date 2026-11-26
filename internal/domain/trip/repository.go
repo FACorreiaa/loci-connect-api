@@ -219,6 +219,19 @@ type Repository interface {
 	SetShare(ctx context.Context, id, userID uuid.UUID, isPublic bool, shareCode string) (*Trip, error)
 }
 
+// TrackingRepository is Repository plus the kept/deleted/history methods. It
+// is a separate interface so consumers that only read trips (and their test
+// fakes) need not implement it; NewRepository returns it.
+type TrackingRepository interface {
+	Repository
+	ListTripsFiltered(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, int, error)
+	SetKept(ctx context.Context, id, userID uuid.UUID, kept bool) (*Trip, error)
+	SoftDelete(ctx context.Context, id, userID uuid.UUID) error
+	RestoreDeleted(ctx context.Context, id, userID uuid.UUID) (*Trip, error)
+	ListVersions(ctx context.Context, id, userID uuid.UUID, limit, offset int) ([]TripVersion, int, error)
+	GetVersion(ctx context.Context, id, userID uuid.UUID, version int64) (*Trip, error)
+}
+
 type repository struct {
 	db     *pgxpool.Pool
 	logger *slog.Logger
@@ -237,7 +250,7 @@ func WithFlightLinks(p flights.Provider) RepositoryOption {
 	return func(r *repository) { r.links = p }
 }
 
-func NewRepository(db *pgxpool.Pool, logger *slog.Logger, opts ...RepositoryOption) Repository {
+func NewRepository(db *pgxpool.Pool, logger *slog.Logger, opts ...RepositoryOption) TrackingRepository {
 	r := &repository{db: db, logger: logger.With(slog.String("component", "trip-repository"))}
 	for _, o := range opts {
 		o(r)
@@ -248,7 +261,7 @@ func NewRepository(db *pgxpool.Pool, logger *slog.Logger, opts ...RepositoryOpti
 func (r *repository) GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, error) {
 	row := r.db.QueryRow(ctx, `
 		SELECT `+tripColumns+`
-		FROM trips WHERE id = $1 AND user_id = $2`, id, userID)
+		FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID)
 
 	t, err := scanTrip(row)
 	if err != nil {
@@ -264,16 +277,61 @@ func (r *repository) GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, 
 	return t, nil
 }
 
+// ListFilter selects which of a user's trips a list returns.
+type ListFilter int
+
+const (
+	// ListAll is every trip that is not deleted.
+	ListAll ListFilter = iota
+	// ListKept is the trips the traveller kept, newest kept first.
+	ListKept
+	// ListDrafts is the trips a chat search saved and nobody kept.
+	ListDrafts
+	// ListDeleted is the trips deleted within deletedRetention.
+	ListDeleted
+)
+
+// deletedRetention is how long a soft-deleted trip can still be listed and
+// restored. The purge job reuses it.
+const deletedRetention = 30 * 24 * time.Hour
+
+// filterClause is the SQL predicate and ORDER BY for f over the trips table.
+func filterClause(f ListFilter) (where, order string) {
+	switch f {
+	case ListKept:
+		return "deleted_at IS NULL AND saved_at IS NOT NULL", "saved_at DESC"
+	case ListDrafts:
+		return "deleted_at IS NULL AND saved_at IS NULL", "updated_at DESC"
+	case ListDeleted:
+		return fmt.Sprintf("deleted_at IS NOT NULL AND deleted_at > NOW() - interval '%d seconds'", int(deletedRetention.Seconds())), "deleted_at DESC"
+	default:
+		return "deleted_at IS NULL", "updated_at DESC"
+	}
+}
+
+// TripVersion is one entry of a trip's history.
+type TripVersion struct {
+	Version   int64
+	CreatedAt time.Time
+	Source    string
+	Summary   string
+}
+
 func (r *repository) ListTrips(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, int, error) {
+	return r.ListTripsFiltered(ctx, userID, ListAll, limit, offset)
+}
+
+func (r *repository) ListTripsFiltered(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, int, error) {
+	where, order := filterClause(filter)
 	var total int
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trips WHERE user_id = $1`, userID).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trips WHERE user_id = $1 AND `+where, userID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count trips: %w", err)
 	}
 
 	rows, err := r.db.Query(ctx, `
 		SELECT `+tripColumns+`
-		FROM trips WHERE user_id = $1
-		ORDER BY updated_at DESC
+		FROM trips WHERE user_id = $1 AND `+where+`
+		ORDER BY `+order+`
 		LIMIT $2 OFFSET $3`, userID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list trips: %w", err)
@@ -299,6 +357,111 @@ func (r *repository) ListTrips(ctx context.Context, userID uuid.UUID, limit, off
 		}
 	}
 	return trips, total, nil
+}
+
+// SetKept keeps or un-keeps a trip. It is not an edit: the version does not
+// move and no snapshot is written.
+func (r *repository) SetKept(ctx context.Context, id, userID uuid.UUID, kept bool) (*Trip, error) {
+	ct, err := r.db.Exec(ctx, `
+		UPDATE trips SET saved_at = CASE WHEN $3 THEN COALESCE(saved_at, NOW()) END, updated_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID, kept)
+	if err != nil {
+		return nil, fmt.Errorf("set kept: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return r.GetTrip(ctx, id, userID)
+}
+
+// SoftDelete hides a trip; RestoreDeleted brings it back within deletedRetention.
+func (r *repository) SoftDelete(ctx context.Context, id, userID uuid.UUID) error {
+	ct, err := r.db.Exec(ctx, `
+		UPDATE trips SET deleted_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID)
+	if err != nil {
+		return fmt.Errorf("soft delete trip: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RestoreDeleted undoes SoftDelete for a trip deleted less than
+// deletedRetention ago.
+func (r *repository) RestoreDeleted(ctx context.Context, id, userID uuid.UUID) (*Trip, error) {
+	ct, err := r.db.Exec(ctx, `
+		UPDATE trips SET deleted_at = NULL
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL AND deleted_at > $3`,
+		id, userID, time.Now().Add(-deletedRetention))
+	if err != nil {
+		return nil, fmt.Errorf("restore trip: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return r.GetTrip(ctx, id, userID)
+}
+
+// ownsLiveTrip is ErrNotFound unless userID owns the undeleted trip id.
+func (r *repository) ownsLiveTrip(ctx context.Context, id, userID uuid.UUID) error {
+	var one int
+	err := r.db.QueryRow(ctx, `SELECT 1 FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check trip owner: %w", err)
+	}
+	return nil
+}
+
+// ListVersions is a trip's history, newest first. Owner only.
+func (r *repository) ListVersions(ctx context.Context, id, userID uuid.UUID, limit, offset int) ([]TripVersion, int, error) {
+	if err := r.ownsLiveTrip(ctx, id, userID); err != nil {
+		return nil, 0, err
+	}
+	var total int
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trip_snapshots WHERE trip_id = $1`, id).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count versions: %w", err)
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT version, created_at, source, summary FROM trip_snapshots
+		WHERE trip_id = $1 ORDER BY version DESC LIMIT $2 OFFSET $3`, id, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list versions: %w", err)
+	}
+	defer rows.Close()
+	var out []TripVersion
+	for rows.Next() {
+		var v TripVersion
+		if err := rows.Scan(&v.Version, &v.CreatedAt, &v.Source, &v.Summary); err != nil {
+			return nil, 0, fmt.Errorf("scan version: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, total, rows.Err()
+}
+
+// GetVersion is the trip as it stood at version. Owner only.
+func (r *repository) GetVersion(ctx context.Context, id, userID uuid.UUID, version int64) (*Trip, error) {
+	if err := r.ownsLiveTrip(ctx, id, userID); err != nil {
+		return nil, err
+	}
+	var data []byte
+	err := r.db.QueryRow(ctx, `SELECT data FROM trip_snapshots WHERE trip_id = $1 AND version = $2`, id, version).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get version: %w", err)
+	}
+	var t Trip
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, fmt.Errorf("decode version: %w", err)
+	}
+	return &t, nil
 }
 
 // SaveTrip upserts a trip in a single transaction: it validates the base version,
@@ -1160,7 +1323,7 @@ func (r *repository) LatestForSession(ctx context.Context, userID, sessionID uui
 	var id uuid.UUID
 	err := r.db.QueryRow(ctx, `
 		SELECT t.id FROM trips t
-		WHERE t.user_id = $1
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
 		  AND (t.source_session_id = $2
 		       OR EXISTS (SELECT 1 FROM trip_cities c WHERE c.trip_id = t.id AND c.session_id = $3))
 		ORDER BY t.updated_at DESC LIMIT 1`, userID, sessionID.String(), sessionID).Scan(&id)
