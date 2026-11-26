@@ -129,7 +129,16 @@ func (h *ItineraryHandler) BookmarkItinerary(ctx context.Context, req *connect.R
 	}
 
 	if h.tripsMode() {
-		return h.bookmarkTrip(ctx, userID, domainReq)
+		// An old client must never see an error for Save: a keep failure or
+		// no matching trip falls back to the legacy insert below.
+		id, kerr := h.trips.KeepForBookmark(ctx, userID, domainReq.SessionID, domainReq.PrimaryCityName)
+		if kerr != nil {
+			h.logger.WarnContext(ctx, "could not keep trip for bookmark; using legacy insert", slog.Any("error", kerr))
+		}
+		if kerr == nil && id != nil {
+			msg := "itinerary bookmarked successfully: " + id.String()
+			return connect.NewResponse(&commonpb.Response{Success: true, Message: &msg}), nil
+		}
 	}
 
 	// Call ChatService to save the interaction as an itinerary/bookmark
@@ -318,21 +327,6 @@ func itineraryToProto(in *locitypes.UserSavedItinerary) *itineraryv1.UserSavedIt
 	return out
 }
 
-// bookmarkTrip is BookmarkItinerary in trips mode: keep the matching draft
-// instead of writing a legacy row.
-func (h *ItineraryHandler) bookmarkTrip(ctx context.Context, userID uuid.UUID, req locitypes.BookmarkRequest) (*connect.Response[commonpb.Response], error) {
-	id, err := h.trips.KeepForBookmark(ctx, userID, req.SessionID, req.PrimaryCityName)
-	if err != nil {
-		h.logger.ErrorContext(ctx, "could not keep trip for bookmark", slog.Any("error", err))
-		return nil, connect.NewError(connect.CodeInternal, err)
-	}
-	if id == nil {
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("no trip to bookmark"))
-	}
-	msg := "itinerary bookmarked successfully: " + id.String()
-	return connect.NewResponse(&commonpb.Response{Success: true, Message: &msg}), nil
-}
-
 func (h *ItineraryHandler) listKeptTrips(ctx context.Context, userID uuid.UUID, page, pageSize int) (*connect.Response[itineraryv1.GetUserItinerariesResponse], error) {
 	trips, total, err := h.trips.ListTripsFiltered(ctx, userID, trip.ListKept, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -340,8 +334,29 @@ func (h *ItineraryHandler) listKeptTrips(ctx context.Context, userID uuid.UUID, 
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	out := make([]*itineraryv1.UserSavedItinerary, 0, len(trips))
+	sessions := map[string]bool{}
 	for _, t := range trips {
 		out = append(out, tripToProto(t))
+		if t.SourceSessionID != nil {
+			sessions[*t.SourceSessionID] = true
+		}
+	}
+	// Bookmarks no trip matched stay visible after the kept trips (first page
+	// only), unless a kept trip already covers their session.
+	if page == 1 {
+		legacy, lerr := h.chatService.GetBookmarkedItineraries(ctx, userID, 1, pageSize)
+		if lerr != nil {
+			h.logger.WarnContext(ctx, "could not list legacy bookmarks", slog.Any("error", lerr))
+		} else {
+			for i := range legacy.Itineraries {
+				it := &legacy.Itineraries[i]
+				if it.SessionID != nil && sessions[it.SessionID.String()] {
+					continue
+				}
+				out = append(out, itineraryToProto(it))
+				total++
+			}
+		}
 	}
 	return connect.NewResponse(&itineraryv1.GetUserItinerariesResponse{
 		Itineraries: out,

@@ -38,6 +38,7 @@ type fakeChat struct {
 	saved   []locitypes.BookmarkRequest
 	removed []uuid.UUID
 	listed  int
+	legacy  []locitypes.UserSavedItinerary
 }
 
 func (f *fakeChat) SaveItineraryFromInteraction(_ context.Context, _ uuid.UUID, req locitypes.BookmarkRequest) (uuid.UUID, error) {
@@ -52,7 +53,7 @@ func (f *fakeChat) RemoveItinerary(_ context.Context, _, id uuid.UUID) error {
 
 func (f *fakeChat) GetBookmarkedItineraries(context.Context, uuid.UUID, int, int) (*locitypes.PaginatedUserItinerariesResponse, error) {
 	f.listed++
-	return &locitypes.PaginatedUserItinerariesResponse{}, nil
+	return &locitypes.PaginatedUserItinerariesResponse{Itineraries: f.legacy}, nil
 }
 
 type shimEnv struct {
@@ -156,7 +157,6 @@ func TestTripsModeLists(t *testing.T) {
 	assert.Equal(t, int32(2), it.GetEstimatedDurationDays())
 	assert.Equal(t, "3 stops", it.GetDescription())
 	assert.Empty(t, it.MarkdownContent)
-	assert.Zero(t, e.chat.listed, "the legacy table is not read")
 
 	one, err := e.h.GetItinerary(e.ctx, connect.NewRequest(&itineraryv1.GetItineraryRequest{ItineraryId: kept.ID.String()}))
 	require.NoError(t, err)
@@ -218,4 +218,37 @@ func TestLegacyModeUnchanged(t *testing.T) {
 	assert.Len(t, e.chat.saved, 1)
 	assert.Equal(t, 1, e.chat.listed)
 	assert.Len(t, e.chat.removed, 1)
+}
+
+func TestTripsModeNoMatchFallsBackToLegacy(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	session := uuid.NewString()
+
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "Nowhere", SessionId: &session}))
+	assert.Len(t, e.chat.saved, 1, "an unmatched bookmark still reaches the legacy insert")
+
+	// A matched one does not.
+	d := e.draft(t, "Lisbon", "", 1)
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "Lisbon"}))
+	assert.Len(t, e.chat.saved, 1)
+	got, err := e.repo.GetTrip(e.ctx, d.ID, e.uid)
+	require.NoError(t, err)
+	assert.NotNil(t, got.SavedAt)
+}
+
+func TestTripsModeListIncludesUnmatchedLegacy(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	session := uuid.New()
+	kept := e.draft(t, "Lisbon", session.String(), 1)
+	_, err := e.repo.SetKept(e.ctx, kept.ID, e.uid, true)
+	require.NoError(t, err)
+	orphan := locitypes.UserSavedItinerary{ID: uuid.New(), UserID: e.uid, Title: "Orphan", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	dup := locitypes.UserSavedItinerary{ID: uuid.New(), UserID: e.uid, Title: "Dup", SessionID: &session, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	e.chat.legacy = []locitypes.UserSavedItinerary{orphan, dup}
+
+	resp, err := e.h.GetUserItineraries(e.ctx, connect.NewRequest(&itineraryv1.GetUserItinerariesRequest{}))
+	require.NoError(t, err)
+	require.Len(t, resp.Msg.Itineraries, 2)
+	assert.Equal(t, kept.ID.String(), resp.Msg.Itineraries[0].Id, "kept trips come first")
+	assert.Equal(t, orphan.ID.String(), resp.Msg.Itineraries[1].Id)
 }
