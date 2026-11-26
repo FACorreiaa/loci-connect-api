@@ -2,8 +2,12 @@ package trip
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // The stop edits, as plain functions on a loaded trip. The Connect handler's
@@ -180,4 +184,106 @@ func (s *Service) ReplaceStop(ctx context.Context, userID, tripID uuid.UUID, bas
 
 func (s *Service) MoveStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID, toDayID uuid.UUID, toIndex int) (*Trip, error) {
 	return s.editDays(ctx, userID, tripID, baseVersion, func(t *Trip) error { return moveStop(t, stopID, toDayID, toIndex) })
+}
+
+const maxStopNoteRunes = 2000
+
+func shiftDates(days []TripDay, by int) {
+	for i := range days {
+		if days[i].Date != nil {
+			d := days[i].Date.AddDate(0, 0, by)
+			days[i].Date = &d
+		}
+	}
+}
+
+// addDay inserts an empty day after afterDayID, or appends one. The new day
+// copies its city fields from the day before it and is dated the day after
+// it; every later dated day moves one date later. It has no ID: writeTrip
+// assigns one.
+func addDay(t *Trip, afterDayID *uuid.UUID) (*TripDay, error) {
+	if len(t.Cities) > 1 {
+		return nil, invalid("days of a multi-city trip cannot be added")
+	}
+	at := len(t.Days)
+	if afterDayID != nil {
+		i := dayIndex(t, *afterDayID)
+		if i < 0 {
+			return nil, ErrDayNotFound
+		}
+		at = i + 1
+	}
+	var nd TripDay
+	if at > 0 {
+		prev := t.Days[at-1]
+		nd.CityID, nd.CityName, nd.CityLat, nd.CityLon = prev.CityID, prev.CityName, prev.CityLat, prev.CityLon
+		if prev.Date != nil {
+			d := prev.Date.AddDate(0, 0, 1)
+			nd.Date = &d
+		}
+	}
+	shiftDates(t.Days[at:], 1)
+	t.Days = append(t.Days[:at], append([]TripDay{nd}, t.Days[at:]...)...)
+	for i := range t.Days {
+		t.Days[i].DayNumber = int32(i + 1)
+	}
+	t.dayDelta++
+	return &t.Days[at], nil
+}
+
+// removeDay drops a day and its stops. Later dated days move one date earlier.
+func removeDay(t *Trip, dayID uuid.UUID) error {
+	if len(t.Cities) > 1 {
+		return invalid("days of a multi-city trip cannot be removed")
+	}
+	i := dayIndex(t, dayID)
+	if i < 0 {
+		return ErrDayNotFound
+	}
+	if len(t.Days) <= 1 {
+		return invalid("a trip keeps at least one day")
+	}
+	t.Days = append(t.Days[:i], t.Days[i+1:]...)
+	shiftDates(t.Days[i:], -1)
+	for j := range t.Days {
+		t.Days[j].DayNumber = int32(j + 1)
+	}
+	t.dayDelta--
+	return nil
+}
+
+// setStopNote sets the traveller's own note on a stop. It marks the save as a
+// note change, the only kind that may write a stored user note.
+func setStopNote(t *Trip, stopID uuid.UUID, note string) error {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > maxStopNoteRunes {
+		return invalid("note is longer than %d characters", maxStopNoteRunes)
+	}
+	s, _ := FindStop(t, stopID)
+	if s == nil {
+		return ErrStopNotFound
+	}
+	s.UserNote = note
+	t.ChangeSource = "note"
+	return nil
+}
+
+// followDayCount moves the plan's end date by the edit's change in day count,
+// never before the start date. It shifts rather than recomputes: the date span
+// is not tied to the day count (see applyDates), so a trip may have more dated
+// days than planned ones.
+func followDayCount(ctx context.Context, tx pgx.Tx, t *Trip) error {
+	if t.StartDate == nil || t.EndDate == nil || t.dayDelta == 0 {
+		return nil
+	}
+	start := dateOnly(*t.StartDate)
+	end := dateOnly(*t.EndDate).AddDate(0, 0, t.dayDelta)
+	if end.Before(start) {
+		end = start
+	}
+	if _, err := tx.Exec(ctx, `UPDATE trips SET end_date = $1 WHERE id = $2`, end, t.ID); err != nil {
+		return fmt.Errorf("move end date: %w", err)
+	}
+	t.EndDate = &end
+	return nil
 }

@@ -208,6 +208,10 @@ type Trip struct {
 	ChangeSource  string     `json:"-"`
 	ChangeSummary string     `json:"-"`
 	ActorID       *uuid.UUID `json:"-"`
+
+	// The change in day count made by this edit, used by followDayCount.
+	// Unexported, so it is never marshalled into snapshots.
+	dayDelta int
 }
 
 // Repository persists trips. SaveTrip enforces optimistic concurrency and writes
@@ -599,6 +603,9 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		if err := followDayOne(ctx, tx, t); err != nil {
 			return err
 		}
+		if err := followDayCount(ctx, tx, t); err != nil {
+			return err
+		}
 	}
 
 	// Legs, replace-all like days, and with ids kept the same way: the globe
@@ -631,6 +638,7 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		}
 	}
 
+	t.dayDelta = 0
 	return insertSnapshot(ctx, tx, t)
 }
 

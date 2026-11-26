@@ -177,3 +177,32 @@ func TestVersions(t *testing.T) {
 	_, _, err = repo.ListVersions(ctx, cur.ID, other, 10, 0)
 	assert.ErrorIs(t, err, ErrNotFound)
 }
+
+func TestAddDayMovesEndDate(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	uid := newTripUser(t, "tr-addday-"+uuid.NewString()+"@loci.test")
+	d1 := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	d2 := d1.AddDate(0, 0, 1)
+	saved, err := repo.SaveTrip(ctx, &Trip{
+		UserID: uid, CityName: "Porto", Title: "Porto",
+		Days: []TripDay{{DayNumber: 1, Date: &d1}, {DayNumber: 2, Date: &d2}},
+	}, 0)
+	require.NoError(t, err)
+	_, err = testTripDB.Exec(ctx, `UPDATE trips SET start_date = $1, end_date = $2 WHERE id = $3`, d1, d2, saved.ID)
+	require.NoError(t, err)
+
+	tr, err := repo.GetTrip(ctx, saved.ID, uid)
+	require.NoError(t, err)
+	_, err = addDay(tr, nil)
+	require.NoError(t, err)
+	got, err := repo.SaveTrip(ctx, tr, tr.Version)
+	require.NoError(t, err)
+	require.NotNil(t, got.EndDate)
+	assert.Equal(t, "2026-06-03", got.EndDate.Format("2006-01-02"))
+
+	fresh, err := repo.GetTrip(ctx, saved.ID, uid)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-06-03", fresh.EndDate.Format("2006-01-02"))
+	assert.Len(t, fresh.Days, 3)
+}

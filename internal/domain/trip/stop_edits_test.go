@@ -1,7 +1,9 @@
 package trip
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -83,4 +85,95 @@ func TestAddStopAfter(t *testing.T) {
 	require.Equal(t, []string{"C"}, names(tr.Days[1]), "a refused edit changes nothing")
 
 	require.ErrorIs(t, addStopAfter(tr, uuid.New(), stops[0], TripStop{Name: "X"}), ErrDayNotFound)
+}
+
+func datedTrip(n int) (*Trip, []uuid.UUID) {
+	tr := &Trip{CityName: "Porto"}
+	var ids []uuid.UUID
+	for i := 0; i < n; i++ {
+		d := time.Date(2026, 6, 1+i, 0, 0, 0, 0, time.UTC)
+		id := uuid.New()
+		ids = append(ids, id)
+		tr.Days = append(tr.Days, TripDay{ID: id, DayNumber: int32(i + 1), Date: &d, CityName: "Porto"})
+	}
+	return tr, ids
+}
+
+func dayDates(tr *Trip) []string {
+	out := []string{}
+	for _, d := range tr.Days {
+		if d.Date == nil {
+			out = append(out, "-")
+			continue
+		}
+		out = append(out, d.Date.Format("2006-01-02"))
+	}
+	return out
+}
+
+func TestAddDayAppends(t *testing.T) {
+	tr, _ := datedTrip(2)
+	d, err := addDay(tr, nil)
+	require.NoError(t, err)
+	require.Len(t, tr.Days, 3)
+	for i, day := range tr.Days {
+		require.Equal(t, int32(i+1), day.DayNumber)
+	}
+	require.Equal(t, "2026-06-03", d.Date.Format("2006-01-02"))
+	require.Equal(t, uuid.Nil, d.ID)
+	require.Equal(t, "Porto", d.CityName)
+	require.Empty(t, d.Stops)
+	require.Equal(t, 1, tr.dayDelta)
+}
+
+func TestAddDayAfterShiftsDates(t *testing.T) {
+	tr, ids := datedTrip(2)
+	_, err := addDay(tr, &ids[0])
+	require.NoError(t, err)
+	require.Equal(t, []string{"2026-06-01", "2026-06-02", "2026-06-03"}, dayDates(tr))
+	require.Equal(t, ids[1], tr.Days[2].ID)
+	require.Equal(t, int32(3), tr.Days[2].DayNumber)
+	_, err = addDay(tr, ptr(uuid.New()))
+	require.ErrorIs(t, err, ErrDayNotFound)
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestRemoveDayRenumbers(t *testing.T) {
+	tr, ids := datedTrip(3)
+	require.NoError(t, removeDay(tr, ids[1]))
+	require.Len(t, tr.Days, 2)
+	require.Equal(t, int32(1), tr.Days[0].DayNumber)
+	require.Equal(t, int32(2), tr.Days[1].DayNumber)
+	require.Equal(t, []string{"2026-06-01", "2026-06-02"}, dayDates(tr))
+	require.Equal(t, -1, tr.dayDelta)
+	require.ErrorIs(t, removeDay(tr, uuid.New()), ErrDayNotFound)
+}
+
+func TestRemoveLastDayRefused(t *testing.T) {
+	tr, ids := datedTrip(1)
+	require.ErrorIs(t, removeDay(tr, ids[0]), ErrInvalidEdit)
+	require.Len(t, tr.Days, 1)
+}
+
+func TestDayOpsRefuseMultiCity(t *testing.T) {
+	tr, ids := datedTrip(2)
+	tr.Cities = []TripCity{{CityName: "Porto"}, {CityName: "Lisbon"}}
+	_, err := addDay(tr, nil)
+	require.ErrorIs(t, err, ErrInvalidEdit)
+	require.ErrorIs(t, removeDay(tr, ids[0]), ErrInvalidEdit)
+	require.Len(t, tr.Days, 2)
+}
+
+func TestSetStopNote(t *testing.T) {
+	tr, _, stops := editTrip()
+	require.NoError(t, setStopNote(tr, stops[0], "  ask for the window seat \n"))
+	s, _ := FindStop(tr, stops[0])
+	require.Equal(t, "ask for the window seat", s.UserNote)
+	require.Equal(t, "note", tr.ChangeSource)
+
+	tr, _, stops = editTrip()
+	require.ErrorIs(t, setStopNote(tr, stops[0], strings.Repeat("é", 2001)), ErrInvalidEdit)
+	require.NoError(t, setStopNote(tr, stops[0], strings.Repeat("é", 2000)))
+	require.ErrorIs(t, setStopNote(tr, uuid.New(), "x"), ErrStopNotFound)
 }
