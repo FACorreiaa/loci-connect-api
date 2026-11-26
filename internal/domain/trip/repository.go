@@ -704,7 +704,7 @@ func (r *repository) SetShare(ctx context.Context, id, userID uuid.UUID, isPubli
 	ct, err := r.db.Exec(ctx, `
 		UPDATE trips SET is_public = $1, share_code = COALESCE(share_code, $2), updated_at = NOW(),
 		                 saved_at = COALESCE(saved_at, NOW())
-		WHERE id = $3 AND user_id = $4`, isPublic, shareCode, id, userID)
+		WHERE id = $3 AND user_id = $4 AND deleted_at IS NULL`, isPublic, shareCode, id, userID)
 	if err != nil {
 		return nil, fmt.Errorf("set share: %w", err)
 	}

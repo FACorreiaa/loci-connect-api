@@ -191,7 +191,7 @@ func (r *membersRepository) CoPlannersMayApply(ctx context.Context, tripID uuid.
 }
 
 func (r *membersRepository) SetCoPlannersMayApply(ctx context.Context, tripID uuid.UUID, may bool) error {
-	tag, err := r.db.Exec(ctx, `UPDATE trips SET co_planners_may_apply = $2 WHERE id = $1`, tripID, may)
+	tag, err := r.db.Exec(ctx, `UPDATE trips SET co_planners_may_apply = $2 WHERE id = $1 AND deleted_at IS NULL`, tripID, may)
 	if err != nil {
 		return fmt.Errorf("set trip planning rules: %w", err)
 	}

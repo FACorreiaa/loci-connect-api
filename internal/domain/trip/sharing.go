@@ -190,7 +190,7 @@ func (r *sharingRepository) SetVisibility(ctx context.Context, id, owner uuid.UU
 		    share_code = CASE WHEN $1::smallint = 1 THEN share_code ELSE COALESCE(share_code, $3) END,
 		    saved_at = CASE WHEN $1::smallint <> 1 THEN COALESCE(saved_at, NOW()) ELSE saved_at END,
 		    updated_at = NOW()
-		WHERE id = $4 AND user_id = $5`, vis, shareDetails, code, id, owner)
+		WHERE id = $4 AND user_id = $5 AND deleted_at IS NULL`, vis, shareDetails, code, id, owner)
 	if err != nil {
 		return nil, fmt.Errorf("set visibility: %w", err)
 	}

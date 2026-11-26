@@ -237,3 +237,36 @@ func TestBackfillKeepsWalkedTrip(t *testing.T) {
 	assert.True(t, saved(marked.ID), "trip with a stop mark is kept")
 	assert.True(t, saved(finished.ID), "trip with a finished day is kept")
 }
+
+// A deleted trip takes no writes: sharing it, link-sharing it or changing its
+// planning rules answers NotFound and changes nothing, so a restore brings it
+// back exactly as it was deleted, private and still a draft.
+func TestDeletedTripTakesNoSharingWrites(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := keptRepo()
+	members := NewMembersRepository(testTripDB, log)
+	uid := newTripUser(t, "kept-delwrite-"+uuid.NewString()+"@loci.test")
+	d := newDraft(t, repo, uid)
+	mayBefore, err := members.CoPlannersMayApply(ctx, d.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.SoftDelete(ctx, d.ID, uid))
+
+	_, err = NewSharingRepository(testTripDB, log).SetVisibility(ctx, d.ID, uid, VisibilityLink, true, "c"+uuid.NewString()[:8])
+	assert.ErrorIs(t, err, ErrNotFound)
+	_, err = repo.SetShare(ctx, d.ID, uid, true, "s"+uuid.NewString()[:8])
+	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, members.SetCoPlannersMayApply(ctx, d.ID, !mayBefore), ErrNotFound)
+
+	got, err := repo.RestoreDeleted(ctx, d.ID, uid)
+	require.NoError(t, err)
+	assert.Equal(t, VisibilityPrivate, got.Visibility, "a write to the deleted trip shared it")
+	assert.False(t, got.ShareDetails)
+	assert.False(t, got.IsPublic)
+	assert.Nil(t, got.ShareCode)
+	assert.Nil(t, got.SavedAt, "a write to the deleted trip kept it")
+	mayAfter, err := members.CoPlannersMayApply(ctx, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mayBefore, mayAfter, "a write to the deleted trip changed its planning rules")
+}
