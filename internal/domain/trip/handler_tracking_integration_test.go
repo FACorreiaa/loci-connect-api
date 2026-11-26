@@ -556,3 +556,37 @@ func TestTripFromProtoIgnoresServerOwnedFields(t *testing.T) {
 	assert.Equal(t, "mine", out.GetDays()[0].GetStops()[0].GetUserNote())
 	assert.Nil(t, tripToProto(&Trip{}).SavedAt)
 }
+
+// A restore keeps the notes the stops have now: a stop still on the trip
+// keeps its note, and one the old version brings back has none.
+func TestRestoreKeepsCurrentUserNotes(t *testing.T) {
+	h, repo := trackingHandler()
+	uid := newTripUser(t, "ht-restorenote-"+uuid.NewString()+"@loci.test")
+	v1 := saveTracked(t, repo, uid, []string{"A", "B"}, 0)
+	id := v1.ID.String()
+	stopA := v1.Days[0].Stops[0].ID.String()
+
+	v2, err := h.SetStopNote(as(uid), connect.NewRequest(&tripv1.SetStopNoteRequest{
+		TripId: id, BaseVersion: v1.Version, StopId: stopA, Note: "book ahead",
+	}))
+	require.NoError(t, err)
+
+	v3, err := h.RestoreTripVersion(as(uid), connect.NewRequest(&tripv1.RestoreTripVersionRequest{
+		TripId: id, Version: v1.Version, BaseVersion: v2.Msg.GetVersion(),
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, "book ahead", v3.Msg.GetDays()[0].GetStops()[0].GetUserNote(), "a restore erased a note")
+
+	v4, err := h.RemoveStop(as(uid), connect.NewRequest(&tripv1.RemoveStopRequest{
+		TripId: id, BaseVersion: v3.Msg.GetVersion(), StopId: stopA,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"B"}, stopNames(v4.Msg))
+
+	v5, err := h.RestoreTripVersion(as(uid), connect.NewRequest(&tripv1.RestoreTripVersionRequest{
+		TripId: id, Version: v2.Msg.GetVersion(), BaseVersion: v4.Msg.GetVersion(),
+	}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"A", "B"}, stopNames(v5.Msg))
+	assert.Empty(t, v5.Msg.GetDays()[0].GetStops()[0].GetUserNote(), "a restore brought back a removed stop's old note")
+}
