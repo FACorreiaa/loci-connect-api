@@ -217,6 +217,9 @@ func tripToProto(t *Trip) *tripv1.TripDraft {
 	}
 	p.StartDate = formatOptionalDate(t.StartDate)
 	p.EndDate = formatOptionalDate(t.EndDate)
+	if t.SavedAt != nil {
+		p.SavedAt = timestamppb.New(*t.SavedAt)
+	}
 	for _, s := range t.Stays {
 		p.Stays = append(p.Stays, stayToProto(s))
 	}
@@ -380,6 +383,8 @@ func legToProto(l TripLeg) *tripv1.TripLeg {
 	return pl
 }
 
+// stopFromProto does not read user_note: the server owns it, and only
+// SetStopNote changes it (see carryUserNotes).
 func stopFromProto(ps *tripv1.TripStop) TripStop {
 	s := TripStop{
 		POIID:               ps.GetPoiId(),
@@ -516,6 +521,7 @@ func StopToProto(s TripStop) *tripv1.TripStop {
 		OrderIndex:      s.OrderIndex,
 		Name:            s.Name,
 		Notes:           s.Notes,
+		UserNote:        s.UserNote,
 		StartMinute:     s.StartMinute,
 		DurationMinutes: s.DurationMinutes,
 		BookingUrl:      s.BookingURL,

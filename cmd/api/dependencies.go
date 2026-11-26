@@ -143,6 +143,7 @@ type Dependencies struct {
 	ShareRepo         share.Repository
 	TripRepo          trip.Repository
 	tripSaves         *trip.SaveNotifier
+	tripTracking      trip.TrackingRepository
 	stopCheckRunner   *trip.StopCheckRunner
 	tripPurger        *trip.Purger
 	TravelHistoryRepo travelhistory.Repository
@@ -396,7 +397,12 @@ func (d *Dependencies) initRepositories() error {
 	// Wrapped so the stop checker, built later with the trip handler, hears
 	// about trips the chat pipeline saves and has their checks ready by the
 	// time someone opens them. With checks off the wrapper does nothing.
-	d.tripSaves = trip.NotifyOnSave(trip.NewRepository(d.DB.Pool, d.Logger, trip.WithFlightLinks(d.flightLinks)))
+	//
+	// tripSaves wraps the repository and carries only Repository; the
+	// handler's kept, delete and version reads take the repository itself.
+	// Edits still go through tripSaves, so the save listener hears them.
+	d.tripTracking = trip.NewRepository(d.DB.Pool, d.Logger, trip.WithFlightLinks(d.flightLinks))
+	d.tripSaves = trip.NotifyOnSave(d.tripTracking)
 	d.TripRepo = d.tripSaves
 	d.TravelHistoryRepo = travelhistory.NewRepository(d.DB.Pool, d.Logger)
 	d.PreferenceRecorder = preference.NewRecorder(d.DB.Pool, d.Logger)
@@ -1137,7 +1143,8 @@ func (d *Dependencies) initHandlers() error {
 	d.ShareHandler = share.NewHandler(shareOrigin(d.Config.Server.BaseURL), d.ShareRepo)
 	d.TripHandler = trip.NewHandler(d.TripRepo, d.Config.Server.BaseURL, d.PreferenceRecorder, d.SubscriptionService).
 		WithPlaces(d.POIRepo).
-		WithSessionTrips(trip.NewSessionTrips(d.DB.Pool, d.Logger))
+		WithSessionTrips(trip.NewSessionTrips(d.DB.Pool, d.Logger)).
+		WithTracking(d.tripTracking)
 	if d.DB != nil {
 		d.tripPurger = trip.NewPurger(d.DB.Pool, pglock.New(d.DB.Pool, trip.PurgerLockKey), d.Logger)
 		d.TripHandler = d.TripHandler.WithChecklist(trip.NewChecklistRepository(d.DB.Pool))

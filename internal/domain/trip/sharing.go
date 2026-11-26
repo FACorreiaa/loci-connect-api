@@ -383,6 +383,7 @@ func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.Pub
 		for _, d := range p.GetDays() {
 			for _, s := range d.GetStops() {
 				s.Notes = ""
+				s.UserNote = ""
 				s.BookingUrl = nil
 			}
 		}
