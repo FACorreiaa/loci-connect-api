@@ -212,6 +212,11 @@ type Trip struct {
 	// The change in day count made by this edit, used by followDayCount.
 	// Unexported, so it is never marshalled into snapshots.
 	dayDelta int
+	// restoreIDs are day and stop ids from one of this trip's own snapshots,
+	// set by a version restore: a day or stop removed since comes back
+	// under its old id. They are server-issued and this trip's alone, and
+	// their rows were deleted, so the ids are free. Per save, like dayDelta.
+	restoreIDs map[uuid.UUID]bool
 }
 
 // Repository persists trips. SaveTrip enforces optimistic concurrency and writes
@@ -578,10 +583,21 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	// but ids survive: a day or stop the client sends back with the id it was
 	// given is re-inserted under that id, so an edit never invalidates what
 	// the clients hold (web's AddToTrip day choice, iOS's reminders keyed by
-	// stop). Only ids this trip owned before the save are honoured.
+	// stop). Only ids this trip owned before the save are honoured, plus,
+	// on a version restore, the ids of that version's own days and stops.
 	owned, err := ownedIDs(ctx, tx, t.ID)
 	if err != nil {
 		return err
+	}
+	keep := owned
+	if len(t.restoreIDs) > 0 {
+		keep = make(map[uuid.UUID]bool, len(owned)+len(t.restoreIDs))
+		for id := range owned {
+			keep[id] = true
+		}
+		for id := range t.restoreIDs {
+			keep[id] = true
+		}
 	}
 	finished, err := finishedDays(ctx, tx, t.ID)
 	if err != nil {
@@ -596,7 +612,7 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	if _, err := tx.Exec(ctx, `DELETE FROM trip_days WHERE trip_id = $1`, t.ID); err != nil {
 		return fmt.Errorf("clear days: %w", err)
 	}
-	if err := insertDays(ctx, tx, t, owned); err != nil {
+	if err := insertDays(ctx, tx, t, keep); err != nil {
 		return err
 	}
 	if err := keepFieldState(ctx, tx, t, finished); err != nil {
@@ -642,6 +658,7 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	}
 
 	t.dayDelta = 0
+	t.restoreIDs = nil
 	return insertSnapshot(ctx, tx, t)
 }
 
@@ -921,7 +938,8 @@ func keepFieldState(ctx context.Context, tx pgx.Tx, t *Trip, finished map[uuid.U
 }
 
 // keepID is the id to insert a day or stop under: the one the client sent
-// back when this trip owned it, otherwise nil for the database to choose.
+// back when this trip owned it (or, on a restore, when the restored version
+// had it), otherwise nil for the database to choose.
 func keepID(id uuid.UUID, owned map[uuid.UUID]bool) *uuid.UUID {
 	if id == uuid.Nil || !owned[id] {
 		return nil

@@ -255,8 +255,10 @@ func (h *Handler) GetTripVersion(ctx context.Context, req *connect.Request[tripv
 }
 
 // RestoreTripVersion makes an old version's days, stops, legs and cities the
-// trip's again, as a new version. Everything else stays as it is now: dates,
-// stays, flights, title, sharing and the traveller's own notes.
+// trip's again, as a new version, under the ids they had in that version.
+// Everything else stays as it is now: dates, stays, flights, title and
+// sharing. A stop still on the trip keeps the note it has now; one the old
+// version brings back has the note it had then.
 func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[tripv1.RestoreTripVersionRequest]) (*connect.Response[tripv1.TripDraft], error) {
 	uid, id, err := h.ownerTarget(ctx, req.Msg.GetTripId())
 	if err != nil {
@@ -275,15 +277,24 @@ func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[t
 		return nil, toConnectErr(err)
 	}
 
-	// The notes are the ones the stops have now. A stop the trip still has
-	// keeps its note (carryUserNotes would too); one that comes back from the
-	// old version comes back without the note it had then.
+	// A stop the trip still has keeps the note it has now (carryUserNotes
+	// would too); one that comes back from the old version comes back with
+	// the note it had then.
 	notes := map[uuid.UUID]string{}
 	for _, d := range cur.Days {
 		for _, s := range d.Stops {
 			notes[s.ID] = s.UserNote
 		}
 	}
+	// The version's own ids, so removed days and stops come back under them.
+	restoreIDs := map[uuid.UUID]bool{}
+	for _, d := range snap.Days {
+		restoreIDs[d.ID] = true
+		for _, s := range d.Stops {
+			restoreIDs[s.ID] = true
+		}
+	}
+	delete(restoreIDs, uuid.Nil)
 	before := len(cur.Days)
 	cur.Days, cur.Legs, cur.Cities = snap.Days, snap.Legs, snap.Cities
 	for di := range cur.Days {
@@ -296,9 +307,12 @@ func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[t
 			d.Date = &date
 		}
 		for si := range d.Stops {
-			d.Stops[si].UserNote = notes[d.Stops[si].ID]
+			if note, ok := notes[d.Stops[si].ID]; ok {
+				d.Stops[si].UserNote = note
+			}
 		}
 	}
+	cur.restoreIDs = restoreIDs
 	cur.dayDelta = len(snap.Days) - before
 	cur.ChangeSource = "restore"
 	cur.ChangeSummary = fmt.Sprintf("Restored version %d", req.Msg.GetVersion())

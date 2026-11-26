@@ -558,7 +558,8 @@ func TestTripFromProtoIgnoresServerOwnedFields(t *testing.T) {
 }
 
 // A restore keeps the notes the stops have now: a stop still on the trip
-// keeps its note, and one the old version brings back has none.
+// keeps its note, and one the old version brings back comes back with the
+// note it had in that version, under its old id.
 func TestRestoreKeepsCurrentUserNotes(t *testing.T) {
 	h, repo := trackingHandler()
 	uid := newTripUser(t, "ht-restorenote-"+uuid.NewString()+"@loci.test")
@@ -588,5 +589,62 @@ func TestRestoreKeepsCurrentUserNotes(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, []string{"A", "B"}, stopNames(v5.Msg))
-	assert.Empty(t, v5.Msg.GetDays()[0].GetStops()[0].GetUserNote(), "a restore brought back a removed stop's old note")
+	assert.Equal(t, stopA, v5.Msg.GetDays()[0].GetStops()[0].GetId(), "a removed stop came back under a new id")
+	assert.Equal(t, "book ahead", v5.Msg.GetDays()[0].GetStops()[0].GetUserNote(), "a removed stop came back without its note")
+}
+
+// Restore undoes a removal: a stop removed after v1 comes back from v1 with
+// its v1 id and its v1 note, and so does a removed day with its stops.
+func TestRestoreBringsRemovedStopsBackUnderTheirIDs(t *testing.T) {
+	ctx := context.Background()
+	h, repo := trackingHandler()
+	uid := newTripUser(t, "ht-restoreids-"+uuid.NewString()+"@loci.test")
+
+	v1, err := repo.SaveTrip(ctx, &Trip{
+		UserID: uid, CityName: "Lisbon", Title: "Lisbon", ChangeSource: "note",
+		Days: []TripDay{
+			{DayNumber: 1, Stops: []TripStop{{Name: "A", UserNote: "note A"}, {Name: "B", OrderIndex: 1, UserNote: "note B"}}},
+			{DayNumber: 2, Stops: []TripStop{{Name: "C", UserNote: "note C"}}},
+		},
+	}, 0)
+	require.NoError(t, err)
+	id := v1.ID.String()
+	stopA, stopB, stopC := v1.Days[0].Stops[0].ID, v1.Days[0].Stops[1].ID, v1.Days[1].Stops[0].ID
+	day2 := v1.Days[1].ID
+
+	// v2: B is removed. v3: day 2 (with C) is removed.
+	v2, err := h.RemoveStop(as(uid), connect.NewRequest(&tripv1.RemoveStopRequest{
+		TripId: id, BaseVersion: v1.Version, StopId: stopB.String(),
+	}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"A", "C"}, stopNames(v2.Msg))
+	cur, err := repo.GetTrip(ctx, v1.ID, uid)
+	require.NoError(t, err)
+	cur.Days = cur.Days[:1]
+	cur.ChangeSource = "editor"
+	v3, err := repo.SaveTrip(ctx, cur, cur.Version)
+	require.NoError(t, err)
+	require.Len(t, v3.Days, 1)
+
+	v4, err := h.RestoreTripVersion(as(uid), connect.NewRequest(&tripv1.RestoreTripVersionRequest{
+		TripId: id, Version: v1.Version, BaseVersion: v3.Version,
+	}))
+	require.NoError(t, err)
+	days := v4.Msg.GetDays()
+	require.Len(t, days, 2)
+	require.Len(t, days[0].GetStops(), 2)
+	require.Len(t, days[1].GetStops(), 1)
+	assert.Equal(t, stopA.String(), days[0].GetStops()[0].GetId())
+	assert.Equal(t, "note A", days[0].GetStops()[0].GetUserNote())
+	assert.Equal(t, stopB.String(), days[0].GetStops()[1].GetId(), "the removed stop came back under a new id")
+	assert.Equal(t, "note B", days[0].GetStops()[1].GetUserNote(), "the removed stop came back without its v1 note")
+	assert.Equal(t, day2.String(), days[1].GetId(), "the removed day came back under a new id")
+	assert.Equal(t, stopC.String(), days[1].GetStops()[0].GetId())
+	assert.Equal(t, "note C", days[1].GetStops()[0].GetUserNote())
+
+	// What was read back is what is stored.
+	got, err := repo.GetTrip(ctx, v1.ID, uid)
+	require.NoError(t, err)
+	assert.Equal(t, stopB, got.Days[0].Stops[1].ID)
+	assert.Equal(t, "note B", got.Days[0].Stops[1].UserNote)
 }
