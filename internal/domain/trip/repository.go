@@ -68,6 +68,10 @@ type TripStop struct {
 	// MarkStop). Zero is open; SaveTrip never writes it.
 	Status   int16
 	StatusAt *time.Time
+
+	// UserNote is the traveller's own note on the stop. It is server-owned:
+	// a whole-trip save keeps the stored note unless ChangeSource is "note".
+	UserNote string
 }
 
 // TripDay is one day of a trip.
@@ -190,6 +194,20 @@ type Trip struct {
 	CopiedFromTripID *uuid.UUID
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+
+	// SavedAt is when the trip became kept; nil for a draft a chat search
+	// saved. Read only: the database sets it, the client never writes it.
+	SavedAt *time.Time
+	// DeletedAt is set when the trip is soft-deleted.
+	DeletedAt *time.Time
+
+	// What this save is, for the snapshot it writes and for the kept flag.
+	// ChangeSource is one of "chat", "editor", "restore", "rename",
+	// "assistant" or "note"; empty means "save". Only "chat" leaves a trip a
+	// draft; only "note" may change a stop's stored user note.
+	ChangeSource  string     `json:"-"`
+	ChangeSummary string     `json:"-"`
+	ActorID       *uuid.UUID `json:"-"`
 }
 
 // Repository persists trips. SaveTrip enforces optimistic concurrency and writes
@@ -344,19 +362,19 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		newVersion = 1
 		err = tx.QueryRow(ctx, `
 			INSERT INTO trips (user_id, city_id, city_name, title, constraints, version, source_session_id,
-			                   copied_from_trip_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			RETURNING id, created_at, updated_at, visibility, share_details`,
+			                   copied_from_trip_id, saved_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN NOW() END)
+			RETURNING id, created_at, updated_at, visibility, share_details, saved_at`,
 			t.UserID, t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.SourceSessionID,
-			t.CopiedFromTripID).
-			Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt, &t.Visibility, &t.ShareDetails)
+			t.CopiedFromTripID, t.ChangeSource != "chat").
+			Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt, &t.Visibility, &t.ShareDetails, &t.SavedAt)
 		if err != nil {
 			return fmt.Errorf("insert trip: %w", err)
 		}
 	} else {
 		// Existing trip: lock the row and enforce the base version.
 		var storedVersion int64
-		err = tx.QueryRow(ctx, `SELECT version FROM trips WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+		err = tx.QueryRow(ctx, `SELECT version FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			t.ID, t.UserID).Scan(&storedVersion)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -372,13 +390,14 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		// stored values come back rather than whatever the client sent.
 		err = tx.QueryRow(ctx, `
 			UPDATE trips SET city_id = $1, city_name = $2, title = $3, constraints = $4,
-			                 version = $5, updated_at = NOW()
+			                 version = $5, updated_at = NOW(),
+			                 saved_at = CASE WHEN $7 THEN COALESCE(saved_at, NOW()) ELSE saved_at END
 			WHERE id = $6
 			RETURNING is_public, share_code, visibility, share_details, copied_from_trip_id, created_at, updated_at,
-			          start_date, end_date`,
-			t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.ID).
+			          start_date, end_date, saved_at`,
+			t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.ID, t.ChangeSource != "chat").
 			Scan(&t.IsPublic, &t.ShareCode, &t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.CreatedAt, &t.UpdatedAt,
-				&t.StartDate, &t.EndDate)
+				&t.StartDate, &t.EndDate, &t.SavedAt)
 		if err != nil {
 			return fmt.Errorf("update trip: %w", err)
 		}
@@ -399,6 +418,9 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		return err
 	}
 	if err := carryPins(ctx, tx, t); err != nil {
+		return err
+	}
+	if err := carryUserNotes(ctx, tx, t, owned); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM trip_days WHERE trip_id = $1`, t.ID); err != nil {
@@ -486,17 +508,28 @@ func insertSnapshot(ctx context.Context, tx pgx.Tx, t *Trip) error {
 	if err != nil {
 		return fmt.Errorf("marshal snapshot: %w", err)
 	}
+	source := t.ChangeSource
+	if source == "" {
+		source = "save"
+	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO trip_snapshots (trip_id, version, data) VALUES ($1, $2, $3)`,
-		t.ID, t.Version, snapshotJSON); err != nil {
+		INSERT INTO trip_snapshots (trip_id, version, data, source, summary, actor_id)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		t.ID, t.Version, snapshotJSON, source, t.ChangeSummary, t.ActorID); err != nil {
 		return fmt.Errorf("insert snapshot: %w", err)
+	}
+	// Keep the newest 50 versions of a trip.
+	if _, err := tx.Exec(ctx, `DELETE FROM trip_snapshots WHERE trip_id = $1 AND version <= $2 - 50`,
+		t.ID, t.Version); err != nil {
+		return fmt.Errorf("prune snapshots: %w", err)
 	}
 	return nil
 }
 
 func (r *repository) SetShare(ctx context.Context, id, userID uuid.UUID, isPublic bool, shareCode string) (*Trip, error) {
 	ct, err := r.db.Exec(ctx, `
-		UPDATE trips SET is_public = $1, share_code = COALESCE(share_code, $2), updated_at = NOW()
+		UPDATE trips SET is_public = $1, share_code = COALESCE(share_code, $2), updated_at = NOW(),
+		                 saved_at = COALESCE(saved_at, NOW())
 		WHERE id = $3 AND user_id = $4`, isPublic, shareCode, id, userID)
 	if err != nil {
 		return nil, fmt.Errorf("set share: %w", err)
@@ -620,6 +653,48 @@ func carryPins(ctx context.Context, tx pgx.Tx, t *Trip) error {
 	return nil
 }
 
+// carryUserNotes keeps a stop's stored user note across a save. The note is
+// server-owned: a client that predates it sends none, and its whole-trip save
+// must not erase what the traveller wrote. Only a save with ChangeSource
+// "note" may change it. A stop is matched by an id the trip owned.
+func carryUserNotes(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID]bool) error {
+	if t.ID == uuid.Nil || t.ChangeSource == "note" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT s.id, s.user_note
+		FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
+		WHERE d.trip_id = $1 AND s.user_note <> ''`, t.ID)
+	if err != nil {
+		return fmt.Errorf("stored user notes: %w", err)
+	}
+	defer rows.Close()
+	stored := map[uuid.UUID]string{}
+	for rows.Next() {
+		var (
+			id   uuid.UUID
+			note string
+		)
+		if err := rows.Scan(&id, &note); err != nil {
+			return fmt.Errorf("stored user notes: %w", err)
+		}
+		stored[id] = note
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("stored user notes: %w", err)
+	}
+	for di := range t.Days {
+		for si := range t.Days[di].Stops {
+			s := &t.Days[di].Stops[si]
+			if !owned[s.ID] {
+				continue
+			}
+			s.UserNote = stored[s.ID]
+		}
+	}
+	return nil
+}
+
 // finishedDays is when each finished day of a trip was finished, read before
 // SaveTrip replaces the days.
 func finishedDays(ctx context.Context, tx pgx.Tx, tripID uuid.UUID) (map[uuid.UUID]time.Time, error) {
@@ -714,10 +789,10 @@ func insertDays(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID]boo
 				return fmt.Errorf("marshal recommendation trace: %w", err)
 			}
 			stops.Queue(`
-				INSERT INTO trip_stops (id, day_id, poi_id, order_index, name, start_minute, duration_minutes, notes, booking_url, recommendation_trace, lat, lon, address)
-				VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+				INSERT INTO trip_stops (id, day_id, poi_id, order_index, name, start_minute, duration_minutes, notes, booking_url, recommendation_trace, lat, lon, address, user_note)
+				VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
 				keepID(s.ID, owned), day.ID, s.POIID, s.OrderIndex, s.Name, s.StartMinute, s.DurationMinutes, s.Notes, s.BookingURL, traceJSON,
-				s.Lat, s.Lon, s.Address)
+				s.Lat, s.Lon, s.Address, s.UserNote)
 		}
 	}
 	if stops.Len() == 0 {
@@ -887,7 +962,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 	stopRows, err := r.db.Query(ctx, `
 		SELECT s.id, s.day_id, s.poi_id, s.order_index, s.name, s.start_minute,
 		       s.duration_minutes, s.notes, s.booking_url, s.recommendation_trace,
-		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address
+		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address, s.user_note
 		FROM trip_stops s
 		JOIN trip_days d ON d.id = s.day_id
 		LEFT JOIN trip_stop_marks m ON m.stop_id = s.id
@@ -906,7 +981,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 		)
 		if err := stopRows.Scan(&s.ID, &dayID, &s.POIID, &s.OrderIndex, &s.Name,
 			&s.StartMinute, &s.DurationMinutes, &s.Notes, &s.BookingURL, &traceJSON,
-			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address); err != nil {
+			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address, &s.UserNote); err != nil {
 			return fmt.Errorf("scan stop: %w", err)
 		}
 		if len(traceJSON) > 0 && string(traceJSON) != "null" {
@@ -930,7 +1005,8 @@ type rowScanner interface {
 // tripColumns is what scanTrip reads, in order.
 const tripColumns = `id, user_id, city_id, city_name, title, constraints, version,
 		       source_session_id, is_public, share_code, created_at, updated_at,
-		       visibility, share_details, copied_from_trip_id, start_date, end_date`
+		       visibility, share_details, copied_from_trip_id, start_date, end_date,
+		       saved_at, deleted_at`
 
 func scanTrip(row rowScanner) (*Trip, error) {
 	var (
@@ -939,7 +1015,7 @@ func scanTrip(row rowScanner) (*Trip, error) {
 	)
 	if err := row.Scan(&t.ID, &t.UserID, &t.CityID, &t.CityName, &t.Title, &constraintsJSON,
 		&t.Version, &t.SourceSessionID, &t.IsPublic, &t.ShareCode, &t.CreatedAt, &t.UpdatedAt,
-		&t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.StartDate, &t.EndDate); err != nil {
+		&t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.StartDate, &t.EndDate, &t.SavedAt, &t.DeletedAt); err != nil {
 		return nil, err
 	}
 	if len(constraintsJSON) > 0 {

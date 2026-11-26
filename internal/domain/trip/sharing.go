@@ -188,6 +188,7 @@ func (r *sharingRepository) SetVisibility(ctx context.Context, id, owner uuid.UU
 		SET visibility = $1::smallint, share_details = $2,
 		    is_public = ($1::smallint <> 1),
 		    share_code = CASE WHEN $1::smallint = 1 THEN share_code ELSE COALESCE(share_code, $3) END,
+		    saved_at = CASE WHEN $1::smallint <> 1 THEN COALESCE(saved_at, NOW()) ELSE saved_at END,
 		    updated_at = NOW()
 		WHERE id = $4 AND user_id = $5`, vis, shareDetails, code, id, owner)
 	if err != nil {
