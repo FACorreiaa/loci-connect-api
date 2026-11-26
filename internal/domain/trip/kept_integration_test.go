@@ -6,6 +6,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -171,4 +173,67 @@ func TestSnapshotMetaAndPrune(t *testing.T) {
 	assert.Equal(t, "edit", sum)
 	require.NotNil(t, act)
 	assert.Equal(t, actor, *act)
+}
+
+func TestCopyTripDropsOwnersUserNotes(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	owner := newTripUser(t, "kept-copy-o-"+uuid.NewString()+"@loci.test")
+	viewer := newTripUser(t, "kept-copy-v-"+uuid.NewString()+"@loci.test")
+	src, err := repo.SaveTrip(ctx, &Trip{
+		UserID: owner, CityName: "Porto", Title: "Porto", ChangeSource: "note",
+		Days: []TripDay{{DayNumber: 1, Stops: []TripStop{{Name: "Ribeira", UserNote: "secret"}}}},
+	}, 0)
+	require.NoError(t, err)
+	src.ShareDetails = true // even with details shared, user notes stay private
+
+	saved, err := repo.SaveTrip(ctx, copyOf(src, viewer), 0)
+	require.NoError(t, err)
+	got, err := repo.GetTrip(ctx, saved.ID, viewer)
+	require.NoError(t, err)
+	assert.Equal(t, "", got.Days[0].Stops[0].UserNote)
+
+	own, err := repo.SaveTrip(ctx, copyOf(src, owner), 0)
+	require.NoError(t, err)
+	got, err = repo.GetTrip(ctx, own.ID, owner)
+	require.NoError(t, err)
+	assert.Equal(t, "secret", got.Days[0].Stops[0].UserNote)
+}
+
+func TestBackfillKeepsWalkedTrip(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	uid := newTripUser(t, "kept-bf-"+uuid.NewString()+"@loci.test")
+	mk := func() *Trip {
+		sid := uuid.NewString()
+		tr, err := repo.SaveTrip(ctx, &Trip{
+			UserID: uid, CityName: "Porto", Title: "Porto", ChangeSource: "chat", SourceSessionID: &sid,
+			Days: []TripDay{{DayNumber: 1, Stops: []TripStop{{Name: "Ribeira"}}}},
+		}, 0)
+		require.NoError(t, err)
+		require.Nil(t, tr.SavedAt)
+		return tr
+	}
+	untouched, marked, finished := mk(), mk(), mk()
+	_, err := testTripDB.Exec(ctx, `INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, 2)`,
+		marked.Days[0].Stops[0].ID, marked.ID)
+	require.NoError(t, err)
+	_, err = testTripDB.Exec(ctx, `UPDATE trip_days SET completed_at = NOW() WHERE trip_id = $1`, finished.ID)
+	require.NoError(t, err)
+
+	raw, err := os.ReadFile("../../../pkg/db/migrations/0142_trip_kept_backfill.up.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	sql = sql[strings.Index(sql, "UPDATE trips"):strings.Index(sql, "-- +goose StatementEnd")]
+	_, err = testTripDB.Exec(ctx, sql)
+	require.NoError(t, err)
+
+	saved := func(id uuid.UUID) bool {
+		var ok bool
+		require.NoError(t, testTripDB.QueryRow(ctx, `SELECT saved_at IS NOT NULL FROM trips WHERE id = $1`, id).Scan(&ok))
+		return ok
+	}
+	assert.False(t, saved(untouched.ID), "untouched chat draft stays a draft")
+	assert.True(t, saved(marked.ID), "trip with a stop mark is kept")
+	assert.True(t, saved(finished.ID), "trip with a finished day is kept")
 }

@@ -11,6 +11,8 @@ WHERE t.saved_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM trip_stays x WHERE x.trip_id = t.id)
     AND NOT EXISTS (SELECT 1 FROM trip_flights x WHERE x.trip_id = t.id)
     AND NOT EXISTS (SELECT 1 FROM trip_members x WHERE x.trip_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM trip_stop_marks x WHERE x.trip_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM trip_days x WHERE x.trip_id = t.id AND x.completed_at IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM user_saved_itineraries x WHERE x.session_id::text = t.source_session_id)
   );
 -- +goose StatementEnd

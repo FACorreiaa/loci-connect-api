@@ -616,6 +616,10 @@ func copyOf(src *Trip, newOwner uuid.UUID) *Trip {
 			ns := s
 			ns.ID = uuid.Nil
 			ns.RecommendationTrace = nil
+			if src.UserID != newOwner {
+				// A user note is private to the trip's owner, whatever the share settings.
+				ns.UserNote = ""
+			}
 			if !keepDetails {
 				ns.Notes = ""
 				ns.BookingURL = nil
