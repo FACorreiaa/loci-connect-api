@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+
 	recommendationv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/common"
@@ -107,17 +109,15 @@ func buildTripFromCityResponse(cc *common.ChatContext, data *locitypes.AiCityRes
 		pois = assignDaysByChunk(pois, stopsPerDay, 0)
 	}
 
-	title := "Trip"
-	if cc.CityName != "" {
-		title = "Trip to " + cc.CityName
-	}
 	sessionID := cc.SessionID.String()
 
 	t := &trip.Trip{
 		UserID:          cc.UserID,
 		CityName:        cc.CityName,
-		Title:           title,
+		Title:           "Trip",
 		SourceSessionID: &sessionID,
+		// Chat output is a draft until the user keeps it.
+		ChangeSource: "chat",
 	}
 
 	// Indices, not pointers: appending to t.Days reallocates it, and a pointer
@@ -141,7 +141,20 @@ func buildTripFromCityResponse(cc *common.ChatContext, data *locitypes.AiCityRes
 			),
 		})
 	}
+	t.Title = chatTripTitle(cc.CityName, len(t.Days))
 	return t
+}
+
+// chatTripTitle names an auto-saved trip "<City> · N days" (middle dot), or
+// plain "Trip" when no city is known.
+func chatTripTitle(city string, days int) string {
+	if city == "" {
+		return "Trip"
+	}
+	if days == 1 {
+		return city + " · 1 day"
+	}
+	return fmt.Sprintf("%s · %d days", city, days)
 }
 
 func recommendationTraceForTripStop(

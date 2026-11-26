@@ -360,6 +360,7 @@ func mergeStopTrips(userID uuid.UUID, r *multiCityRoute, perStop []*trip.Trip) *
 		CityName:        r.Stops[0].CityName,
 		Title:           strings.Join(names, " + "),
 		SourceSessionID: &source,
+		ChangeSource:    "chat",
 	}
 	if r.Stops[0].CityID != uuid.Nil {
 		id := r.Stops[0].CityID
