@@ -1,0 +1,221 @@
+//go:build integration
+
+package handler
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	itineraryv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/itinerary"
+
+	chatservice "github.com/FACorreiaa/loci-connect-api/internal/domain/chat/service"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
+	"github.com/FACorreiaa/loci-connect-api/internal/testsupport"
+	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
+	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
+)
+
+var shimDB *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	shimDB = testsupport.MustPool()
+	os.Exit(m.Run())
+}
+
+// fakeChat records the legacy calls; the rest of the interface is nil.
+type fakeChat struct {
+	chatservice.LlmInteractiontService
+	saved   []locitypes.BookmarkRequest
+	removed []uuid.UUID
+	listed  int
+}
+
+func (f *fakeChat) SaveItineraryFromInteraction(_ context.Context, _ uuid.UUID, req locitypes.BookmarkRequest) (uuid.UUID, error) {
+	f.saved = append(f.saved, req)
+	return uuid.New(), nil
+}
+
+func (f *fakeChat) RemoveItinerary(_ context.Context, _, id uuid.UUID) error {
+	f.removed = append(f.removed, id)
+	return nil
+}
+
+func (f *fakeChat) GetBookmarkedItineraries(context.Context, uuid.UUID, int, int) (*locitypes.PaginatedUserItinerariesResponse, error) {
+	f.listed++
+	return &locitypes.PaginatedUserItinerariesResponse{}, nil
+}
+
+type shimEnv struct {
+	repo trip.TrackingRepository
+	chat *fakeChat
+	h    *ItineraryHandler
+	uid  uuid.UUID
+	ctx  context.Context
+}
+
+func newShimEnv(t *testing.T, mode string) *shimEnv {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	uid := uuid.New()
+	_, err := shimDB.Exec(context.Background(), "INSERT INTO users (id, email) VALUES ($1, $2)", uid, "shim-"+uid.String()+"@loci.test")
+	require.NoError(t, err)
+	repo := trip.NewRepository(shimDB, log)
+	chat := &fakeChat{}
+	h := NewItineraryHandler(nil, chat, log).WithTrips(repo, mode)
+	return &shimEnv{
+		repo: repo, chat: chat, h: h, uid: uid,
+		ctx: context.WithValue(context.Background(), interceptors.UserIDKey, uid.String()),
+	}
+}
+
+func (e *shimEnv) draft(t *testing.T, city, session string, stops int) *trip.Trip {
+	t.Helper()
+	var s []trip.TripStop
+	for i := 0; i < stops; i++ {
+		s = append(s, trip.TripStop{Name: "Stop", OrderIndex: int32(i)})
+	}
+	src := &session
+	if session == "" {
+		src = nil
+	}
+	got, err := e.repo.SaveTrip(e.ctx, &trip.Trip{
+		UserID: e.uid, CityName: city, Title: city + " trip", SourceSessionID: src,
+		ChangeSource: "chat",
+		Days:         []trip.TripDay{{DayNumber: 1, CityName: city, Stops: s}, {DayNumber: 2, CityName: city}},
+	}, 0)
+	require.NoError(t, err)
+	require.Nil(t, got.SavedAt)
+	return got
+}
+
+func (e *shimEnv) bookmark(t *testing.T, req *itineraryv1.BookmarkRequest) error {
+	t.Helper()
+	_, err := e.h.BookmarkItinerary(e.ctx, connect.NewRequest(req))
+	return err
+}
+
+func TestDualWriteKeepsSessionTrip(t *testing.T) {
+	e := newShimEnv(t, "dual")
+	session := uuid.NewString()
+	d := e.draft(t, "Lisbon", session, 2)
+
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "Lisbon", SessionId: &session}))
+
+	got, err := e.repo.GetTrip(e.ctx, d.ID, e.uid)
+	require.NoError(t, err)
+	assert.NotNil(t, got.SavedAt)
+	assert.Len(t, e.chat.saved, 1, "the legacy write still happens")
+}
+
+func TestDualWriteCityFallback(t *testing.T) {
+	e := newShimEnv(t, "dual")
+	recent := e.draft(t, "Porto", "", 1)
+	old := e.draft(t, "Madrid", "", 1)
+	_, err := shimDB.Exec(e.ctx, `UPDATE trips SET updated_at = $2 WHERE id = $1`, recent.ID, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	_, err = shimDB.Exec(e.ctx, `UPDATE trips SET updated_at = $2 WHERE id = $1`, old.ID, time.Now().Add(-48*time.Hour))
+	require.NoError(t, err)
+
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "porto"}))
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "Madrid"}))
+
+	got, err := e.repo.GetTrip(e.ctx, recent.ID, e.uid)
+	require.NoError(t, err)
+	assert.NotNil(t, got.SavedAt, "a draft from 1h ago is kept, case-insensitively")
+	got, err = e.repo.GetTrip(e.ctx, old.ID, e.uid)
+	require.NoError(t, err)
+	assert.Nil(t, got.SavedAt, "a draft from 48h ago is not")
+	assert.Len(t, e.chat.saved, 2, "no match never fails the legacy bookmark")
+}
+
+func TestTripsModeLists(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	session := uuid.NewString()
+	kept := e.draft(t, "Lisbon", session, 3)
+	_, err := e.repo.SetKept(e.ctx, kept.ID, e.uid, true)
+	require.NoError(t, err)
+	e.draft(t, "Porto", "", 1) // stays a draft
+
+	resp, err := e.h.GetUserItineraries(e.ctx, connect.NewRequest(&itineraryv1.GetUserItinerariesRequest{}))
+	require.NoError(t, err)
+	require.Len(t, resp.Msg.Itineraries, 1)
+	it := resp.Msg.Itineraries[0]
+	assert.Equal(t, kept.ID.String(), it.Id)
+	assert.Equal(t, "Lisbon trip", it.Title)
+	assert.Equal(t, session, it.GetSessionId())
+	assert.Equal(t, int32(2), it.GetEstimatedDurationDays())
+	assert.Equal(t, "3 stops", it.GetDescription())
+	assert.Empty(t, it.MarkdownContent)
+	assert.Zero(t, e.chat.listed, "the legacy table is not read")
+
+	one, err := e.h.GetItinerary(e.ctx, connect.NewRequest(&itineraryv1.GetItineraryRequest{ItineraryId: kept.ID.String()}))
+	require.NoError(t, err)
+	assert.Equal(t, "Lisbon trip", one.Msg.Itinerary.Title)
+
+	draft := e.draft(t, "Faro", "", 1)
+	_, err = e.h.GetItinerary(e.ctx, connect.NewRequest(&itineraryv1.GetItineraryRequest{ItineraryId: draft.ID.String()}))
+	assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+	_, err = e.h.GetItinerary(e.ctx, connect.NewRequest(&itineraryv1.GetItineraryRequest{ItineraryId: uuid.NewString()}))
+	assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+}
+
+func TestTripsModeBookmarkKeepsWithoutLegacyInsert(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	session := uuid.NewString()
+	d := e.draft(t, "Lisbon", session, 1)
+
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "Lisbon", SessionId: &session}))
+
+	got, err := e.repo.GetTrip(e.ctx, d.ID, e.uid)
+	require.NoError(t, err)
+	assert.NotNil(t, got.SavedAt)
+	assert.Empty(t, e.chat.saved)
+}
+
+func TestTripsModeDeleteUnkeeps(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	d := e.draft(t, "Lisbon", "", 1)
+	_, err := e.repo.SetKept(e.ctx, d.ID, e.uid, true)
+	require.NoError(t, err)
+
+	_, err = e.h.DeleteBookmark(e.ctx, connect.NewRequest(&itineraryv1.DeleteBookmarkRequest{ItineraryId: d.ID.String()}))
+	require.NoError(t, err)
+
+	got, err := e.repo.GetTrip(e.ctx, d.ID, e.uid)
+	require.NoError(t, err, "the trip is not deleted")
+	assert.Nil(t, got.SavedAt)
+	assert.Empty(t, e.chat.removed)
+
+	// Like the legacy delete, an unknown id is a quiet success.
+	_, err = e.h.DeleteBookmark(e.ctx, connect.NewRequest(&itineraryv1.DeleteBookmarkRequest{ItineraryId: uuid.NewString()}))
+	assert.NoError(t, err)
+}
+
+func TestLegacyModeUnchanged(t *testing.T) {
+	e := newShimEnv(t, "legacy")
+	session := uuid.NewString()
+	d := e.draft(t, "Lisbon", session, 1)
+
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "x", PrimaryCityName: "Lisbon", SessionId: &session}))
+	_, err := e.h.GetUserItineraries(e.ctx, connect.NewRequest(&itineraryv1.GetUserItinerariesRequest{}))
+	require.NoError(t, err)
+	_, err = e.h.DeleteBookmark(e.ctx, connect.NewRequest(&itineraryv1.DeleteBookmarkRequest{ItineraryId: uuid.NewString()}))
+	require.NoError(t, err)
+
+	got, err := e.repo.GetTrip(e.ctx, d.ID, e.uid)
+	require.NoError(t, err)
+	assert.Nil(t, got.SavedAt, "legacy mode never touches trips")
+	assert.Len(t, e.chat.saved, 1)
+	assert.Equal(t, 1, e.chat.listed)
+	assert.Len(t, e.chat.removed, 1)
+}

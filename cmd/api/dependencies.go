@@ -1101,7 +1101,8 @@ func (d *Dependencies) initHandlers() error {
 		d.GastronomyHandler = gastronomydomain.NewHandler(gen, d.Logger)
 	}
 	d.ItineraryHandler = itineraryhandler.NewItineraryHandler(d.ListSvc, d.ChatService, d.Logger).
-		WithItineraries(d.POIRepo)
+		WithItineraries(d.POIRepo).
+		WithTrips(d.tripTracking, d.Config.BookmarkShimMode)
 	d.ListHandler = itineraryhandler.NewListHandler(d.ListSvc, d.Logger)
 	d.StatisticsHandler = statistics.NewHandler(d.StatisticsSvc, d.Logger)
 	d.RecentsHandler = recents.NewHandler(d.RecentsSvc, d.Logger)

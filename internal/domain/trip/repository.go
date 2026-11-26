@@ -234,6 +234,9 @@ type TrackingRepository interface {
 	RestoreDeleted(ctx context.Context, id, userID uuid.UUID) (*Trip, error)
 	ListVersions(ctx context.Context, id, userID uuid.UUID, limit, offset int) ([]TripVersion, int, error)
 	GetVersion(ctx context.Context, id, userID uuid.UUID, version int64) (*Trip, error)
+	// KeepForBookmark keeps the draft a legacy bookmark call refers to and
+	// returns its id, or nil, nil when there is none.
+	KeepForBookmark(ctx context.Context, userID uuid.UUID, sessionID *uuid.UUID, cityName string) (*uuid.UUID, error)
 }
 
 type repository struct {
@@ -1342,4 +1345,49 @@ func (r *repository) LatestForSession(ctx context.Context, userID, sessionID uui
 		return nil, fmt.Errorf("trip for session: %w", err)
 	}
 	return r.GetTrip(ctx, id, userID)
+}
+
+// bookmarkCityWindow is how recent a draft must be for a bookmark with no
+// session to be matched to it by city name.
+const bookmarkCityWindow = 24 * time.Hour
+
+// KeepForBookmark keeps the trip a legacy BookmarkItinerary call refers to.
+// With a session it is that session's latest trip; otherwise the newest draft
+// for the city edited in the last 24 hours. No match is nil, nil: the caller
+// has nothing to keep, which is not an error.
+func (r *repository) KeepForBookmark(ctx context.Context, userID uuid.UUID, sessionID *uuid.UUID, cityName string) (*uuid.UUID, error) {
+	var id uuid.UUID
+	switch {
+	case sessionID != nil:
+		t, err := r.LatestForSession(ctx, userID, *sessionID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		id = t.ID
+	case strings.TrimSpace(cityName) != "":
+		err := r.db.QueryRow(ctx, `
+			SELECT id FROM trips
+			WHERE user_id = $1 AND saved_at IS NULL AND deleted_at IS NULL
+			  AND lower(city_name) = lower($2) AND updated_at >= $3
+			ORDER BY updated_at DESC LIMIT 1`,
+			userID, strings.TrimSpace(cityName), time.Now().Add(-bookmarkCityWindow)).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("draft for city: %w", err)
+		}
+	default:
+		return nil, nil
+	}
+	if _, err := r.SetKept(ctx, id, userID, true); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &id, nil
 }
