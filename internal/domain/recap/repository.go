@@ -127,6 +127,8 @@ func scanRow(row pgx.Row) (Row, error) {
 	return r, nil
 }
 
+// candidateSelect carries no soft-delete predicate: both callers (Candidates,
+// TripCandidate) add t.deleted_at IS NULL to their WHERE.
 const candidateSelect = `
 	SELECT t.id, t.user_id, COALESCE(up.timezone, 'UTC'), t.start_date, t.end_date,
 	       d.first_day, d.last_day, COALESCE(d.days, 0), COALESCE(d.done, 0), d.last_completed
@@ -150,7 +152,8 @@ func scanCandidate(row pgx.Row) (Candidate, error) {
 
 func (p *pgRepository) Candidates(ctx context.Context, since, until time.Time, limit int) ([]Candidate, error) {
 	rows, err := p.pool.Query(ctx, candidateSelect+`
-	WHERE NOT EXISTS (SELECT 1 FROM recaps r WHERE r.kind = 1 AND r.trip_id = t.id)
+	WHERE t.deleted_at IS NULL
+	  AND NOT EXISTS (SELECT 1 FROM recaps r WHERE r.kind = 1 AND r.trip_id = t.id)
 	  AND (t.end_date BETWEEN $1::date AND $2::date
 	       OR (t.end_date IS NULL AND d.last_day BETWEEN $1 AND $2)
 	       OR d.last_completed >= $1)
@@ -173,7 +176,7 @@ func (p *pgRepository) Candidates(ctx context.Context, since, until time.Time, l
 
 func (p *pgRepository) TripCandidate(ctx context.Context, userID, tripID uuid.UUID) (Candidate, error) {
 	c, err := scanCandidate(p.pool.QueryRow(ctx, candidateSelect+`
-	WHERE t.id = $1 AND t.user_id = $2`, tripID, userID))
+	WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Candidate{}, ErrNotFound
 	}
@@ -433,7 +436,7 @@ func (p *pgRepository) LoadTripFacts(ctx context.Context, userID, tripID uuid.UU
 		FROM trips t
 		JOIN users u ON u.id = t.user_id
 		LEFT JOIN user_progress up ON up.user_id = t.user_id
-		WHERE t.id = $1 AND t.user_id = $2`, tripID, userID).
+		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).
 		Scan(&f.Title, &tripCityName, &tripCityID, &f.Timezone, &f.Owner.DisplayName, &f.Owner.AvatarURL)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -788,7 +791,7 @@ func (p *pgRepository) loadFriends(ctx context.Context, f *TripFacts) error {
 		WHERE fr.user_id = $1
 		  AND EXISTS (
 			SELECT 1 FROM trips t2
-			WHERE t2.user_id = fr.friend_id AND t2.visibility IN ($3, $4)
+			WHERE t2.user_id = fr.friend_id AND t2.deleted_at IS NULL AND t2.visibility IN ($3, $4)
 			  AND (lower(t2.city_name) = lower($2)
 			       OR EXISTS (SELECT 1 FROM trip_cities c WHERE c.trip_id = t2.id AND lower(c.city_name) = lower($2)))
 		  )

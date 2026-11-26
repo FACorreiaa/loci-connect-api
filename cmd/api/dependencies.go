@@ -144,6 +144,7 @@ type Dependencies struct {
 	TripRepo          trip.Repository
 	tripSaves         *trip.SaveNotifier
 	stopCheckRunner   *trip.StopCheckRunner
+	tripPurger        *trip.Purger
 	TravelHistoryRepo travelhistory.Repository
 	// RunStore backs the cap interceptor and the run-status/notification RPCs.
 	RunStore runs.Store
@@ -856,6 +857,15 @@ func (d *Dependencies) RunField(ctx context.Context) error {
 	return d.fieldRunner.Run(ctx)
 }
 
+// RunTripPurger removes trips deleted more than 30 days ago until ctx is
+// cancelled. Returns immediately when there is no database.
+func (d *Dependencies) RunTripPurger(ctx context.Context) error {
+	if d.tripPurger == nil {
+		return nil
+	}
+	return d.tripPurger.Run(ctx)
+}
+
 // RunJournalSweeper cleans up journal photos until ctx is cancelled.
 // Returns immediately when there is no database.
 func (d *Dependencies) RunJournalSweeper(ctx context.Context) error {
@@ -1129,6 +1139,7 @@ func (d *Dependencies) initHandlers() error {
 		WithPlaces(d.POIRepo).
 		WithSessionTrips(trip.NewSessionTrips(d.DB.Pool, d.Logger))
 	if d.DB != nil {
+		d.tripPurger = trip.NewPurger(d.DB.Pool, pglock.New(d.DB.Pool, trip.PurgerLockKey), d.Logger)
 		d.TripHandler = d.TripHandler.WithChecklist(trip.NewChecklistRepository(d.DB.Pool))
 		// Every stop with a poi_id shows the POI's first stored picture, so a
 		// trip claimed from a City Pack keeps the photos the pack showed.

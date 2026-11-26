@@ -156,6 +156,9 @@ func run() error {
 	// Sweep abandoned journal uploads and deleted photos' objects.
 	background.start(ctx, "journal_sweeper", deps.RunJournalSweeper)
 
+	// Purge trips deleted more than 30 days ago.
+	background.start(ctx, "trip_purger", deps.RunTripPurger)
+
 	// Queue, build and announce trip recaps. Returns immediately when off.
 	background.start(ctx, "recaps", deps.RunRecaps)
 

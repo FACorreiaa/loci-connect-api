@@ -100,7 +100,7 @@ var counterSQL = []struct {
 	{CountStops, `SELECT COUNT(*) FROM points_events WHERE user_id = $1 AND kind = 11`},
 	{CountTrips, `SELECT COUNT(*) FROM points_events WHERE user_id = $1 AND kind = 8`},
 	{CountDiaries, `SELECT COUNT(*) FROM trip_day_diaries d JOIN trips t ON t.id = d.trip_id
-		WHERE t.user_id = $1 AND btrim(d.body) <> ''`},
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL AND btrim(d.body) <> ''`},
 	{CountPhotos, `SELECT COUNT(*) FROM trip_photos WHERE user_id = $1 AND status = 'ready'`},
 	{CountReviews, `SELECT COUNT(*) FROM reviews WHERE user_id = $1 AND is_published`},
 	{CountHelpfuls, `SELECT COUNT(*) FROM review_helpfuls h JOIN reviews r ON r.id = h.review_id
@@ -121,10 +121,10 @@ var counterSQL = []struct {
 		WHERE l.user_id = $1 AND (SELECT COUNT(*) FROM list_items i WHERE i.list_id = l.id) >= 5`},
 	// A City Pack claim is a copy too; it counts for Pack Mule, not here.
 	{CountCopied, `SELECT COUNT(*) FROM trips t
-		WHERE t.user_id = $1 AND t.copied_from_trip_id IS NOT NULL
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.copied_from_trip_id IS NOT NULL
 		  AND NOT EXISTS (SELECT 1 FROM bundle_claims b WHERE b.trip_id = t.id)`},
 	{CountCopiedByOthers, `SELECT COUNT(*) FROM trips o JOIN trips c ON c.copied_from_trip_id = o.id
-		WHERE o.user_id = $1 AND c.user_id <> $1
+		WHERE o.user_id = $1 AND o.deleted_at IS NULL AND c.deleted_at IS NULL AND c.user_id <> $1
 		  AND NOT EXISTS (SELECT 1 FROM bundle_claims b WHERE b.trip_id = c.id)`},
 	{CountInvited, `SELECT COUNT(*) FROM users WHERE invited_by_user_id = $1`},
 	{CountFriends, `SELECT COUNT(*) FROM follows a

@@ -201,7 +201,7 @@ func (r *sharingRepository) SetVisibility(ctx context.Context, id, owner uuid.UU
 }
 
 func (r *sharingRepository) loadOne(ctx context.Context, where string, arg any) (*Trip, error) {
-	t, err := scanTrip(r.db.QueryRow(ctx, `SELECT `+tripColumns+` FROM trips WHERE `+where, arg))
+	t, err := scanTrip(r.db.QueryRow(ctx, `SELECT `+tripColumns+` FROM trips WHERE deleted_at IS NULL AND (`+where+`)`, arg))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -250,12 +250,16 @@ func (r *sharingRepository) ListFollowedTrips(ctx context.Context, following, fr
 // listTrips lists the trips matching where (its arguments are args), most
 // recently updated first, days included, with the total.
 func (r *sharingRepository) listTrips(ctx context.Context, where string, args []any, limit, offset int) ([]*Trip, int, error) {
-	return r.listTripsOrdered(ctx, where, "updated_at DESC", args, limit, offset)
+	return r.listTripsOrdered(ctx, `deleted_at IS NULL AND (`+where+`)`, "updated_at DESC", args, limit, offset)
 }
 
-// listTripsOrdered is listTrips with its own ORDER BY expression.
+// listTripsOrdered is listTrips with its own ORDER BY expression. It adds no
+// soft-delete predicate: where must carry one (listTrips adds it, and
+// ListWithMember takes it from filterClause, so ListDeleted can see deleted
+// trips).
 func (r *sharingRepository) listTripsOrdered(ctx context.Context, where, order string, args []any, limit, offset int) ([]*Trip, int, error) {
 	var total int
+	// where carries the soft-delete predicate (see above).
 	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trips WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count visible trips: %w", err)
 	}

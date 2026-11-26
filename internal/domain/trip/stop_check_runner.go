@@ -208,7 +208,7 @@ func (s *upcomingTripStore) Upcoming(ctx context.Context, from, to time.Time, li
 		SELECT t.id, t.user_id
 		FROM trips t
 		JOIN trip_days d ON d.trip_id = t.id
-		WHERE d.date >= $1 AND d.date < $2
+		WHERE t.deleted_at IS NULL AND d.date >= $1 AND d.date < $2
 		GROUP BY t.id, t.user_id
 		ORDER BY MIN(d.date), t.id
 		LIMIT $3`, from, to, limit)

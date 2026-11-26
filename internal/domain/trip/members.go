@@ -180,7 +180,7 @@ func (r *membersRepository) RemoveMember(ctx context.Context, tripID, userID uui
 
 func (r *membersRepository) CoPlannersMayApply(ctx context.Context, tripID uuid.UUID) (bool, error) {
 	var may bool
-	err := r.db.QueryRow(ctx, `SELECT co_planners_may_apply FROM trips WHERE id = $1`, tripID).Scan(&may)
+	err := r.db.QueryRow(ctx, `SELECT co_planners_may_apply FROM trips WHERE id = $1 AND deleted_at IS NULL`, tripID).Scan(&may)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrNotFound
 	}

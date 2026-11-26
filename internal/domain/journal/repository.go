@@ -26,7 +26,7 @@ func notFound(err error) error {
 func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (Trip, error) {
 	t := Trip{ID: tripID}
 	err := r.pool.QueryRow(ctx, `
-		SELECT COALESCE(title, ''), COALESCE(city_name, '') FROM trips WHERE id = $1 AND user_id = $2`,
+		SELECT COALESCE(title, ''), COALESCE(city_name, '') FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
 		tripID, userID).Scan(&t.Title, &t.CityName)
 	if err != nil {
 		return Trip{}, fmt.Errorf("journal trip: %w", notFound(err))
@@ -41,7 +41,7 @@ func (r *pgRepository) Days(ctx context.Context, userID, tripID uuid.UUID) ([]Da
 	rows, err := r.pool.Query(ctx, `
 		SELECT d.id, d.day_number, d.date, COALESCE(d.city_name, ''), COALESCE(dd.body, '')
 		FROM trip_days d
-		JOIN trips t ON t.id = d.trip_id AND t.user_id = $2
+		JOIN trips t ON t.id = d.trip_id AND t.user_id = $2 AND t.deleted_at IS NULL
 		LEFT JOIN trip_day_diaries dd ON dd.day_id = d.id AND dd.trip_id = d.trip_id
 		WHERE d.trip_id = $1
 		ORDER BY d.day_number`, tripID, userID)
@@ -147,7 +147,7 @@ func (r *pgRepository) DayTrip(ctx context.Context, userID, dayID uuid.UUID) (uu
 	var tripID uuid.UUID
 	err := r.pool.QueryRow(ctx, `
 		SELECT d.trip_id FROM trip_days d JOIN trips t ON t.id = d.trip_id
-		WHERE d.id = $1 AND t.user_id = $2`, dayID, userID).Scan(&tripID)
+		WHERE d.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, dayID, userID).Scan(&tripID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("journal day: %w", notFound(err))
 	}

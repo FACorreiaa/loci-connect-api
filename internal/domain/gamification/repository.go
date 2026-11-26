@@ -594,7 +594,7 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name)
 		FROM trips t
 		LEFT JOIN LATERAL (`+cityRowFor("t.city_id", "t.city_name")+`) c ON TRUE
-		WHERE t.id = $1 AND t.user_id = $2`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName)
+		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -701,7 +701,7 @@ func (r *pgRepository) DefaultCity(ctx context.Context, userID uuid.UUID, today 
 			       t.updated_at AS at
 			FROM trips t
 			JOIN LATERAL (`+cityRowFor("t.city_id", "t.city_name")+`) c ON TRUE
-			WHERE t.user_id = $1
+			WHERE t.user_id = $1 AND t.deleted_at IS NULL
 			UNION ALL
 			SELECT c.id, c.name, 3, li.created_at
 			FROM llm_interactions li JOIN cities c ON c.id = li.city_id

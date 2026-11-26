@@ -94,7 +94,7 @@ func (e *Exporter) Build(ctx context.Context, userID uuid.UUID, profile any) (*B
 			       )) FILTER (WHERE d.id IS NOT NULL), '[]') AS days
 			FROM trips t
 			LEFT JOIN trip_days d ON d.trip_id = t.id
-			WHERE t.user_id = $1
+			WHERE t.user_id = $1 AND t.deleted_at IS NULL
 			GROUP BY t.id
 			ORDER BY t.created_at DESC`, &bundle.Trips},
 
