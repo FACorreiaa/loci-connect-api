@@ -253,3 +253,27 @@ func TestAcceptTripInviteRateLimit(t *testing.T) {
 	_, err := h.AcceptTripInvite(as(joiner), connect.NewRequest(&tripv1.AcceptTripInviteRequest{Code: invite()}))
 	assert.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
 }
+
+// A co-planner joining keeps the trip, as the 0142 backfill counts a trip
+// with members: a chat draft someone was invited to is no longer a draft.
+func TestAcceptKeepsDraft(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := keptRepo()
+	members := NewMembersRepository(testTripDB, log)
+	ctx := context.Background()
+
+	owner := newTripUser(t, "accept-keep-owner-"+uuid.NewString()+"@loci.test")
+	d := newDraft(t, repo, owner)
+	inv := &Invite{Code: newShareCode(), TripID: d.ID, Role: RoleCoPlanner, CreatedBy: owner, ExpiresAt: time.Now().Add(time.Hour), MaxUses: 2}
+	require.NoError(t, members.CreateInvite(ctx, inv))
+	got, err := repo.GetTrip(ctx, d.ID, owner)
+	require.NoError(t, err)
+	require.Nil(t, got.SavedAt, "minting an invite is not a keep")
+
+	j, err := members.Accept(ctx, inv.Code, newTripUser(t, "accept-keep-"+uuid.NewString()+"@loci.test"), time.Now())
+	require.NoError(t, err)
+	require.True(t, j.New)
+	got, err = repo.GetTrip(ctx, d.ID, owner)
+	require.NoError(t, err)
+	assert.NotNil(t, got.SavedAt, "a member joining did not keep the trip")
+}

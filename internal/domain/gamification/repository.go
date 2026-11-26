@@ -641,7 +641,13 @@ func (r *pgRepository) SetMark(ctx context.Context, tripID, stopID uuid.UUID, st
 	if status == StopOpen {
 		_, err = r.db.Exec(ctx, `DELETE FROM trip_stop_marks WHERE stop_id = $1 AND trip_id = $2`, stopID, tripID)
 	} else {
+		// Walking a stop keeps the trip (as the 0142 backfill counts it), in
+		// the same statement; clearing a mark above is not a keep.
 		_, err = r.db.Exec(ctx, `
+			WITH kept AS (
+				UPDATE trips SET saved_at = NOW()
+				WHERE id = $2 AND saved_at IS NULL AND deleted_at IS NULL
+			)
 			INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, $3)
 			ON CONFLICT (stop_id) DO UPDATE SET status = EXCLUDED.status, marked_at = NOW()
 			WHERE trip_stop_marks.status <> EXCLUDED.status`, stopID, tripID, status)
@@ -653,11 +659,22 @@ func (r *pgRepository) SetMark(ctx context.Context, tripID, stopID uuid.UUID, st
 }
 
 func (r *pgRepository) CompleteDay(ctx context.Context, dayID uuid.UUID) (bool, error) {
-	ct, err := r.db.Exec(ctx, `UPDATE trip_days SET completed_at = NOW() WHERE id = $1 AND completed_at IS NULL`, dayID)
+	// Finishing a day keeps its trip (as the 0142 backfill counts it), in
+	// the same statement.
+	var n int
+	err := r.db.QueryRow(ctx, `
+		WITH done AS (
+			UPDATE trip_days SET completed_at = NOW() WHERE id = $1 AND completed_at IS NULL
+			RETURNING trip_id
+		), kept AS (
+			UPDATE trips t SET saved_at = NOW()
+			FROM done WHERE t.id = done.trip_id AND t.saved_at IS NULL AND t.deleted_at IS NULL
+		)
+		SELECT COUNT(*) FROM done`, dayID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("complete day: %w", err)
 	}
-	return ct.RowsAffected() == 1, nil
+	return n == 1, nil
 }
 
 func (r *pgRepository) CityByName(ctx context.Context, name string) (*uuid.UUID, error) {

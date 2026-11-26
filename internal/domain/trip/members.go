@@ -298,6 +298,12 @@ func (r *membersRepository) Accept(ctx context.Context, code string, userID uuid
 		inv.TripID, userID, roleColumn(inv.Role), inv.CreatedBy); err != nil {
 		return nil, fmt.Errorf("add trip member: %w", err)
 	}
+	// A member joining keeps the trip, as the 0142 backfill counts it.
+	if _, err := tx.Exec(ctx, `
+		UPDATE trips SET saved_at = NOW() WHERE id = $1 AND saved_at IS NULL AND deleted_at IS NULL`,
+		inv.TripID); err != nil {
+		return nil, fmt.Errorf("keep joined trip: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `UPDATE trip_invites SET uses = uses + 1 WHERE code = $1`, code); err != nil {
 		return nil, fmt.Errorf("count invite use: %w", err)
 	}
