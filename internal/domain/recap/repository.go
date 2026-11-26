@@ -292,22 +292,22 @@ func (p *pgRepository) UpsertTrip(ctx context.Context, userID, tripID uuid.UUID,
 }
 
 func (p *pgRepository) ByID(ctx context.Context, userID, id uuid.UUID) (Row, error) {
-	return scanRow(p.pool.QueryRow(ctx, `SELECT `+rowColumns+` FROM recaps WHERE id = $1 AND user_id = $2`, id, userID))
+	return scanRow(p.pool.QueryRow(ctx, `SELECT `+rowColumns+` FROM recaps WHERE id = $1 AND user_id = $2 AND NOT EXISTS (SELECT 1 FROM trips dt WHERE dt.id = recaps.trip_id AND dt.deleted_at IS NOT NULL)`, id, userID))
 }
 
 func (p *pgRepository) ByTrip(ctx context.Context, userID, tripID uuid.UUID) (Row, error) {
 	return scanRow(p.pool.QueryRow(ctx, `SELECT `+rowColumns+` FROM recaps
-		WHERE kind = 1 AND trip_id = $1 AND user_id = $2`, tripID, userID))
+		WHERE kind = 1 AND trip_id = $1 AND user_id = $2 AND NOT EXISTS (SELECT 1 FROM trips dt WHERE dt.id = recaps.trip_id AND dt.deleted_at IS NOT NULL)`, tripID, userID))
 }
 
 func (p *pgRepository) ByShareCode(ctx context.Context, code string, countView bool) (Row, error) {
 	if !countView {
 		return scanRow(p.pool.QueryRow(ctx, `SELECT `+rowColumns+` FROM recaps
-			WHERE share_code = $1 AND status = 2`, code))
+			WHERE share_code = $1 AND status = 2 AND NOT EXISTS (SELECT 1 FROM trips dt WHERE dt.id = recaps.trip_id AND dt.deleted_at IS NOT NULL)`, code))
 	}
 	return scanRow(p.pool.QueryRow(ctx, `
 		UPDATE recaps SET view_count = view_count + 1
-		WHERE share_code = $1 AND status = 2
+		WHERE share_code = $1 AND status = 2 AND NOT EXISTS (SELECT 1 FROM trips dt WHERE dt.id = recaps.trip_id AND dt.deleted_at IS NOT NULL)
 		RETURNING `+rowColumns, code))
 }
 
@@ -316,7 +316,7 @@ func (p *pgRepository) List(ctx context.Context, userID uuid.UUID, limit int, be
 		before = time.Now().Add(24 * time.Hour)
 	}
 	rows, err := p.pool.Query(ctx, `SELECT `+rowColumns+` FROM recaps
-		WHERE user_id = $1 AND status = 2 AND ready_at < $2
+		WHERE user_id = $1 AND status = 2 AND ready_at < $2 AND NOT EXISTS (SELECT 1 FROM trips dt WHERE dt.id = recaps.trip_id AND dt.deleted_at IS NOT NULL)
 		ORDER BY ready_at DESC LIMIT $3`, userID, before, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list recaps: %w", err)
@@ -340,6 +340,7 @@ func (p *pgRepository) Unnotified(ctx context.Context, limit int) ([]Notice, err
 		FROM recaps r
 		LEFT JOIN user_progress up ON up.user_id = r.user_id
 		WHERE r.status = 2 AND r.notified_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM trips dt WHERE dt.id = r.trip_id AND dt.deleted_at IS NOT NULL)
 		ORDER BY r.ready_at LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("unnotified recaps: %w", err)
