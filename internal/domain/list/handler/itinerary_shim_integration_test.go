@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,23 @@ func (f *fakeChat) SaveItineraryFromInteraction(_ context.Context, _ uuid.UUID, 
 
 func (f *fakeChat) RemoveItinerary(_ context.Context, _, id uuid.UUID) error {
 	f.removed = append(f.removed, id)
+	for i := range f.legacy {
+		if f.legacy[i].ID == id {
+			f.legacy = append(f.legacy[:i], f.legacy[i+1:]...)
+			break
+		}
+	}
 	return nil
+}
+
+// GetItinerary is the legacy reader (ItineraryReader).
+func (f *fakeChat) GetItinerary(_ context.Context, _, id uuid.UUID) (*locitypes.UserSavedItinerary, error) {
+	for i := range f.legacy {
+		if f.legacy[i].ID == id {
+			return &f.legacy[i], nil
+		}
+	}
+	return nil, pgx.ErrNoRows
 }
 
 func (f *fakeChat) GetBookmarkedItineraries(context.Context, uuid.UUID, int, int) (*locitypes.PaginatedUserItinerariesResponse, error) {
@@ -72,7 +89,7 @@ func newShimEnv(t *testing.T, mode string) *shimEnv {
 	require.NoError(t, err)
 	repo := trip.NewRepository(shimDB, log)
 	chat := &fakeChat{}
-	h := NewItineraryHandler(nil, chat, log).WithTrips(repo, mode)
+	h := NewItineraryHandler(nil, chat, log).WithItineraries(chat).WithTrips(repo, mode)
 	return &shimEnv{
 		repo: repo, chat: chat, h: h, uid: uid,
 		ctx: context.WithValue(context.Background(), interceptors.UserIDKey, uid.String()),
@@ -251,4 +268,27 @@ func TestTripsModeListIncludesUnmatchedLegacy(t *testing.T) {
 	require.Len(t, resp.Msg.Itineraries, 2)
 	assert.Equal(t, kept.ID.String(), resp.Msg.Itineraries[0].Id, "kept trips come first")
 	assert.Equal(t, orphan.ID.String(), resp.Msg.Itineraries[1].Id)
+}
+
+func TestTripsModeGetLegacyItinerary(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	orphan := locitypes.UserSavedItinerary{ID: uuid.New(), UserID: e.uid, Title: "Orphan", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	e.chat.legacy = []locitypes.UserSavedItinerary{orphan}
+
+	got, err := e.h.GetItinerary(e.ctx, connect.NewRequest(&itineraryv1.GetItineraryRequest{ItineraryId: orphan.ID.String()}))
+	require.NoError(t, err)
+	assert.Equal(t, "Orphan", got.Msg.Itinerary.Title)
+}
+
+func TestTripsModeDeleteLegacyBookmark(t *testing.T) {
+	e := newShimEnv(t, "trips")
+	orphan := locitypes.UserSavedItinerary{ID: uuid.New(), UserID: e.uid, Title: "Orphan", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	e.chat.legacy = []locitypes.UserSavedItinerary{orphan}
+
+	_, err := e.h.DeleteBookmark(e.ctx, connect.NewRequest(&itineraryv1.DeleteBookmarkRequest{ItineraryId: orphan.ID.String()}))
+	require.NoError(t, err)
+
+	resp, err := e.h.GetUserItineraries(e.ctx, connect.NewRequest(&itineraryv1.GetUserItinerariesRequest{}))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Msg.Itineraries)
 }

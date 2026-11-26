@@ -213,14 +213,15 @@ func (h *ItineraryHandler) GetItinerary(ctx context.Context, req *connect.Reques
 	}
 	if h.tripsMode() {
 		t, err := h.trips.GetTrip(ctx, itineraryID, userID)
-		if errors.Is(err, trip.ErrNotFound) || (err == nil && t.SavedAt == nil) {
-			return nil, connect.NewError(connect.CodeNotFound, errors.New("itinerary not found"))
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, trip.ErrNotFound) {
 			h.logger.ErrorContext(ctx, "could not read kept trip", slog.Any("error", err))
 			return nil, connect.NewError(connect.CodeInternal, errors.New("could not read itinerary"))
 		}
-		return connect.NewResponse(&itineraryv1.GetItineraryResponse{Itinerary: tripToProto(t)}), nil
+		if err == nil && t.SavedAt != nil {
+			return connect.NewResponse(&itineraryv1.GetItineraryResponse{Itinerary: tripToProto(t)}), nil
+		}
+		// Not a kept trip: it may be a legacy bookmark no trip matched, which
+		// the merged list still shows. Fall through to the legacy reader.
 	}
 	if h.itineraries == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("itineraries are not available"))
@@ -250,14 +251,17 @@ func (h *ItineraryHandler) DeleteBookmark(ctx context.Context, req *connect.Requ
 	}
 
 	if h.tripsMode() {
-		// Un-keep, never delete. The legacy delete of an unknown id succeeds
-		// quietly, so a missing trip is success here too.
-		if _, err := h.trips.SetKept(ctx, itineraryID, userID, false); err != nil && !errors.Is(err, trip.ErrNotFound) {
+		// Un-keep, never delete the trip. An id that is no trip may be a
+		// legacy bookmark, so it goes on to the (quiet) legacy removal.
+		_, err := h.trips.SetKept(ctx, itineraryID, userID, false)
+		if err == nil {
+			msg := "itinerary bookmark removed: " + itineraryID.String()
+			return connect.NewResponse(&commonpb.Response{Success: true, Message: &msg}), nil
+		}
+		if !errors.Is(err, trip.ErrNotFound) {
 			h.logger.ErrorContext(ctx, "could not un-keep trip", slog.Any("error", err))
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
-		msg := "itinerary bookmark removed: " + itineraryID.String()
-		return connect.NewResponse(&commonpb.Response{Success: true, Message: &msg}), nil
 	}
 
 	if err := h.chatService.RemoveItinerary(ctx, userID, itineraryID); err != nil {
