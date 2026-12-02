@@ -114,6 +114,8 @@ func removeStop(t *Trip, stopID uuid.UUID) (TripStop, error) {
 }
 
 // replaceStop puts replacement where stopID was, keeping its place in the day.
+// The replacement is another place: it does not inherit the old stop's user
+// note or its lock.
 func replaceStop(t *Trip, stopID uuid.UUID, replacement TripStop) error {
 	di, si := stopIndex(t, stopID)
 	if di < 0 {
@@ -265,6 +267,19 @@ func setStopNote(t *Trip, stopID uuid.UUID, note string) error {
 	}
 	s.UserNote = note
 	t.ChangeSource = "note"
+	return nil
+}
+
+// setStopLocked sets whether a stop keeps its place when an order is
+// suggested. It marks the save as a lock change, the only kind that may write
+// a stored lock.
+func setStopLocked(t *Trip, stopID uuid.UUID, locked bool) error {
+	s, _ := FindStop(t, stopID)
+	if s == nil {
+		return ErrStopNotFound
+	}
+	s.Locked = locked
+	t.ChangeSource = "lock"
 	return nil
 }
 

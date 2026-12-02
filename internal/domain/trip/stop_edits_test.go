@@ -177,3 +177,51 @@ func TestSetStopNote(t *testing.T) {
 	require.NoError(t, setStopNote(tr, stops[0], strings.Repeat("é", 2000)))
 	require.ErrorIs(t, setStopNote(tr, uuid.New(), "x"), ErrStopNotFound)
 }
+
+func TestSetStopLocked(t *testing.T) {
+	tests := []struct {
+		name   string
+		before bool
+		locked bool
+	}{
+		{"lock", false, true},
+		{"unlock", true, false},
+		{"lock a locked stop", true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr, _, stops := editTrip()
+			tr.Days[0].Stops[0].Locked = tt.before
+			require.NoError(t, setStopLocked(tr, stops[0], tt.locked))
+			s, _ := FindStop(tr, stops[0])
+			require.Equal(t, tt.locked, s.Locked)
+			require.Equal(t, "lock", tr.ChangeSource)
+			other, _ := FindStop(tr, stops[1])
+			require.False(t, other.Locked, "another stop changed")
+		})
+	}
+	tr, _, _ := editTrip()
+	require.ErrorIs(t, setStopLocked(tr, uuid.New(), true), ErrStopNotFound)
+}
+
+// A replacement is another place: it takes the old stop's position in the
+// day, not its note or its lock.
+func TestReplaceStopDropsNoteAndLock(t *testing.T) {
+	tr, _, stops := editTrip()
+	tr.Days[0].Stops[0].UserNote = "book ahead"
+	tr.Days[0].Stops[0].Locked = true
+	require.NoError(t, replaceStop(tr, stops[0], TripStop{Name: "Z"}))
+	got := tr.Days[0].Stops[0]
+	require.Equal(t, "Z", got.Name)
+	require.Empty(t, got.UserNote)
+	require.False(t, got.Locked)
+}
+
+func TestMoveStopKeepsLock(t *testing.T) {
+	tr, days, stops := editTrip()
+	tr.Days[0].Stops[0].Locked = true
+	require.NoError(t, moveStop(tr, stops[0], days[1], 1))
+	s, d := FindStop(tr, stops[0])
+	require.Equal(t, days[1], d.ID)
+	require.True(t, s.Locked, "a lock does not stop the traveller moving the stop, and moving does not unlock it")
+}

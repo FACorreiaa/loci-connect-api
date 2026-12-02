@@ -383,8 +383,9 @@ func legToProto(l TripLeg) *tripv1.TripLeg {
 	return pl
 }
 
-// stopFromProto does not read user_note: the server owns it, and only
-// SetStopNote changes it (see carryUserNotes).
+// stopFromProto does not read user_note or locked: the server owns them, and
+// only SetStopNote and SetStopLocked change them (see carryUserNotes and
+// carryStopLocks).
 func stopFromProto(ps *tripv1.TripStop) TripStop {
 	s := TripStop{
 		POIID:               ps.GetPoiId(),
@@ -522,6 +523,7 @@ func StopToProto(s TripStop) *tripv1.TripStop {
 		Name:            s.Name,
 		Notes:           s.Notes,
 		UserNote:        s.UserNote,
+		Locked:          s.Locked,
 		StartMinute:     s.StartMinute,
 		DurationMinutes: s.DurationMinutes,
 		BookingUrl:      s.BookingURL,

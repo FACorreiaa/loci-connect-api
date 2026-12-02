@@ -209,6 +209,31 @@ func (h *Handler) SetStopNote(ctx context.Context, req *connect.Request[tripv1.S
 	})
 }
 
+// SetStopLocked sets whether a stop keeps its place when an order is
+// suggested. Owner only, like every h.mutate edit. setStopLocked marks the
+// save "lock", the only kind that may change a stored lock.
+func (h *Handler) SetStopLocked(ctx context.Context, req *connect.Request[tripv1.SetStopLockedRequest]) (*connect.Response[tripv1.TripDraft], error) {
+	if err := h.trackingReady(); err != nil {
+		return nil, err
+	}
+	stopID, err := uuid.Parse(req.Msg.GetStopId())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid stop ID"))
+	}
+	locked := req.Msg.GetLocked()
+	return h.mutate(ctx, req.Msg.GetTripId(), req.Msg.GetBaseVersion(), func(t *Trip) error {
+		if err := setStopLocked(t, stopID, locked); err != nil {
+			return err
+		}
+		s, _ := FindStop(t, stopID)
+		t.ChangeSummary = "Unlocked " + s.Name
+		if locked {
+			t.ChangeSummary = "Locked " + s.Name
+		}
+		return nil
+	})
+}
+
 // ListTripVersions is a trip's history, newest first. Owner only.
 func (h *Handler) ListTripVersions(ctx context.Context, req *connect.Request[tripv1.ListTripVersionsRequest]) (*connect.Response[tripv1.ListTripVersionsResponse], error) {
 	uid, id, err := h.ownerTarget(ctx, req.Msg.GetTripId())
@@ -257,8 +282,8 @@ func (h *Handler) GetTripVersion(ctx context.Context, req *connect.Request[tripv
 // RestoreTripVersion makes an old version's days, stops, legs and cities the
 // trip's again, as a new version, under the ids they had in that version.
 // Everything else stays as it is now: dates, stays, flights, title and
-// sharing. A stop still on the trip keeps the note it has now; one the old
-// version brings back has the note it had then.
+// sharing. A stop still on the trip keeps the note and the lock it has now;
+// one the old version brings back has those it had then.
 func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[tripv1.RestoreTripVersionRequest]) (*connect.Response[tripv1.TripDraft], error) {
 	uid, id, err := h.ownerTarget(ctx, req.Msg.GetTripId())
 	if err != nil {
@@ -277,13 +302,15 @@ func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[t
 		return nil, toConnectErr(err)
 	}
 
-	// A stop the trip still has keeps the note it has now (carryUserNotes
-	// would too); one that comes back from the old version comes back with
-	// the note it had then.
+	// A stop the trip still has keeps the note and the lock it has now
+	// (carryUserNotes and carryStopLocks would see to it too); one that comes
+	// back from the old version comes back with those it had then.
 	notes := map[uuid.UUID]string{}
+	locks := map[uuid.UUID]bool{}
 	for _, d := range cur.Days {
 		for _, s := range d.Stops {
 			notes[s.ID] = s.UserNote
+			locks[s.ID] = s.Locked
 		}
 	}
 	// The version's own ids, so removed days and stops come back under them.
@@ -309,6 +336,9 @@ func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[t
 		for si := range d.Stops {
 			if note, ok := notes[d.Stops[si].ID]; ok {
 				d.Stops[si].UserNote = note
+			}
+			if locked, ok := locks[d.Stops[si].ID]; ok {
+				d.Stops[si].Locked = locked
 			}
 		}
 	}

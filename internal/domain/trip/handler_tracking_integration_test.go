@@ -513,6 +513,10 @@ func TestTrackingRPCsNeedTracking(t *testing.T) {
 			_, err := h.SetStopNote(ctx, connect.NewRequest(&tripv1.SetStopNoteRequest{TripId: id, StopId: id}))
 			return err
 		},
+		"SetStopLocked": func() error {
+			_, err := h.SetStopLocked(ctx, connect.NewRequest(&tripv1.SetStopLockedRequest{TripId: id, StopId: id}))
+			return err
+		},
 		"ListTripVersions": func() error {
 			_, err := h.ListTripVersions(ctx, connect.NewRequest(&tripv1.ListTripVersionsRequest{TripId: id, Pagination: trackingPage}))
 			return err
@@ -537,6 +541,10 @@ func TestTrackingRPCsNeedTracking(t *testing.T) {
 	}
 	_, err := h.ListTrips(ctx, connect.NewRequest(&tripv1.ListTripsRequest{Pagination: trackingPage}))
 	assert.NoError(t, err)
+	// SuggestStopOrder reads no trip: it answers without tracking, and an
+	// empty request is how a client finds that out.
+	_, err = h.SuggestStopOrder(ctx, connect.NewRequest(&tripv1.SuggestStopOrderRequest{}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 }
 
 // saved_at and user_note are the server's: a whole-trip save never sets them.
@@ -549,6 +557,12 @@ func TestTripFromProtoIgnoresServerOwnedFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, tr.SavedAt)
 	assert.Empty(t, tr.Days[0].Stops[0].UserNote)
+	p.Days[0].Stops[0].Locked = true
+	tr, err = tripFromProto(p, uuid.New())
+	require.NoError(t, err)
+	assert.False(t, tr.Days[0].Stops[0].Locked, "a client locked a stop through a whole-trip save")
+	locked := tripToProto(&Trip{Days: []TripDay{{DayNumber: 1, Stops: []TripStop{{Name: "A", Locked: true}}}}})
+	assert.True(t, locked.GetDays()[0].GetStops()[0].GetLocked())
 
 	now := time.Now()
 	out := tripToProto(&Trip{SavedAt: &now, Days: []TripDay{{DayNumber: 1, Stops: []TripStop{{Name: "A", UserNote: "mine"}}}}})
