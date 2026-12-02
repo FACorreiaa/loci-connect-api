@@ -1941,7 +1941,7 @@ const file_loci_itinerary_itinerary_proto_rawDesc = "" +
 	"\x10CONTENT_TYPE_POI\x10\x01\x12\x1b\n" +
 	"\x17CONTENT_TYPE_RESTAURANT\x10\x02\x12\x16\n" +
 	"\x12CONTENT_TYPE_HOTEL\x10\x03\x12\x1a\n" +
-	"\x16CONTENT_TYPE_ITINERARY\x10\x042\x9a\a\n" +
+	"\x16CONTENT_TYPE_ITINERARY\x10\x042\xb3\a\n" +
 	"\x10ItineraryService\x12F\n" +
 	"\n" +
 	"CreateList\x12!.loci.itinerary.CreateListRequest\x1a\x15.loci.common.Response\x12F\n" +
@@ -1950,12 +1950,12 @@ const file_loci_itinerary_itinerary_proto_rawDesc = "" +
 	"\aGetList\x12\x1e.loci.itinerary.GetListRequest\x1a\x1f.loci.itinerary.GetListResponse\x12Y\n" +
 	"\fGetUserLists\x12#.loci.itinerary.GetUserListsRequest\x1a$.loci.itinerary.GetUserListsResponse\x12H\n" +
 	"\vAddListItem\x12\".loci.itinerary.AddListItemRequest\x1a\x15.loci.common.Response\x12N\n" +
-	"\x0eUpdateListItem\x12%.loci.itinerary.UpdateListItemRequest\x1a\x15.loci.common.Response\x12k\n" +
-	"\x12GetUserItineraries\x12).loci.itinerary.GetUserItinerariesRequest\x1a*.loci.itinerary.GetUserItinerariesResponse\x12Y\n" +
-	"\fGetItinerary\x12#.loci.itinerary.GetItineraryRequest\x1a$.loci.itinerary.GetItineraryResponse\x12P\n" +
-	"\x0fUpdateItinerary\x12&.loci.itinerary.UpdateItineraryRequest\x1a\x15.loci.common.Response\x12K\n" +
-	"\x11BookmarkItinerary\x12\x1f.loci.itinerary.BookmarkRequest\x1a\x15.loci.common.Response\x12N\n" +
-	"\x0eDeleteBookmark\x12%.loci.itinerary.DeleteBookmarkRequest\x1a\x15.loci.common.ResponseBMZKgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/itinerary;itineraryb\x06proto3"
+	"\x0eUpdateListItem\x12%.loci.itinerary.UpdateListItemRequest\x1a\x15.loci.common.Response\x12p\n" +
+	"\x12GetUserItineraries\x12).loci.itinerary.GetUserItinerariesRequest\x1a*.loci.itinerary.GetUserItinerariesResponse\"\x03\x88\x02\x01\x12^\n" +
+	"\fGetItinerary\x12#.loci.itinerary.GetItineraryRequest\x1a$.loci.itinerary.GetItineraryResponse\"\x03\x88\x02\x01\x12U\n" +
+	"\x0fUpdateItinerary\x12&.loci.itinerary.UpdateItineraryRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01\x12P\n" +
+	"\x11BookmarkItinerary\x12\x1f.loci.itinerary.BookmarkRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01\x12S\n" +
+	"\x0eDeleteBookmark\x12%.loci.itinerary.DeleteBookmarkRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01BMZKgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/itinerary;itineraryb\x06proto3"
 
 var (
 	file_loci_itinerary_itinerary_proto_rawDescOnce sync.Once

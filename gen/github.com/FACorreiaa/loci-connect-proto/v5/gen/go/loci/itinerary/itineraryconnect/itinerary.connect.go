@@ -93,10 +93,25 @@ type ItineraryServiceClient interface {
 	GetUserLists(context.Context, *connect.Request[itinerary.GetUserListsRequest]) (*connect.Response[itinerary.GetUserListsResponse], error)
 	AddListItem(context.Context, *connect.Request[itinerary.AddListItemRequest]) (*connect.Response[common.Response], error)
 	UpdateListItem(context.Context, *connect.Request[itinerary.UpdateListItemRequest]) (*connect.Response[common.Response], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	GetUserItineraries(context.Context, *connect.Request[itinerary.GetUserItinerariesRequest]) (*connect.Response[itinerary.GetUserItinerariesResponse], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	GetItinerary(context.Context, *connect.Request[itinerary.GetItineraryRequest]) (*connect.Response[itinerary.GetItineraryResponse], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	UpdateItinerary(context.Context, *connect.Request[itinerary.UpdateItineraryRequest]) (*connect.Response[common.Response], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	BookmarkItinerary(context.Context, *connect.Request[itinerary.BookmarkRequest]) (*connect.Response[common.Response], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	DeleteBookmark(context.Context, *connect.Request[itinerary.DeleteBookmarkRequest]) (*connect.Response[common.Response], error)
 }
 
@@ -225,26 +240,36 @@ func (c *itineraryServiceClient) UpdateListItem(ctx context.Context, req *connec
 }
 
 // GetUserItineraries calls loci.itinerary.ItineraryService.GetUserItineraries.
+//
+// Deprecated: do not use.
 func (c *itineraryServiceClient) GetUserItineraries(ctx context.Context, req *connect.Request[itinerary.GetUserItinerariesRequest]) (*connect.Response[itinerary.GetUserItinerariesResponse], error) {
 	return c.getUserItineraries.CallUnary(ctx, req)
 }
 
 // GetItinerary calls loci.itinerary.ItineraryService.GetItinerary.
+//
+// Deprecated: do not use.
 func (c *itineraryServiceClient) GetItinerary(ctx context.Context, req *connect.Request[itinerary.GetItineraryRequest]) (*connect.Response[itinerary.GetItineraryResponse], error) {
 	return c.getItinerary.CallUnary(ctx, req)
 }
 
 // UpdateItinerary calls loci.itinerary.ItineraryService.UpdateItinerary.
+//
+// Deprecated: do not use.
 func (c *itineraryServiceClient) UpdateItinerary(ctx context.Context, req *connect.Request[itinerary.UpdateItineraryRequest]) (*connect.Response[common.Response], error) {
 	return c.updateItinerary.CallUnary(ctx, req)
 }
 
 // BookmarkItinerary calls loci.itinerary.ItineraryService.BookmarkItinerary.
+//
+// Deprecated: do not use.
 func (c *itineraryServiceClient) BookmarkItinerary(ctx context.Context, req *connect.Request[itinerary.BookmarkRequest]) (*connect.Response[common.Response], error) {
 	return c.bookmarkItinerary.CallUnary(ctx, req)
 }
 
 // DeleteBookmark calls loci.itinerary.ItineraryService.DeleteBookmark.
+//
+// Deprecated: do not use.
 func (c *itineraryServiceClient) DeleteBookmark(ctx context.Context, req *connect.Request[itinerary.DeleteBookmarkRequest]) (*connect.Response[common.Response], error) {
 	return c.deleteBookmark.CallUnary(ctx, req)
 }
@@ -257,10 +282,25 @@ type ItineraryServiceHandler interface {
 	GetUserLists(context.Context, *connect.Request[itinerary.GetUserListsRequest]) (*connect.Response[itinerary.GetUserListsResponse], error)
 	AddListItem(context.Context, *connect.Request[itinerary.AddListItemRequest]) (*connect.Response[common.Response], error)
 	UpdateListItem(context.Context, *connect.Request[itinerary.UpdateListItemRequest]) (*connect.Response[common.Response], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	GetUserItineraries(context.Context, *connect.Request[itinerary.GetUserItinerariesRequest]) (*connect.Response[itinerary.GetUserItinerariesResponse], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	GetItinerary(context.Context, *connect.Request[itinerary.GetItineraryRequest]) (*connect.Response[itinerary.GetItineraryResponse], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	UpdateItinerary(context.Context, *connect.Request[itinerary.UpdateItineraryRequest]) (*connect.Response[common.Response], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	BookmarkItinerary(context.Context, *connect.Request[itinerary.BookmarkRequest]) (*connect.Response[common.Response], error)
+	// Deprecated: use TripService kept trips.
+	//
+	// Deprecated: do not use.
 	DeleteBookmark(context.Context, *connect.Request[itinerary.DeleteBookmarkRequest]) (*connect.Response[common.Response], error)
 }
 
