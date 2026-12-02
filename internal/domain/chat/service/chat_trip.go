@@ -1,7 +1,9 @@
 package service
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 
 	recommendationv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 
@@ -108,6 +110,11 @@ func buildTripFromCityResponse(cc *common.ChatContext, data *locitypes.AiCityRes
 	} else {
 		pois = assignDaysByChunk(pois, stopsPerDay, 0)
 	}
+
+	// Days in order, whatever order the model listed them in. Stable, because
+	// the order within a day is the walking order.
+	pois = slices.Clone(pois)
+	slices.SortStableFunc(pois, func(a, b locitypes.POIDetailedInfo) int { return cmp.Compare(a.Day, b.Day) })
 
 	sessionID := cc.SessionID.String()
 
