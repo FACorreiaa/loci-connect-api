@@ -119,15 +119,20 @@ type TripState struct {
 	Title    string
 	CityID   *uuid.UUID
 	CityName string
-	Days     []DayState
+	// TypedCity is the city's name as the trip stores it (trips.city_name),
+	// which CityName replaces with the city row's own when one is found.
+	TypedCity string
+	Days      []DayState
 }
 
 // DayState is one day of a trip.
 type DayState struct {
-	ID          uuid.UUID
-	Number      int
-	CityID      *uuid.UUID
-	CityName    string
+	ID       uuid.UUID
+	Number   int
+	CityID   *uuid.UUID
+	CityName string
+	// TypedCity is the day's city as the trip stores it (trip_days.city_name).
+	TypedCity   string
 	CompletedAt *time.Time
 	Stops       []StopState
 }
@@ -138,6 +143,9 @@ type StopState struct {
 	POIID  string
 	Name   string
 	Status StopStatus
+	// The stop's own pin, when it has one (trip_stops.lat/lon). Set together
+	// or not at all.
+	Lat, Lon *float64
 }
 
 // Marked reports whether any stop of the day has been marked.
@@ -591,10 +599,10 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	// missing or points nowhere; without it nothing walked there counts on
 	// the city's board.
 	err := r.db.QueryRow(ctx, `
-		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name)
+		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name), COALESCE(t.city_name, '')
 		FROM trips t
 		LEFT JOIN LATERAL (`+cityRowFor("t.city_id", "t.city_name")+`) c ON TRUE
-		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName)
+		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName, &t.TypedCity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -603,7 +611,8 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	}
 	rows, err := r.db.Query(ctx, `
 		SELECT d.id, d.day_number, dc.id, COALESCE(NULLIF(dc.name, ''), d.city_name, ''), d.completed_at,
-		       s.id, COALESCE(s.poi_id, ''), COALESCE(s.name, ''), COALESCE(m.status, 1::smallint)
+		       s.id, COALESCE(s.poi_id, ''), COALESCE(s.name, ''), COALESCE(m.status, 1::smallint),
+		       s.lat, s.lon, COALESCE(d.city_name, '')
 		FROM trip_days d
 		LEFT JOIN LATERAL (`+cityRowFor("d.city_id", "d.city_name")+`) dc ON TRUE
 		LEFT JOIN trip_stops s ON s.day_id = d.id
@@ -621,7 +630,7 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 			s      StopState
 		)
 		if err := rows.Scan(&d.ID, &d.Number, &d.CityID, &d.CityName, &d.CompletedAt,
-			&stopID, &s.POIID, &s.Name, &s.Status); err != nil {
+			&stopID, &s.POIID, &s.Name, &s.Status, &s.Lat, &s.Lon, &d.TypedCity); err != nil {
 			return nil, fmt.Errorf("scan trip day: %w", err)
 		}
 		if n := len(t.Days); n == 0 || t.Days[n-1].ID != d.ID {

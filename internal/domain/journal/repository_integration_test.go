@@ -94,6 +94,34 @@ func TestGetTripJournal_MergesStopsVisitsRankingsPhotos(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
+// A stop checked off has a done mark and a visit filed under it. The journal
+// shows it once, as the stop, and not again as a visit off the plan.
+func TestGetTripJournal_CheckedOffStopIsNotAnExtraVisit(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	pool := testsupport.MustPool()
+	repo := NewRepository(pool)
+	// Alfama's check-off, a second after its mark, and Belém's the day after
+	// the visit an older app logged for it.
+	_, err := pool.Exec(ctx, `
+		INSERT INTO user_visited_pois (user_id, poi_id, poi_name, city_name, trip_id, source, visited_at, trip_stop_id) VALUES
+		($1, 'poi-alfama', 'Alfama', 'Lisbon', $2, 'trip', '2026-10-20 15:00:01Z', $3),
+		($1, 'poi-belem', 'Belém', 'Lisbon', $2, 'trip', '2026-10-21 11:00Z', $4)`, f.user, f.trip, f.stop2, f.stop1)
+	require.NoError(t, err)
+
+	j, err := NewService(repo, &fakeSigner{}, nil).Journal(ctx, f.user, f.trip)
+	require.NoError(t, err)
+	require.Len(t, j.GetDays(), 2)
+	d1, d2 := j.GetDays()[0], j.GetDays()[1]
+	require.Len(t, d1.GetStops(), 2, "a check-off added a stop")
+	belem, alfama := d1.GetStops()[0], d1.GetStops()[1]
+	require.Equal(t, time.Date(2026, 10, 20, 15, 0, 0, 0, time.UTC), alfama.GetVisitedAt().AsTime(), "the mark's time")
+	require.Equal(t, time.Date(2026, 10, 20, 10, 5, 0, 0, time.UTC), belem.GetVisitedAt().AsTime(), "the first visit")
+	require.Empty(t, d1.GetExtraVisits(), "a checked-off stop shown again as a visit off the plan")
+	require.Len(t, d2.GetExtraVisits(), 1, "only the bar is off the plan")
+	require.Equal(t, "A Ginjinha", d2.GetExtraVisits()[0].GetName())
+}
+
 func TestDiary_SurvivesAndScopes(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)

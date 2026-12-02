@@ -66,6 +66,7 @@ type Service struct {
 	plans        PlanChecker
 	achiever     Achiever
 	feed         Feed
+	visits       StopVisits
 }
 
 // NewService builds the service. With enabled false every award is a no-op

@@ -27,13 +27,22 @@ type StopResult struct {
 	DayFinished  bool
 	TripFinished bool
 	WeekScore    int64
+	// VisitRecorded reports whether the traveller's history holds the visit
+	// to the stop's place, so the client need not record it as well.
+	VisitRecorded bool
 }
 
 // MarkStop marks a stop of the caller's own trip done, skipped or open. A
 // done stop pays once, ever; reopening it keeps what it paid. A day is
 // finished when every stop is done or skipped and at least one is done, and
 // finishing the last day finishes the trip.
-func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string) (StopResult, error) {
+//
+// A done stop is also a visit to its place, recorded in the traveller's
+// history whether or not points are on (see logVisit); fix, when the device
+// sent one, decides whether it counts as made on the spot. Reopening or
+// skipping the stop takes that visit back. The visit earns nothing of its
+// own.
+func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix) (StopResult, error) {
 	if status != StopOpen && status != StopDone && status != StopSkipped {
 		return StopResult{}, fmt.Errorf("%w: unknown stop status %d", ErrInvalid, status)
 	}
@@ -69,6 +78,23 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	stop := &day.Stops[si]
 	stop.Status = status
 	out := StopResult{Status: status}
+
+	// The stop's place, read once for the visit and for the neighborhood.
+	var (
+		place   Place
+		placeOK bool
+	)
+	if status == StopDone && stop.POIID != "" {
+		p, err := s.repo.Place(ctx, stop.POIID)
+		if err != nil {
+			s.log.Debug("place lookup skipped", slog.Any("error", err))
+		} else {
+			place, placeOK = p, true
+		}
+	}
+	// Before the kill switch, because history is not points, and before the
+	// award, so the achievements judged after it see the place.
+	out.VisitRecorded = s.logVisit(ctx, userID, trip, day, stop, status, place, fix)
 	if !s.enabled {
 		return out, nil
 	}
@@ -86,13 +112,8 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 		if cityID != nil {
 			out.Points += s.firstCity(ctx, userID, *cityID, cityName)
 		}
-		if stop.POIID != "" {
-			place, err := s.repo.Place(ctx, stop.POIID)
-			if err != nil {
-				s.log.Debug("neighborhood skipped", slog.Any("error", err))
-			} else {
-				out.Points += s.firstNeighborhood(ctx, userID, stop.POIID, place)
-			}
+		if placeOK {
+			out.Points += s.firstNeighborhood(ctx, userID, stop.POIID, place)
 		}
 	}
 

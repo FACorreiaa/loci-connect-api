@@ -1327,6 +1327,13 @@ func (d *Dependencies) initHandlers() error {
 		WithTaste(d.PreferenceRecorder, d.TasteRefresher)
 	if d.gamification != nil {
 		d.TravelHistoryHandler = d.TravelHistoryHandler.WithScorer(d.gamification)
+		// A stop marked done is a visit to its place, with the taste signal
+		// RecordVisit leaves. It goes in here, after the points service is
+		// built, because travel history is what scores through that service.
+		d.gamification.WithStopVisits(
+			travelhistory.NewStopVisits(d.TravelHistoryRepo, d.Logger).
+				WithTaste(d.PreferenceRecorder, d.TasteRefresher),
+		)
 	}
 	if d.rankings != nil {
 		d.TravelHistoryHandler = d.TravelHistoryHandler.WithRankings(d.rankings)

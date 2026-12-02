@@ -188,14 +188,14 @@ func TestMarkStopPaysOnceAndFinishesDaysAndTrips(t *testing.T) {
 	c := trip.Days[1].Stops[0].ID.String()
 	ctx := context.Background()
 
-	if _, err := s.MarkStop(ctx, uuid.New(), tid, a, StopDone, "UTC"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.MarkStop(ctx, uuid.New(), tid, a, StopDone, "UTC", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("someone else's trip: %v", err)
 	}
-	if _, err := s.MarkStop(ctx, u, tid, uuid.NewString(), StopDone, "UTC"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.MarkStop(ctx, u, tid, uuid.NewString(), StopDone, "UTC", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown stop: %v", err)
 	}
 
-	first, err := s.MarkStop(ctx, u, tid, a, StopDone, "UTC")
+	first, err := s.MarkStop(ctx, u, tid, a, StopDone, "UTC", nil)
 	want := Rules[KindStopDone].Points + Rules[KindNewCity].Points + Rules[KindNeighborhood].Points
 	if err != nil || first.Points != want || first.DayFinished {
 		t.Fatalf("first stop = %+v, %v; want %d (stop, first city, first neighborhood)", first, err, want)
@@ -204,20 +204,20 @@ func TestMarkStopPaysOnceAndFinishesDaysAndTrips(t *testing.T) {
 		t.Fatalf("neighborhood not stored: %+v", p)
 	}
 	// Reopen and mark done again: never repays.
-	if _, err := s.MarkStop(ctx, u, tid, a, StopOpen, "UTC"); err != nil {
+	if _, err := s.MarkStop(ctx, u, tid, a, StopOpen, "UTC", nil); err != nil {
 		t.Fatal(err)
 	}
-	again, _ := s.MarkStop(ctx, u, tid, a, StopDone, "UTC")
+	again, _ := s.MarkStop(ctx, u, tid, a, StopDone, "UTC", nil)
 	if again.Points != 0 {
 		t.Fatalf("done → open → done repaid %d", again.Points)
 	}
 	// Skipping the other stop finishes the day.
-	day, err := s.MarkStop(ctx, u, tid, b, StopSkipped, "UTC")
+	day, err := s.MarkStop(ctx, u, tid, b, StopSkipped, "UTC", nil)
 	if err != nil || !day.DayFinished || day.Points != Rules[KindTripDayCompleted].Points || day.TripFinished {
 		t.Fatalf("finishing day one = %+v, %v", day, err)
 	}
 	// The last day's only stop finishes the trip.
-	last, err := s.MarkStop(ctx, u, tid, c, StopDone, "UTC")
+	last, err := s.MarkStop(ctx, u, tid, c, StopDone, "UTC", nil)
 	want = Rules[KindStopDone].Points + Rules[KindTripDayCompleted].Points + Rules[KindTripCompleted].Points
 	if err != nil || !last.TripFinished || last.Points != want {
 		t.Fatalf("last stop = %+v, %v; want %d", last, err, want)
@@ -236,7 +236,7 @@ func TestADaySkippedWholeIsNotFinished(t *testing.T) {
 	u := uuid.New()
 	trip := newTrip(repo, u, nil, 2)
 	for _, st := range trip.Days[0].Stops {
-		res, err := s.MarkStop(context.Background(), u, trip.ID.String(), st.ID.String(), StopSkipped, "UTC")
+		res, err := s.MarkStop(context.Background(), u, trip.ID.String(), st.ID.String(), StopSkipped, "UTC", nil)
 		if err != nil || res.DayFinished || res.Points != 0 {
 			t.Fatalf("skip = %+v, %v", res, err)
 		}
@@ -249,7 +249,7 @@ func TestLegacyCompleteTripDayDefersToMarks(t *testing.T) {
 	u := uuid.New()
 	trip := newTrip(repo, u, nil, 2, 1)
 	ctx := context.Background()
-	if _, err := s.MarkStop(ctx, u, trip.ID.String(), trip.Days[0].Stops[0].ID.String(), StopSkipped, "UTC"); err != nil {
+	if _, err := s.MarkStop(ctx, u, trip.ID.String(), trip.Days[0].Stops[0].ID.String(), StopSkipped, "UTC", nil); err != nil {
 		t.Fatal(err)
 	}
 	// An older app claims 2 stops done, but the marks say the day is not.

@@ -27,6 +27,12 @@ type Repository interface {
 	// DeleteVisitedPOI removes one place visit (user_visited_pois.id) the user
 	// owns. It never touches the city row. False means no such visit for them.
 	DeleteVisitedPOI(ctx context.Context, userID, id uuid.UUID) (DeletedVisit, error)
+	// RecordStopVisit records the visit a checked-off trip stop stands for,
+	// unless history already holds it.
+	RecordStopVisit(ctx context.Context, userID uuid.UUID, v StopVisit) (StopVisitResult, error)
+	// DeleteStopVisit removes the visit filed under a trip stop, and only
+	// that one. It never touches the city row.
+	DeleteStopVisit(ctx context.Context, userID, stopID uuid.UUID) (DeletedVisit, error)
 	// EnsureBackfilled runs the one-time pass over pre-existing signals for this
 	// user, if it has not run already. Reports whether history is now populated.
 	EnsureBackfilled(ctx context.Context, userID uuid.UUID) (bool, error)
@@ -324,6 +330,20 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 		}
 	}
 
+	// An app that predates check-off visits marks the stop done and then
+	// sends this as well, with the phone's own timestamp. The mark already
+	// recorded the visit (RecordStopVisit), so this is the same one: same
+	// place, same trip, same day where the traveller is.
+	if in.POIID != "" && in.TripID != nil {
+		held, err := stopVisitHeld(ctx, tx, userID, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		if held {
+			return nil, nil, nil
+		}
+	}
+
 	city, err := upsertVisitedCity(ctx, tx, userID, in)
 	if err != nil {
 		return nil, nil, err
@@ -331,25 +351,10 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 
 	var visitID *uuid.UUID
 	if in.POIID != "" {
-		// ON CONFLICT DO NOTHING: replaying the same event (same instant, same
-		// POI) must not inflate the count. A genuine second visit has a
-		// different timestamp. A replay returns no row, so visitID stays nil.
-		var id uuid.UUID
-		err := tx.QueryRow(ctx, `
-			INSERT INTO user_visited_pois (
-				user_id, poi_id, poi_name, city_name, latitude, longitude,
-				trip_id, source, visited_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT (user_id, poi_id, visited_at) DO NOTHING
-			RETURNING id`,
-			userID, in.POIID, in.POIName, in.CityName,
-			in.Latitude, in.Longitude, in.TripID, string(in.Source), in.VisitedAt,
-		).Scan(&id)
-		switch {
-		case err == nil:
-			visitID = &id
-		case !errors.Is(err, pgx.ErrNoRows):
-			return nil, nil, fmt.Errorf("record visited poi: %w", err)
+		// A replay inserts nothing, so visitID stays nil.
+		visitID, err = insertVisitedPOI(ctx, tx, userID, in, nil)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -441,24 +446,33 @@ func countryFromCities(ctx context.Context, tx pgx.Tx, in VisitInput) (string, e
 // DeletedVisit is what removing one place visit did.
 type DeletedVisit struct {
 	Deleted bool
-	POIID   string
+	// ID is the visit that was removed (user_visited_pois.id).
+	ID    uuid.UUID
+	POIID string
 	// LastOfPOI is set when no other visit to that place remains.
 	LastOfPOI bool
 }
 
 func (r *repository) DeleteVisitedPOI(ctx context.Context, userID, id uuid.UUID) (DeletedVisit, error) {
+	return r.deleteVisitedPOI(ctx, "id", userID, id)
+}
+
+// deleteVisitedPOI removes the user's place visit whose column equals key.
+// column is "id" or "trip_stop_id", each of which names at most one visit of
+// a user's.
+func (r *repository) deleteVisitedPOI(ctx context.Context, column string, userID, key uuid.UUID) (DeletedVisit, error) {
 	// The outer SELECT sees the rows as they were before the DELETE, hence
-	// the explicit v.id <> $1.
+	// the explicit v.id <> d.id.
 	var out DeletedVisit
 	err := r.db.QueryRow(ctx, `
 		WITH d AS (
-			DELETE FROM user_visited_pois WHERE id = $1 AND user_id = $2 RETURNING poi_id
+			DELETE FROM user_visited_pois WHERE `+column+` = $1 AND user_id = $2 RETURNING id, poi_id
 		)
-		SELECT d.poi_id, NOT EXISTS (
+		SELECT d.id, d.poi_id, NOT EXISTS (
 			SELECT 1 FROM user_visited_pois v
-			WHERE v.user_id = $2 AND v.poi_id = d.poi_id AND v.id <> $1
+			WHERE v.user_id = $2 AND v.poi_id = d.poi_id AND v.id <> d.id
 		)
-		FROM d`, id, userID).Scan(&out.POIID, &out.LastOfPOI)
+		FROM d`, key, userID).Scan(&out.ID, &out.POIID, &out.LastOfPOI)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DeletedVisit{}, nil
 	}
