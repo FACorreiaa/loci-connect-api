@@ -129,6 +129,42 @@ func TestClaim_ConcurrentClaimsAcrossUsers(t *testing.T) {
 	}
 }
 
+// Deleting the claimed trip frees the pack: the claim lookup no longer finds
+// it, and the next claim writes a fresh copy and points the claim row at it
+// (the row is keyed by user and pack, so it is repointed, not added).
+func TestClaim_AfterSoftDeleteWritesAFreshTrip(t *testing.T) {
+	svc := claimService(0)
+	bundleID := seedBundle(t, "reclaim-"+uuid.NewString()[:8], false, StatusPublished, 1)
+	user := seedUser(t)
+
+	first, err := svc.Claim(ctx(), user, bundleID)
+	require.NoError(t, err)
+	trips := trip.NewRepository(testDB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, trips.SoftDelete(ctx(), first, user))
+
+	_, found, err := testRepo.ClaimedTrip(ctx(), user, bundleID)
+	require.NoError(t, err)
+	assert.False(t, found, "a deleted trip does not count as claimed")
+
+	second, err := svc.Claim(ctx(), user, bundleID)
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second, "the re-claim writes a fresh trip")
+	_, err = trips.GetTrip(ctx(), second, user)
+	require.NoError(t, err, "the fresh trip is live")
+
+	var rows int
+	var held uuid.UUID
+	require.NoError(t, testDB.QueryRow(ctx(), `
+        SELECT COUNT(*), MAX(trip_id::text)::uuid FROM bundle_claims
+        WHERE user_id = $1 AND bundle_id = $2`, user, bundleID).Scan(&rows, &held))
+	assert.Equal(t, 1, rows)
+	assert.Equal(t, second, held, "the claim row points at the fresh trip")
+
+	again, err := svc.Claim(ctx(), user, bundleID)
+	require.NoError(t, err)
+	assert.Equal(t, second, again, "claiming stays idempotent after the re-claim")
+}
+
 // runBackfill applies 0111's Up section, as goose would.
 func runBackfill(t *testing.T) {
 	t.Helper()

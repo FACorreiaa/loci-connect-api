@@ -44,7 +44,7 @@ func (r *planRepository) SavePlan(ctx context.Context, t *Trip, baseVersion int6
 	defer tx.Rollback(ctx) //nolint:errcheck // rollback is a no-op after commit
 
 	var stored int64
-	err = tx.QueryRow(ctx, `SELECT version FROM trips WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+	err = tx.QueryRow(ctx, `SELECT version FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 		t.ID, t.UserID).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -58,7 +58,8 @@ func (r *planRepository) SavePlan(ctx context.Context, t *Trip, baseVersion int6
 	t.Version = stored + 1
 
 	if _, err := tx.Exec(ctx, `
-		UPDATE trips SET start_date = $1, end_date = $2, version = $3, updated_at = NOW() WHERE id = $4`,
+		UPDATE trips SET start_date = $1, end_date = $2, version = $3, updated_at = NOW(),
+			saved_at = COALESCE(saved_at, NOW()) WHERE id = $4`,
 		t.StartDate, t.EndDate, t.Version, t.ID); err != nil {
 		return nil, fmt.Errorf("update trip dates: %w", err)
 	}

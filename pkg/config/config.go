@@ -35,6 +35,10 @@ type Config struct {
 	Social        SocialConfig
 	// Storage is the bucket for trip journal photos; unset turns photos off.
 	Storage storage.Config
+	// BookmarkShimMode is how the legacy bookmark RPCs relate to kept trips:
+	// "legacy" (untouched), "dual" (legacy writes plus keeping the trip) or
+	// "trips" (served from kept trips only).
+	BookmarkShimMode string
 }
 
 // SocialConfig switches the friends-and-points layer's moving parts.
@@ -578,6 +582,7 @@ func Load() (*Config, error) {
 		Secrets: SecretsConfig{
 			EncryptionKey: getEnv("ENCRYPTION_KEY", ""),
 		},
+		BookmarkShimMode: strings.ToLower(strings.TrimSpace(getEnv("BOOKMARK_SHIM_MODE", "legacy"))),
 		Social: SocialConfig{
 			GamificationEnabled: getEnvAsBool("GAMIFICATION_ENABLED", true),
 			FacebookAppID:       getEnv("FACEBOOK_APP_ID", ""),
@@ -783,6 +788,11 @@ func Load() (*Config, error) {
 	}
 	if err := validateAnthropic(cfg.AI.Anthropic); err != nil {
 		return nil, err
+	}
+	switch cfg.BookmarkShimMode {
+	case "legacy", "dual", "trips":
+	default:
+		return nil, errors.New("BOOKMARK_SHIM_MODE must be legacy, dual or trips")
 	}
 
 	if cfg.Auth.JWTSecret == "" {

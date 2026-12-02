@@ -683,3 +683,83 @@ func TestMigration0125BackfillsWeekStreaks(t *testing.T) {
 		t.Fatalf("saving alone made a streak: %+v", s)
 	}
 }
+
+// Walking a trip keeps it, as the 0142 backfill does: marking a stop done or
+// skipped, or finishing a day, stamps the trip's saved_at once. Clearing a
+// mark is not a keep.
+func TestRepositoryMarkAndFinishKeepTheTrip(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+
+	draft := func() (tripID, dayID, stopID uuid.UUID) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `INSERT INTO trips (user_id, city_name, title) VALUES ($1, 'Rome', 'Rome draft') RETURNING id`, owner).Scan(&tripID); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `INSERT INTO trip_days (trip_id, day_number) VALUES ($1, 1) RETURNING id`, tripID).Scan(&dayID); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `INSERT INTO trip_stops (day_id, name, order_index) VALUES ($1, 'Pantheon', 0) RETURNING id`, dayID).Scan(&stopID); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	kept := func(tripID uuid.UUID) bool {
+		t.Helper()
+		var k bool
+		if err := pool.QueryRow(ctx, `SELECT saved_at IS NOT NULL FROM trips WHERE id = $1`, tripID).Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+
+	marked, _, markedStop := draft()
+	cleared, _, clearedStop := draft()
+	finished, finishedDay, _ := draft()
+	for _, id := range []uuid.UUID{marked, cleared, finished} {
+		if kept(id) {
+			t.Fatalf("trip %s starts as a draft", id)
+		}
+	}
+
+	if err := repo.SetMark(ctx, marked, markedStop, StopDone); err != nil {
+		t.Fatal(err)
+	}
+	if !kept(marked) {
+		t.Fatalf("marking a stop did not keep the trip")
+	}
+	if err := repo.SetMark(ctx, cleared, clearedStop, StopOpen); err != nil {
+		t.Fatal(err)
+	}
+	if kept(cleared) {
+		t.Fatalf("clearing a mark kept the trip")
+	}
+
+	newly, err := repo.CompleteDay(ctx, finishedDay)
+	if err != nil || !newly {
+		t.Fatalf("complete = %v, %v", newly, err)
+	}
+	if !kept(finished) {
+		t.Fatalf("finishing a day did not keep the trip")
+	}
+	if newly, err = repo.CompleteDay(ctx, finishedDay); err != nil || newly {
+		t.Fatalf("completing twice = %v, %v", newly, err)
+	}
+
+	// The first keep's time stands.
+	var first, again time.Time
+	if err := pool.QueryRow(ctx, `SELECT saved_at FROM trips WHERE id = $1`, marked).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetMark(ctx, marked, markedStop, StopSkipped); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT saved_at FROM trips WHERE id = $1`, marked).Scan(&again); err != nil {
+		t.Fatal(err)
+	}
+	if !first.Equal(again) {
+		t.Fatalf("a second mark moved saved_at: %v -> %v", first, again)
+	}
+}

@@ -57,9 +57,9 @@ const feedFrom = `
 	        WHERE (b.blocker_id = $1 AND b.blocked_id = e.actor_id)
 	           OR (b.blocker_id = e.actor_id AND b.blocked_id = $1))
 	  AND (e.trip_id IS NULL
-	       OR t.visibility = 4
+	       OR (t.deleted_at IS NULL AND (t.visibility = 4
 	       OR (t.visibility = 2 AND EXISTS (
-	             SELECT 1 FROM follows m WHERE m.follower_id = e.actor_id AND m.followee_id = $1)))`
+	             SELECT 1 FROM follows m WHERE m.follower_id = e.actor_id AND m.followee_id = $1)))))`
 
 const feedColumns = `
 	SELECT e.id, e.actor_id, e.kind, e.payload, e.trip_id, e.created_at,

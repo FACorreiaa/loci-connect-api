@@ -117,7 +117,7 @@ type MembersRepository interface {
 	// ListWithMember lists userID's own trips and the trips they are a
 	// member of, most recently updated first, with their member role for the
 	// latter.
-	ListWithMember(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error)
+	ListWithMember(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error)
 	// CoPlannersMayApply is the owner's rule for tripID: whether co-planners
 	// may apply suggestions. ErrNotFound when there is no such trip.
 	CoPlannersMayApply(ctx context.Context, tripID uuid.UUID) (bool, error)
@@ -180,7 +180,7 @@ func (r *membersRepository) RemoveMember(ctx context.Context, tripID, userID uui
 
 func (r *membersRepository) CoPlannersMayApply(ctx context.Context, tripID uuid.UUID) (bool, error) {
 	var may bool
-	err := r.db.QueryRow(ctx, `SELECT co_planners_may_apply FROM trips WHERE id = $1`, tripID).Scan(&may)
+	err := r.db.QueryRow(ctx, `SELECT co_planners_may_apply FROM trips WHERE id = $1 AND deleted_at IS NULL`, tripID).Scan(&may)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrNotFound
 	}
@@ -191,7 +191,7 @@ func (r *membersRepository) CoPlannersMayApply(ctx context.Context, tripID uuid.
 }
 
 func (r *membersRepository) SetCoPlannersMayApply(ctx context.Context, tripID uuid.UUID, may bool) error {
-	tag, err := r.db.Exec(ctx, `UPDATE trips SET co_planners_may_apply = $2 WHERE id = $1`, tripID, may)
+	tag, err := r.db.Exec(ctx, `UPDATE trips SET co_planners_may_apply = $2 WHERE id = $1 AND deleted_at IS NULL`, tripID, may)
 	if err != nil {
 		return fmt.Errorf("set trip planning rules: %w", err)
 	}
@@ -298,6 +298,12 @@ func (r *membersRepository) Accept(ctx context.Context, code string, userID uuid
 		inv.TripID, userID, roleColumn(inv.Role), inv.CreatedBy); err != nil {
 		return nil, fmt.Errorf("add trip member: %w", err)
 	}
+	// A member joining keeps the trip, as the 0142 backfill counts it.
+	if _, err := tx.Exec(ctx, `
+		UPDATE trips SET saved_at = NOW() WHERE id = $1 AND saved_at IS NULL AND deleted_at IS NULL`,
+		inv.TripID); err != nil {
+		return nil, fmt.Errorf("keep joined trip: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `UPDATE trip_invites SET uses = uses + 1 WHERE code = $1`, code); err != nil {
 		return nil, fmt.Errorf("count invite use: %w", err)
 	}
@@ -325,10 +331,14 @@ func (r *membersRepository) JoinsSince(ctx context.Context, userID uuid.UUID, si
 	return n, nil
 }
 
-func (r *membersRepository) ListWithMember(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error) {
-	trips, total, err := r.trips.listTrips(ctx,
-		`user_id = $1 OR id IN (SELECT trip_id FROM trip_members WHERE user_id = $1)`,
-		[]any{userID}, limit, offset)
+func (r *membersRepository) ListWithMember(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, map[uuid.UUID]Role, int, error) {
+	// Deleted trips are the owner's alone; members never see them.
+	where := `(user_id = $1 OR id IN (SELECT trip_id FROM trip_members WHERE user_id = $1))`
+	if filter == ListDeleted {
+		where = `user_id = $1`
+	}
+	fw, order := filterClause(filter)
+	trips, total, err := r.trips.listTripsOrdered(ctx, where+` AND `+fw, order, []any{userID}, limit, offset)
 	if err != nil {
 		return nil, nil, 0, err
 	}

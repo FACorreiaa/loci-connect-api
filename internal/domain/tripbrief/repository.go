@@ -50,6 +50,7 @@ JOIN trips t ON (t.user_id = l.user_id OR EXISTS (
 		  AND NOT EXISTS (SELECT 1 FROM user_blocks b
 			WHERE (b.blocker_id = m.user_id AND b.blocked_id = t.user_id)
 			   OR (b.blocker_id = t.user_id AND b.blocked_id = m.user_id))))
+	AND t.deleted_at IS NULL
 	AND t.start_date <= l.local_ts::date AND t.end_date >= l.local_ts::date
 LEFT JOIN trip_days day ON day.trip_id = t.id
 	AND day.day_number = (l.local_ts::date - t.start_date) + 1

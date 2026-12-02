@@ -847,7 +847,7 @@ func (r *repository) Stats(ctx context.Context, owner uuid.UUID, tripVisibilitie
 		SELECT
 		  (SELECT COUNT(DISTINCT lower(city_name)) FROM user_visited_cities WHERE user_id = $1),
 		  (SELECT COUNT(DISTINCT NULLIF(country, '')) FROM user_visited_cities WHERE user_id = $1),
-		  (SELECT COUNT(*) FROM trips WHERE user_id = $1 AND visibility = ANY($2)),
+		  (SELECT COUNT(*) FROM trips WHERE user_id = $1 AND deleted_at IS NULL AND visibility = ANY($2)),
 		  (SELECT COUNT(*) FROM follows a
 		   JOIN follows b ON b.follower_id = a.followee_id AND b.followee_id = a.follower_id
 		   WHERE a.follower_id = $1),

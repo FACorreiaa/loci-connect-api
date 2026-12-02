@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FACorreiaa/loci-connect-api/pkg/flights"
@@ -68,6 +69,10 @@ type TripStop struct {
 	// MarkStop). Zero is open; SaveTrip never writes it.
 	Status   int16
 	StatusAt *time.Time
+
+	// UserNote is the traveller's own note on the stop. It is server-owned:
+	// a whole-trip save keeps the stored note unless ChangeSource is "note".
+	UserNote string
 }
 
 // TripDay is one day of a trip.
@@ -190,6 +195,29 @@ type Trip struct {
 	CopiedFromTripID *uuid.UUID
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+
+	// SavedAt is when the trip became kept; nil for a draft a chat search
+	// saved. Read only: the database sets it, the client never writes it.
+	SavedAt *time.Time
+	// DeletedAt is set when the trip is soft-deleted.
+	DeletedAt *time.Time
+
+	// What this save is, for the snapshot it writes and for the kept flag.
+	// ChangeSource is one of "chat", "editor", "restore", "rename",
+	// "assistant" or "note"; empty means "save". Only "chat" leaves a trip a
+	// draft; only "note" may change a stop's stored user note.
+	ChangeSource  string     `json:"-"`
+	ChangeSummary string     `json:"-"`
+	ActorID       *uuid.UUID `json:"-"`
+
+	// The change in day count made by this edit, used by followDayCount.
+	// Unexported, so it is never marshalled into snapshots.
+	dayDelta int
+	// restoreIDs are day and stop ids from one of this trip's own snapshots,
+	// set by a version restore: a day or stop removed since comes back
+	// under its old id. They are server-issued and this trip's alone, and
+	// their rows were deleted, so the ids are free. Per save, like dayDelta.
+	restoreIDs map[uuid.UUID]bool
 }
 
 // Repository persists trips. SaveTrip enforces optimistic concurrency and writes
@@ -199,6 +227,25 @@ type Repository interface {
 	ListTrips(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, int, error)
 	SaveTrip(ctx context.Context, t *Trip, baseVersion int64) (*Trip, error)
 	SetShare(ctx context.Context, id, userID uuid.UUID, isPublic bool, shareCode string) (*Trip, error)
+}
+
+// TrackingRepository is Repository plus the kept/deleted/history methods. It
+// is a separate interface so consumers that only read trips (and their test
+// fakes) need not implement it; NewRepository returns it.
+type TrackingRepository interface {
+	Repository
+	ListTripsFiltered(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, int, error)
+	SetKept(ctx context.Context, id, userID uuid.UUID, kept bool) (*Trip, error)
+	SoftDelete(ctx context.Context, id, userID uuid.UUID) error
+	RestoreDeleted(ctx context.Context, id, userID uuid.UUID) (*Trip, error)
+	ListVersions(ctx context.Context, id, userID uuid.UUID, limit, offset int) ([]TripVersion, int, error)
+	GetVersion(ctx context.Context, id, userID uuid.UUID, version int64) (*Trip, error)
+	// KeepForBookmark keeps the draft a legacy bookmark call refers to and
+	// returns its id, or nil, nil when there is none.
+	KeepForBookmark(ctx context.Context, userID uuid.UUID, sessionID *uuid.UUID, cityName string) (*uuid.UUID, error)
+	// TripsForBookmarks is KeepForBookmark inverted: the trip each legacy
+	// bookmark row refers to, or nil.
+	TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []BookmarkRef) ([]*uuid.UUID, error)
 }
 
 type repository struct {
@@ -219,7 +266,7 @@ func WithFlightLinks(p flights.Provider) RepositoryOption {
 	return func(r *repository) { r.links = p }
 }
 
-func NewRepository(db *pgxpool.Pool, logger *slog.Logger, opts ...RepositoryOption) Repository {
+func NewRepository(db *pgxpool.Pool, logger *slog.Logger, opts ...RepositoryOption) TrackingRepository {
 	r := &repository{db: db, logger: logger.With(slog.String("component", "trip-repository"))}
 	for _, o := range opts {
 		o(r)
@@ -230,7 +277,7 @@ func NewRepository(db *pgxpool.Pool, logger *slog.Logger, opts ...RepositoryOpti
 func (r *repository) GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, error) {
 	row := r.db.QueryRow(ctx, `
 		SELECT `+tripColumns+`
-		FROM trips WHERE id = $1 AND user_id = $2`, id, userID)
+		FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID)
 
 	t, err := scanTrip(row)
 	if err != nil {
@@ -246,16 +293,61 @@ func (r *repository) GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, 
 	return t, nil
 }
 
+// ListFilter selects which of a user's trips a list returns.
+type ListFilter int
+
+const (
+	// ListAll is every trip that is not deleted.
+	ListAll ListFilter = iota
+	// ListKept is the trips the traveller kept, newest kept first.
+	ListKept
+	// ListDrafts is the trips a chat search saved and nobody kept.
+	ListDrafts
+	// ListDeleted is the trips deleted within deletedRetention.
+	ListDeleted
+)
+
+// deletedRetention is how long a soft-deleted trip can still be listed and
+// restored. The purge job reuses it.
+const deletedRetention = 30 * 24 * time.Hour
+
+// filterClause is the SQL predicate and ORDER BY for f over the trips table.
+func filterClause(f ListFilter) (where, order string) {
+	switch f {
+	case ListKept:
+		return "deleted_at IS NULL AND saved_at IS NOT NULL", "saved_at DESC"
+	case ListDrafts:
+		return "deleted_at IS NULL AND saved_at IS NULL", "updated_at DESC"
+	case ListDeleted:
+		return fmt.Sprintf("deleted_at IS NOT NULL AND deleted_at > NOW() - interval '%d seconds'", int(deletedRetention.Seconds())), "deleted_at DESC"
+	default:
+		return "deleted_at IS NULL", "updated_at DESC"
+	}
+}
+
+// TripVersion is one entry of a trip's history.
+type TripVersion struct {
+	Version   int64
+	CreatedAt time.Time
+	Source    string
+	Summary   string
+}
+
 func (r *repository) ListTrips(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, int, error) {
+	return r.ListTripsFiltered(ctx, userID, ListAll, limit, offset)
+}
+
+func (r *repository) ListTripsFiltered(ctx context.Context, userID uuid.UUID, filter ListFilter, limit, offset int) ([]*Trip, int, error) {
+	where, order := filterClause(filter)
 	var total int
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trips WHERE user_id = $1`, userID).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trips WHERE user_id = $1 AND `+where, userID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count trips: %w", err)
 	}
 
 	rows, err := r.db.Query(ctx, `
 		SELECT `+tripColumns+`
-		FROM trips WHERE user_id = $1
-		ORDER BY updated_at DESC
+		FROM trips WHERE user_id = $1 AND `+where+`
+		ORDER BY `+order+`
 		LIMIT $2 OFFSET $3`, userID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list trips: %w", err)
@@ -281,6 +373,111 @@ func (r *repository) ListTrips(ctx context.Context, userID uuid.UUID, limit, off
 		}
 	}
 	return trips, total, nil
+}
+
+// SetKept keeps or un-keeps a trip. It is not an edit: the version does not
+// move and no snapshot is written.
+func (r *repository) SetKept(ctx context.Context, id, userID uuid.UUID, kept bool) (*Trip, error) {
+	ct, err := r.db.Exec(ctx, `
+		UPDATE trips SET saved_at = CASE WHEN $3 THEN COALESCE(saved_at, NOW()) END, updated_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID, kept)
+	if err != nil {
+		return nil, fmt.Errorf("set kept: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return r.GetTrip(ctx, id, userID)
+}
+
+// SoftDelete hides a trip; RestoreDeleted brings it back within deletedRetention.
+func (r *repository) SoftDelete(ctx context.Context, id, userID uuid.UUID) error {
+	ct, err := r.db.Exec(ctx, `
+		UPDATE trips SET deleted_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID)
+	if err != nil {
+		return fmt.Errorf("soft delete trip: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RestoreDeleted undoes SoftDelete for a trip deleted less than
+// deletedRetention ago.
+func (r *repository) RestoreDeleted(ctx context.Context, id, userID uuid.UUID) (*Trip, error) {
+	ct, err := r.db.Exec(ctx, `
+		UPDATE trips SET deleted_at = NULL
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL AND deleted_at > $3`,
+		id, userID, time.Now().Add(-deletedRetention))
+	if err != nil {
+		return nil, fmt.Errorf("restore trip: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return r.GetTrip(ctx, id, userID)
+}
+
+// ownsLiveTrip is ErrNotFound unless userID owns the undeleted trip id.
+func (r *repository) ownsLiveTrip(ctx context.Context, id, userID uuid.UUID) error {
+	var one int
+	err := r.db.QueryRow(ctx, `SELECT 1 FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, id, userID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check trip owner: %w", err)
+	}
+	return nil
+}
+
+// ListVersions is a trip's history, newest first. Owner only.
+func (r *repository) ListVersions(ctx context.Context, id, userID uuid.UUID, limit, offset int) ([]TripVersion, int, error) {
+	if err := r.ownsLiveTrip(ctx, id, userID); err != nil {
+		return nil, 0, err
+	}
+	var total int
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM trip_snapshots WHERE trip_id = $1`, id).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count versions: %w", err)
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT version, created_at, source, summary FROM trip_snapshots
+		WHERE trip_id = $1 ORDER BY version DESC LIMIT $2 OFFSET $3`, id, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list versions: %w", err)
+	}
+	defer rows.Close()
+	var out []TripVersion
+	for rows.Next() {
+		var v TripVersion
+		if err := rows.Scan(&v.Version, &v.CreatedAt, &v.Source, &v.Summary); err != nil {
+			return nil, 0, fmt.Errorf("scan version: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, total, rows.Err()
+}
+
+// GetVersion is the trip as it stood at version. Owner only.
+func (r *repository) GetVersion(ctx context.Context, id, userID uuid.UUID, version int64) (*Trip, error) {
+	if err := r.ownsLiveTrip(ctx, id, userID); err != nil {
+		return nil, err
+	}
+	var data []byte
+	err := r.db.QueryRow(ctx, `SELECT data FROM trip_snapshots WHERE trip_id = $1 AND version = $2`, id, version).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get version: %w", err)
+	}
+	var t Trip
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, fmt.Errorf("decode version: %w", err)
+	}
+	return &t, nil
 }
 
 // SaveTrip upserts a trip in a single transaction: it validates the base version,
@@ -344,19 +541,19 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		newVersion = 1
 		err = tx.QueryRow(ctx, `
 			INSERT INTO trips (user_id, city_id, city_name, title, constraints, version, source_session_id,
-			                   copied_from_trip_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			RETURNING id, created_at, updated_at, visibility, share_details`,
+			                   copied_from_trip_id, saved_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN NOW() END)
+			RETURNING id, created_at, updated_at, visibility, share_details, saved_at`,
 			t.UserID, t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.SourceSessionID,
-			t.CopiedFromTripID).
-			Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt, &t.Visibility, &t.ShareDetails)
+			t.CopiedFromTripID, t.ChangeSource != "chat").
+			Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt, &t.Visibility, &t.ShareDetails, &t.SavedAt)
 		if err != nil {
 			return fmt.Errorf("insert trip: %w", err)
 		}
 	} else {
 		// Existing trip: lock the row and enforce the base version.
 		var storedVersion int64
-		err = tx.QueryRow(ctx, `SELECT version FROM trips WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+		err = tx.QueryRow(ctx, `SELECT version FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			t.ID, t.UserID).Scan(&storedVersion)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -372,13 +569,14 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		// stored values come back rather than whatever the client sent.
 		err = tx.QueryRow(ctx, `
 			UPDATE trips SET city_id = $1, city_name = $2, title = $3, constraints = $4,
-			                 version = $5, updated_at = NOW()
+			                 version = $5, updated_at = NOW(),
+			                 saved_at = CASE WHEN $7 THEN COALESCE(saved_at, NOW()) ELSE saved_at END
 			WHERE id = $6
 			RETURNING is_public, share_code, visibility, share_details, copied_from_trip_id, created_at, updated_at,
-			          start_date, end_date`,
-			t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.ID).
+			          start_date, end_date, saved_at`,
+			t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.ID, t.ChangeSource != "chat").
 			Scan(&t.IsPublic, &t.ShareCode, &t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.CreatedAt, &t.UpdatedAt,
-				&t.StartDate, &t.EndDate)
+				&t.StartDate, &t.EndDate, &t.SavedAt)
 		if err != nil {
 			return fmt.Errorf("update trip: %w", err)
 		}
@@ -389,10 +587,21 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	// but ids survive: a day or stop the client sends back with the id it was
 	// given is re-inserted under that id, so an edit never invalidates what
 	// the clients hold (web's AddToTrip day choice, iOS's reminders keyed by
-	// stop). Only ids this trip owned before the save are honoured.
+	// stop). Only ids this trip owned before the save are honoured, plus,
+	// on a version restore, the ids of that version's own days and stops.
 	owned, err := ownedIDs(ctx, tx, t.ID)
 	if err != nil {
 		return err
+	}
+	keep := owned
+	if len(t.restoreIDs) > 0 {
+		keep = make(map[uuid.UUID]bool, len(owned)+len(t.restoreIDs))
+		for id := range owned {
+			keep[id] = true
+		}
+		for id := range t.restoreIDs {
+			keep[id] = true
+		}
 	}
 	finished, err := finishedDays(ctx, tx, t.ID)
 	if err != nil {
@@ -401,10 +610,13 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	if err := carryPins(ctx, tx, t); err != nil {
 		return err
 	}
+	if err := carryUserNotes(ctx, tx, t, owned); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM trip_days WHERE trip_id = $1`, t.ID); err != nil {
 		return fmt.Errorf("clear days: %w", err)
 	}
-	if err := insertDays(ctx, tx, t, owned); err != nil {
+	if err := insertDays(ctx, tx, t, keep); err != nil {
 		return err
 	}
 	if err := keepFieldState(ctx, tx, t, finished); err != nil {
@@ -412,6 +624,9 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	}
 	if existing {
 		if err := followDayOne(ctx, tx, t); err != nil {
+			return err
+		}
+		if err := followDayCount(ctx, tx, t); err != nil {
 			return err
 		}
 	}
@@ -446,6 +661,8 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 		}
 	}
 
+	t.dayDelta = 0
+	t.restoreIDs = nil
 	return insertSnapshot(ctx, tx, t)
 }
 
@@ -486,18 +703,29 @@ func insertSnapshot(ctx context.Context, tx pgx.Tx, t *Trip) error {
 	if err != nil {
 		return fmt.Errorf("marshal snapshot: %w", err)
 	}
+	source := t.ChangeSource
+	if source == "" {
+		source = "save"
+	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO trip_snapshots (trip_id, version, data) VALUES ($1, $2, $3)`,
-		t.ID, t.Version, snapshotJSON); err != nil {
+		INSERT INTO trip_snapshots (trip_id, version, data, source, summary, actor_id)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		t.ID, t.Version, snapshotJSON, source, t.ChangeSummary, t.ActorID); err != nil {
 		return fmt.Errorf("insert snapshot: %w", err)
+	}
+	// Keep the newest 50 versions of a trip.
+	if _, err := tx.Exec(ctx, `DELETE FROM trip_snapshots WHERE trip_id = $1 AND version <= $2 - 50`,
+		t.ID, t.Version); err != nil {
+		return fmt.Errorf("prune snapshots: %w", err)
 	}
 	return nil
 }
 
 func (r *repository) SetShare(ctx context.Context, id, userID uuid.UUID, isPublic bool, shareCode string) (*Trip, error) {
 	ct, err := r.db.Exec(ctx, `
-		UPDATE trips SET is_public = $1, share_code = COALESCE(share_code, $2), updated_at = NOW()
-		WHERE id = $3 AND user_id = $4`, isPublic, shareCode, id, userID)
+		UPDATE trips SET is_public = $1, share_code = COALESCE(share_code, $2), updated_at = NOW(),
+		                 saved_at = COALESCE(saved_at, NOW())
+		WHERE id = $3 AND user_id = $4 AND deleted_at IS NULL`, isPublic, shareCode, id, userID)
 	if err != nil {
 		return nil, fmt.Errorf("set share: %w", err)
 	}
@@ -620,6 +848,48 @@ func carryPins(ctx context.Context, tx pgx.Tx, t *Trip) error {
 	return nil
 }
 
+// carryUserNotes keeps a stop's stored user note across a save. The note is
+// server-owned: a client that predates it sends none, and its whole-trip save
+// must not erase what the traveller wrote. Only a save with ChangeSource
+// "note" may change it. A stop is matched by an id the trip owned.
+func carryUserNotes(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID]bool) error {
+	if t.ID == uuid.Nil || t.ChangeSource == "note" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT s.id, s.user_note
+		FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
+		WHERE d.trip_id = $1 AND s.user_note <> ''`, t.ID)
+	if err != nil {
+		return fmt.Errorf("stored user notes: %w", err)
+	}
+	defer rows.Close()
+	stored := map[uuid.UUID]string{}
+	for rows.Next() {
+		var (
+			id   uuid.UUID
+			note string
+		)
+		if err := rows.Scan(&id, &note); err != nil {
+			return fmt.Errorf("stored user notes: %w", err)
+		}
+		stored[id] = note
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("stored user notes: %w", err)
+	}
+	for di := range t.Days {
+		for si := range t.Days[di].Stops {
+			s := &t.Days[di].Stops[si]
+			if !owned[s.ID] {
+				continue
+			}
+			s.UserNote = stored[s.ID]
+		}
+	}
+	return nil
+}
+
 // finishedDays is when each finished day of a trip was finished, read before
 // SaveTrip replaces the days.
 func finishedDays(ctx context.Context, tx pgx.Tx, tripID uuid.UUID) (map[uuid.UUID]time.Time, error) {
@@ -672,7 +942,8 @@ func keepFieldState(ctx context.Context, tx pgx.Tx, t *Trip, finished map[uuid.U
 }
 
 // keepID is the id to insert a day or stop under: the one the client sent
-// back when this trip owned it, otherwise nil for the database to choose.
+// back when this trip owned it (or, on a restore, when the restored version
+// had it), otherwise nil for the database to choose.
 func keepID(id uuid.UUID, owned map[uuid.UUID]bool) *uuid.UUID {
 	if id == uuid.Nil || !owned[id] {
 		return nil
@@ -714,10 +985,10 @@ func insertDays(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID]boo
 				return fmt.Errorf("marshal recommendation trace: %w", err)
 			}
 			stops.Queue(`
-				INSERT INTO trip_stops (id, day_id, poi_id, order_index, name, start_minute, duration_minutes, notes, booking_url, recommendation_trace, lat, lon, address)
-				VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+				INSERT INTO trip_stops (id, day_id, poi_id, order_index, name, start_minute, duration_minutes, notes, booking_url, recommendation_trace, lat, lon, address, user_note)
+				VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
 				keepID(s.ID, owned), day.ID, s.POIID, s.OrderIndex, s.Name, s.StartMinute, s.DurationMinutes, s.Notes, s.BookingURL, traceJSON,
-				s.Lat, s.Lon, s.Address)
+				s.Lat, s.Lon, s.Address, s.UserNote)
 		}
 	}
 	if stops.Len() == 0 {
@@ -887,7 +1158,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 	stopRows, err := r.db.Query(ctx, `
 		SELECT s.id, s.day_id, s.poi_id, s.order_index, s.name, s.start_minute,
 		       s.duration_minutes, s.notes, s.booking_url, s.recommendation_trace,
-		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address
+		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address, s.user_note
 		FROM trip_stops s
 		JOIN trip_days d ON d.id = s.day_id
 		LEFT JOIN trip_stop_marks m ON m.stop_id = s.id
@@ -906,7 +1177,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 		)
 		if err := stopRows.Scan(&s.ID, &dayID, &s.POIID, &s.OrderIndex, &s.Name,
 			&s.StartMinute, &s.DurationMinutes, &s.Notes, &s.BookingURL, &traceJSON,
-			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address); err != nil {
+			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address, &s.UserNote); err != nil {
 			return fmt.Errorf("scan stop: %w", err)
 		}
 		if len(traceJSON) > 0 && string(traceJSON) != "null" {
@@ -930,7 +1201,8 @@ type rowScanner interface {
 // tripColumns is what scanTrip reads, in order.
 const tripColumns = `id, user_id, city_id, city_name, title, constraints, version,
 		       source_session_id, is_public, share_code, created_at, updated_at,
-		       visibility, share_details, copied_from_trip_id, start_date, end_date`
+		       visibility, share_details, copied_from_trip_id, start_date, end_date,
+		       saved_at, deleted_at`
 
 func scanTrip(row rowScanner) (*Trip, error) {
 	var (
@@ -939,7 +1211,7 @@ func scanTrip(row rowScanner) (*Trip, error) {
 	)
 	if err := row.Scan(&t.ID, &t.UserID, &t.CityID, &t.CityName, &t.Title, &constraintsJSON,
 		&t.Version, &t.SourceSessionID, &t.IsPublic, &t.ShareCode, &t.CreatedAt, &t.UpdatedAt,
-		&t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.StartDate, &t.EndDate); err != nil {
+		&t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.StartDate, &t.EndDate, &t.SavedAt, &t.DeletedAt); err != nil {
 		return nil, err
 	}
 	if len(constraintsJSON) > 0 {
@@ -1084,7 +1356,7 @@ func (r *repository) LatestForSession(ctx context.Context, userID, sessionID uui
 	var id uuid.UUID
 	err := r.db.QueryRow(ctx, `
 		SELECT t.id FROM trips t
-		WHERE t.user_id = $1
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
 		  AND (t.source_session_id = $2
 		       OR EXISTS (SELECT 1 FROM trip_cities c WHERE c.trip_id = t.id AND c.session_id = $3))
 		ORDER BY t.updated_at DESC LIMIT 1`, userID, sessionID.String(), sessionID).Scan(&id)
@@ -1095,4 +1367,130 @@ func (r *repository) LatestForSession(ctx context.Context, userID, sessionID uui
 		return nil, fmt.Errorf("trip for session: %w", err)
 	}
 	return r.GetTrip(ctx, id, userID)
+}
+
+// bookmarkCityWindow is how recent a draft must be for a bookmark with no
+// session to be matched to it by city name.
+const bookmarkCityWindow = 24 * time.Hour
+
+// KeepForBookmark keeps the trip a legacy BookmarkItinerary call refers to.
+// With a session it is that session's latest trip; otherwise the newest draft
+// for the city edited in the last 24 hours. No match is nil, nil: the caller
+// has nothing to keep, which is not an error.
+func (r *repository) KeepForBookmark(ctx context.Context, userID uuid.UUID, sessionID *uuid.UUID, cityName string) (*uuid.UUID, error) {
+	var id uuid.UUID
+	switch {
+	case sessionID != nil:
+		t, err := r.LatestForSession(ctx, userID, *sessionID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		id = t.ID
+	case strings.TrimSpace(cityName) != "":
+		err := r.db.QueryRow(ctx, `
+			SELECT id FROM trips
+			WHERE user_id = $1 AND saved_at IS NULL AND deleted_at IS NULL
+			  AND lower(city_name) = lower($2) AND updated_at >= $3
+			ORDER BY updated_at DESC LIMIT 1`,
+			userID, strings.TrimSpace(cityName), time.Now().Add(-bookmarkCityWindow)).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("draft for city: %w", err)
+		}
+	default:
+		return nil, nil
+	}
+	if _, err := r.SetKept(ctx, id, userID, true); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &id, nil
+}
+
+// BookmarkRef is what a legacy bookmark row (user_saved_itineraries) says
+// about the trip it saved.
+type BookmarkRef struct {
+	SessionID *uuid.UUID
+	CityID    *uuid.UUID
+	CreatedAt time.Time
+}
+
+// TripsForBookmarks is KeepForBookmark inverted (ruling R14): for each legacy
+// bookmark row, the trip that bookmark refers to, or nil. One query for all
+// rows, so every bookmark shim (delete, list dedupe) shares one rule.
+//
+//   - A row with a session is matched by the session alone, as
+//     LatestForSession matches it: the user's most recently edited live trip
+//     whose own session, or one of whose cities' sessions, it is.
+//   - A row without one is matched by city: the user's live kept trip in the
+//     row's city (trips.city_id is the row's primary_city_id, or the trip's
+//     city name is that city's name, case-insensitively) whose saved_at is
+//     within bookmarkCityWindow of the row's created_at either way, nearest
+//     first. A dual-mode bookmark writes its row just before it keeps the
+//     trip, so the window is symmetric. A row with no city matches nothing.
+//
+// Each row matches at most one trip.
+func (r *repository) TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []BookmarkRef) ([]*uuid.UUID, error) {
+	out := make([]*uuid.UUID, len(refs))
+	if len(refs) == 0 {
+		return out, nil
+	}
+	sessions := make([]pgtype.UUID, len(refs))
+	cities := make([]pgtype.UUID, len(refs))
+	created := make([]time.Time, len(refs))
+	for i, b := range refs {
+		if b.SessionID != nil {
+			sessions[i] = pgtype.UUID{Bytes: *b.SessionID, Valid: true}
+		}
+		if b.CityID != nil {
+			cities[i] = pgtype.UUID{Bytes: *b.CityID, Valid: true}
+		}
+		created[i] = b.CreatedAt
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT b.ord, COALESCE(s.id, c.id)
+		FROM unnest($2::uuid[], $3::uuid[], $4::timestamptz[]) WITH ORDINALITY AS b(session_id, city_id, created_at, ord)
+		LEFT JOIN LATERAL (
+			SELECT t.id FROM trips t
+			WHERE b.session_id IS NOT NULL
+			  AND t.user_id = $1 AND t.deleted_at IS NULL
+			  AND (t.source_session_id = b.session_id::text
+			       OR EXISTS (SELECT 1 FROM trip_cities tc WHERE tc.trip_id = t.id AND tc.session_id = b.session_id))
+			ORDER BY t.updated_at DESC LIMIT 1
+		) s ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT t.id FROM trips t
+			WHERE b.session_id IS NULL AND b.city_id IS NOT NULL
+			  AND t.user_id = $1 AND t.deleted_at IS NULL AND t.saved_at IS NOT NULL
+			  AND (t.city_id = b.city_id
+			       OR lower(t.city_name) = (SELECT lower(ci.name) FROM cities ci WHERE ci.id = b.city_id))
+			  AND abs(extract(epoch FROM t.saved_at - b.created_at)) <= $5
+			ORDER BY abs(extract(epoch FROM t.saved_at - b.created_at)), t.id LIMIT 1
+		) c ON TRUE`,
+		userID, sessions, cities, created, bookmarkCityWindow.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("trips for bookmarks: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			ord int64
+			id  pgtype.UUID
+		)
+		if err := rows.Scan(&ord, &id); err != nil {
+			return nil, fmt.Errorf("trips for bookmarks: %w", err)
+		}
+		if id.Valid && ord >= 1 && int(ord) <= len(out) {
+			tid := uuid.UUID(id.Bytes)
+			out[ord-1] = &tid
+		}
+	}
+	return out, rows.Err()
 }

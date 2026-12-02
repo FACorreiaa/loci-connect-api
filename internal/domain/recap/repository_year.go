@@ -53,7 +53,7 @@ func (p *pgRepository) YearCandidates(ctx context.Context, year int, only []uuid
 		WHERE NOT EXISTS (SELECT 1 FROM recaps r WHERE r.kind = 2 AND r.user_id = u.id AND r.year = $1)
 		  AND ($5::uuid[] IS NULL OR u.id = ANY($5))
 		  AND (EXISTS (SELECT 1 FROM user_visited_pois v WHERE v.user_id = u.id AND v.visited_at >= $2 AND v.visited_at < $3)
-		       OR EXISTS (SELECT 1 FROM trips t WHERE t.user_id = u.id AND t.start_date BETWEEN $2::date AND $3::date))
+		       OR EXISTS (SELECT 1 FROM trips t WHERE t.user_id = u.id AND t.deleted_at IS NULL AND t.start_date BETWEEN $2::date AND $3::date))
 		ORDER BY u.id
 		LIMIT $4`, year, from, to, limit, only)
 	if err != nil {
@@ -343,7 +343,7 @@ func (p *pgRepository) loadYearTrips(ctx context.Context, f *YearFacts, s yearSc
 		SELECT t.id, t.city_name, t.start_date, t.end_date, MIN(d.date), COUNT(d.id)
 		FROM trips t
 		LEFT JOIN trip_days d ON d.trip_id = t.id
-		WHERE t.user_id = $1
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
 		GROUP BY t.id
 		HAVING COALESCE(t.start_date::timestamptz, MIN(d.date)) >= $2
 		   AND COALESCE(t.start_date::timestamptz, MIN(d.date)) < $3`, f.UserID, wideFrom, wideTo)
@@ -395,7 +395,7 @@ func (p *pgRepository) loadYearTrips(ctx context.Context, f *YearFacts, s yearSc
 		SELECT d.trip_id, d.date, COALESCE(NULLIF(d.city_name, ''), t.city_name), d.city_id, d.city_lat, d.city_lon
 		FROM trip_days d
 		JOIN trips t ON t.id = d.trip_id
-		WHERE t.user_id = $1 AND d.date >= $2 AND d.date < $3`, f.UserID, wideFrom, wideTo)
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL AND d.date >= $2 AND d.date < $3`, f.UserID, wideFrom, wideTo)
 	if err != nil {
 		return fmt.Errorf("year recap trip days: %w", err)
 	}
@@ -435,7 +435,7 @@ func (p *pgRepository) loadYearPlaces(ctx context.Context, f *YearFacts, s yearS
 		JOIN trip_days d ON d.id = s.day_id
 		JOIN trips t ON t.id = m.trip_id
 		LEFT JOIN `+poiOn("s.poi_id")+`
-		WHERE t.user_id = $1 AND m.status = 2 AND m.marked_at >= $2 AND m.marked_at < $3`,
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL AND m.status = 2 AND m.marked_at >= $2 AND m.marked_at < $3`,
 		f.UserID, wideFrom, wideTo)
 	if err != nil {
 		return fmt.Errorf("year recap places: %w", err)

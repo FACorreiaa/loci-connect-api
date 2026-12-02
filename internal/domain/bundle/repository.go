@@ -169,11 +169,12 @@ type Repository interface {
 	MarkRefunded(ctx context.Context, paymentIntentID string) error
 
 	// ClaimedTrip returns the trip this user's claim of the pack produced, if
-	// there is one.
+	// there is one and it is not deleted.
 	ClaimedTrip(ctx context.Context, userID, bundleID uuid.UUID) (tripID uuid.UUID, found bool, err error)
 	// ClaimOnce makes this user's claim of the pack, at most once. Under a
-	// per-user-per-pack lock it reads the claim; when there is none it calls
-	// create with the claim's transaction and records the trip create wrote,
+	// per-user-per-pack lock it reads the claim; when there is none, or its
+	// trip is deleted, it calls create with the claim's transaction and
+	// records (or repoints the claim at) the trip create wrote,
 	// committing both together. created reports whether this call wrote the
 	// trip; when it is false, tripID is the claim another call already holds
 	// and create was never called.
@@ -408,12 +409,15 @@ func (r *RepositoryImpl) LoadDays(ctx context.Context, bundleID uuid.UUID, maxDa
 	return days, nil
 }
 
-// ClaimedTrip reads bundle_claims. A deleted trip takes its claim row with it.
+// ClaimedTrip reads bundle_claims. A purged trip takes its claim row with it;
+// a soft-deleted one keeps the row until the purge, so the lookup joins the
+// trip and treats a deleted one as unclaimed.
 func (r *RepositoryImpl) ClaimedTrip(ctx context.Context, userID, bundleID uuid.UUID) (uuid.UUID, bool, error) {
 	var tripID uuid.UUID
 	err := r.pgpool.QueryRow(ctx, `
-        SELECT trip_id FROM bundle_claims
-        WHERE user_id = $1 AND bundle_id = $2`, userID, bundleID).Scan(&tripID)
+        SELECT c.trip_id FROM bundle_claims c
+        JOIN trips t ON t.id = c.trip_id AND t.deleted_at IS NULL
+        WHERE c.user_id = $1 AND c.bundle_id = $2`, userID, bundleID).Scan(&tripID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, false, nil
 	}
@@ -439,6 +443,10 @@ func (r *RepositoryImpl) ClaimedTrip(ctx context.Context, userID, bundleID uuid.
 // load: the waiters held every connection in the pool, blocked on the lock,
 // and the lock holder could never get one to write its trip. It also left an
 // orphan trip whenever the claim insert failed; now both roll back together.
+//
+// A claim row whose trip is soft-deleted no longer holds the pack: the claim
+// writes a fresh trip and repoints the row at it, in the same transaction.
+// The row is keyed by user and pack, so it is updated rather than added.
 func (r *RepositoryImpl) ClaimOnce(ctx context.Context, userID, bundleID uuid.UUID, create func(context.Context, pgx.Tx) (uuid.UUID, error)) (uuid.UUID, bool, error) {
 	tx, err := r.pgpool.Begin(ctx)
 	if err != nil {
@@ -451,17 +459,22 @@ func (r *RepositoryImpl) ClaimOnce(ctx context.Context, userID, bundleID uuid.UU
 		return uuid.Nil, false, fmt.Errorf("lock bundle claim: %w", err)
 	}
 
-	var held uuid.UUID
+	var (
+		held     uuid.UUID
+		heldLive bool
+	)
 	err = tx.QueryRow(ctx, `
-        SELECT trip_id FROM bundle_claims
-        WHERE user_id = $1 AND bundle_id = $2`, userID, bundleID).Scan(&held)
+        SELECT c.trip_id, (t.id IS NOT NULL) FROM bundle_claims c
+        LEFT JOIN trips t ON t.id = c.trip_id AND t.deleted_at IS NULL
+        WHERE c.user_id = $1 AND c.bundle_id = $2`, userID, bundleID).Scan(&held, &heldLive)
+	hasRow := err == nil
 	switch {
-	case err == nil:
+	case hasRow && heldLive:
 		if err := tx.Commit(ctx); err != nil {
 			return uuid.Nil, false, fmt.Errorf("commit bundle claim read: %w", err)
 		}
 		return held, false, nil
-	case !errors.Is(err, pgx.ErrNoRows):
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return uuid.Nil, false, fmt.Errorf("read bundle claim: %w", err)
 	}
 
@@ -469,9 +482,16 @@ func (r *RepositoryImpl) ClaimOnce(ctx context.Context, userID, bundleID uuid.UU
 	if err != nil {
 		return uuid.Nil, false, err
 	}
-	if _, err := tx.Exec(ctx, `
+	record := `
         INSERT INTO bundle_claims (user_id, bundle_id, trip_id)
-        VALUES ($1, $2, $3)`, userID, bundleID, tripID); err != nil {
+        VALUES ($1, $2, $3)`
+	if hasRow {
+		// The held trip is soft-deleted: repoint the claim at the fresh copy.
+		record = `
+        UPDATE bundle_claims SET trip_id = $3
+        WHERE user_id = $1 AND bundle_id = $2`
+	}
+	if _, err := tx.Exec(ctx, record, userID, bundleID, tripID); err != nil {
 		return uuid.Nil, false, fmt.Errorf("record bundle claim: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

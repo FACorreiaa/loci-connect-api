@@ -62,7 +62,7 @@ func (a *Assembler) userHistory(ctx context.Context, userID uuid.UUID, cityName 
 	rows, err := a.db.Query(ctx, `
 		SELECT city_name, title, start_date
 		FROM trips
-		WHERE user_id = $1 AND city_name <> ''
+		WHERE user_id = $1 AND deleted_at IS NULL AND city_name <> ''
 		ORDER BY COALESCE(start_date, updated_at) DESC
 		LIMIT $2`, userID, MaxHistoryTrips)
 	if err != nil {

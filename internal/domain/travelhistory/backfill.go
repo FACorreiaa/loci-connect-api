@@ -224,7 +224,7 @@ func (r *repository) collectTripVisits(ctx context.Context, tx pgx.Tx, userID uu
 		FROM trip_days d
 		JOIN trips t ON t.id = d.trip_id
 		LEFT JOIN cities c ON c.id = COALESCE(d.city_id, t.city_id)
-		WHERE t.user_id = $1
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
 		  AND d.date IS NOT NULL
 		  AND d.date < NOW()
 		ORDER BY d.date ASC

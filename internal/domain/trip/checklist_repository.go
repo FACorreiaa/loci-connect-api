@@ -76,7 +76,7 @@ func normalizeDismissal(text string) string {
 func lockOwnedTrip(ctx context.Context, tx pgx.Tx, tripID, userID uuid.UUID) error {
 	var id uuid.UUID
 	err := tx.QueryRow(ctx,
-		`SELECT id FROM trips WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+		`SELECT id FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 		tripID, userID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -90,7 +90,7 @@ func lockOwnedTrip(ctx context.Context, tx pgx.Tx, tripID, userID uuid.UUID) err
 func (r *checklistRepository) ownsTrip(ctx context.Context, tripID, userID uuid.UUID) error {
 	var ok bool
 	if err := r.db.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM trips WHERE id = $1 AND user_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM trips WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL)`,
 		tripID, userID).Scan(&ok); err != nil {
 		return fmt.Errorf("check trip owner: %w", err)
 	}

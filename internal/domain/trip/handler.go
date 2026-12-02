@@ -90,6 +90,11 @@ type Handler struct {
 	commentNotify CommentNotifier
 	commentAdmins map[string]struct{}
 
+	// Optional, attached via WithTracking. Nil makes the kept, rename,
+	// delete, day, note and version RPCs, and ListTrips with a filter, answer
+	// Unimplemented.
+	tracking TrackingRepository
+
 	// now is the clock invites expire by. Nil is time.Now; tests set it.
 	now func() time.Time
 }
@@ -196,8 +201,14 @@ func (h *Handler) ListTrips(ctx context.Context, req *connect.Request[tripv1.Lis
 	if limit <= 0 || limit > 100 {
 		limit = 25
 	}
+	if filter := listFilterFromProto(req.Msg.GetFilter()); filter != ListAll {
+		if err := h.trackingReady(); err != nil {
+			return nil, err
+		}
+		return h.listFiltered(ctx, uid, filter, req.Msg.GetIncludeMember(), page, limit)
+	}
 	if req.Msg.GetIncludeMember() && h.membersReady() == nil {
-		return h.listWithMember(ctx, uid, page, limit)
+		return h.listWithMember(ctx, uid, ListAll, page, limit)
 	}
 	trips, total, err := h.repo.ListTrips(ctx, uid, limit, (page-1)*limit)
 	if err != nil {
@@ -211,8 +222,8 @@ func (h *Handler) ListTrips(ctx context.Context, req *connect.Request[tripv1.Lis
 
 // listWithMember is ListTrips with the trips the caller is a member of mixed
 // in, each marked with the caller's role and, when not theirs, its owner.
-func (h *Handler) listWithMember(ctx context.Context, uid uuid.UUID, page, limit int) (*connect.Response[tripv1.ListTripsResponse], error) {
-	trips, roles, total, err := h.members.ListWithMember(ctx, uid, limit, (page-1)*limit)
+func (h *Handler) listWithMember(ctx context.Context, uid uuid.UUID, filter ListFilter, page, limit int) (*connect.Response[tripv1.ListTripsResponse], error) {
+	trips, roles, total, err := h.members.ListWithMember(ctx, uid, filter, limit, (page-1)*limit)
 	if err != nil {
 		return nil, toConnectErr(err)
 	}

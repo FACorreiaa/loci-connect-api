@@ -261,7 +261,7 @@ func (r *repository) GlobeData(ctx context.Context, userID uuid.UUID, limit int)
 		FROM trip_legs l
 		JOIN trips t ON t.id = l.trip_id
 		LEFT JOIN trip_days d ON d.trip_id = l.trip_id AND d.day_number = l.after_day
-		WHERE t.user_id = $1
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
 		  AND l.from_lat IS NOT NULL AND l.from_lon IS NOT NULL
 		  AND l.to_lat IS NOT NULL AND l.to_lon IS NOT NULL
 		ORDER BY COALESCE(d.date, t.created_at) DESC, l.after_day ASC

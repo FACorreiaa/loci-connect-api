@@ -143,7 +143,9 @@ type Dependencies struct {
 	ShareRepo         share.Repository
 	TripRepo          trip.Repository
 	tripSaves         *trip.SaveNotifier
+	tripTracking      trip.TrackingRepository
 	stopCheckRunner   *trip.StopCheckRunner
+	tripPurger        *trip.Purger
 	TravelHistoryRepo travelhistory.Repository
 	// RunStore backs the cap interceptor and the run-status/notification RPCs.
 	RunStore runs.Store
@@ -395,7 +397,12 @@ func (d *Dependencies) initRepositories() error {
 	// Wrapped so the stop checker, built later with the trip handler, hears
 	// about trips the chat pipeline saves and has their checks ready by the
 	// time someone opens them. With checks off the wrapper does nothing.
-	d.tripSaves = trip.NotifyOnSave(trip.NewRepository(d.DB.Pool, d.Logger, trip.WithFlightLinks(d.flightLinks)))
+	//
+	// tripSaves wraps the repository and carries only Repository; the
+	// handler's kept, delete and version reads take the repository itself.
+	// Edits still go through tripSaves, so the save listener hears them.
+	d.tripTracking = trip.NewRepository(d.DB.Pool, d.Logger, trip.WithFlightLinks(d.flightLinks))
+	d.tripSaves = trip.NotifyOnSave(d.tripTracking)
 	d.TripRepo = d.tripSaves
 	d.TravelHistoryRepo = travelhistory.NewRepository(d.DB.Pool, d.Logger)
 	d.PreferenceRecorder = preference.NewRecorder(d.DB.Pool, d.Logger)
@@ -856,6 +863,15 @@ func (d *Dependencies) RunField(ctx context.Context) error {
 	return d.fieldRunner.Run(ctx)
 }
 
+// RunTripPurger removes trips deleted more than 30 days ago until ctx is
+// cancelled. Returns immediately when there is no database.
+func (d *Dependencies) RunTripPurger(ctx context.Context) error {
+	if d.tripPurger == nil {
+		return nil
+	}
+	return d.tripPurger.Run(ctx)
+}
+
 // RunJournalSweeper cleans up journal photos until ctx is cancelled.
 // Returns immediately when there is no database.
 func (d *Dependencies) RunJournalSweeper(ctx context.Context) error {
@@ -1085,7 +1101,8 @@ func (d *Dependencies) initHandlers() error {
 		d.GastronomyHandler = gastronomydomain.NewHandler(gen, d.Logger)
 	}
 	d.ItineraryHandler = itineraryhandler.NewItineraryHandler(d.ListSvc, d.ChatService, d.Logger).
-		WithItineraries(d.POIRepo)
+		WithItineraries(d.POIRepo).
+		WithTrips(d.tripTracking, d.Config.BookmarkShimMode)
 	d.ListHandler = itineraryhandler.NewListHandler(d.ListSvc, d.Logger)
 	d.StatisticsHandler = statistics.NewHandler(d.StatisticsSvc, d.Logger)
 	d.RecentsHandler = recents.NewHandler(d.RecentsSvc, d.Logger)
@@ -1127,8 +1144,10 @@ func (d *Dependencies) initHandlers() error {
 	d.ShareHandler = share.NewHandler(shareOrigin(d.Config.Server.BaseURL), d.ShareRepo)
 	d.TripHandler = trip.NewHandler(d.TripRepo, d.Config.Server.BaseURL, d.PreferenceRecorder, d.SubscriptionService).
 		WithPlaces(d.POIRepo).
-		WithSessionTrips(trip.NewSessionTrips(d.DB.Pool, d.Logger))
+		WithSessionTrips(trip.NewSessionTrips(d.DB.Pool, d.Logger)).
+		WithTracking(d.tripTracking)
 	if d.DB != nil {
+		d.tripPurger = trip.NewPurger(d.DB.Pool, pglock.New(d.DB.Pool, trip.PurgerLockKey), d.Logger)
 		d.TripHandler = d.TripHandler.WithChecklist(trip.NewChecklistRepository(d.DB.Pool))
 		// Every stop with a poi_id shows the POI's first stored picture, so a
 		// trip claimed from a City Pack keeps the photos the pack showed.
