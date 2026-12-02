@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FACorreiaa/loci-connect-api/pkg/flights"
@@ -242,6 +243,9 @@ type TrackingRepository interface {
 	// KeepForBookmark keeps the draft a legacy bookmark call refers to and
 	// returns its id, or nil, nil when there is none.
 	KeepForBookmark(ctx context.Context, userID uuid.UUID, sessionID *uuid.UUID, cityName string) (*uuid.UUID, error)
+	// TripsForBookmarks is KeepForBookmark inverted: the trip each legacy
+	// bookmark row refers to, or nil.
+	TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []BookmarkRef) ([]*uuid.UUID, error)
 }
 
 type repository struct {
@@ -1408,4 +1412,85 @@ func (r *repository) KeepForBookmark(ctx context.Context, userID uuid.UUID, sess
 		return nil, err
 	}
 	return &id, nil
+}
+
+// BookmarkRef is what a legacy bookmark row (user_saved_itineraries) says
+// about the trip it saved.
+type BookmarkRef struct {
+	SessionID *uuid.UUID
+	CityID    *uuid.UUID
+	CreatedAt time.Time
+}
+
+// TripsForBookmarks is KeepForBookmark inverted (ruling R14): for each legacy
+// bookmark row, the trip that bookmark refers to, or nil. One query for all
+// rows, so every bookmark shim (delete, list dedupe) shares one rule.
+//
+//   - A row with a session is matched by the session alone, as
+//     LatestForSession matches it: the user's most recently edited live trip
+//     whose own session, or one of whose cities' sessions, it is.
+//   - A row without one is matched by city: the user's live kept trip in the
+//     row's city (trips.city_id is the row's primary_city_id, or the trip's
+//     city name is that city's name, case-insensitively) whose saved_at is
+//     within bookmarkCityWindow of the row's created_at either way, nearest
+//     first. A dual-mode bookmark writes its row just before it keeps the
+//     trip, so the window is symmetric. A row with no city matches nothing.
+//
+// Each row matches at most one trip.
+func (r *repository) TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []BookmarkRef) ([]*uuid.UUID, error) {
+	out := make([]*uuid.UUID, len(refs))
+	if len(refs) == 0 {
+		return out, nil
+	}
+	sessions := make([]pgtype.UUID, len(refs))
+	cities := make([]pgtype.UUID, len(refs))
+	created := make([]time.Time, len(refs))
+	for i, b := range refs {
+		if b.SessionID != nil {
+			sessions[i] = pgtype.UUID{Bytes: *b.SessionID, Valid: true}
+		}
+		if b.CityID != nil {
+			cities[i] = pgtype.UUID{Bytes: *b.CityID, Valid: true}
+		}
+		created[i] = b.CreatedAt
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT b.ord, COALESCE(s.id, c.id)
+		FROM unnest($2::uuid[], $3::uuid[], $4::timestamptz[]) WITH ORDINALITY AS b(session_id, city_id, created_at, ord)
+		LEFT JOIN LATERAL (
+			SELECT t.id FROM trips t
+			WHERE b.session_id IS NOT NULL
+			  AND t.user_id = $1 AND t.deleted_at IS NULL
+			  AND (t.source_session_id = b.session_id::text
+			       OR EXISTS (SELECT 1 FROM trip_cities tc WHERE tc.trip_id = t.id AND tc.session_id = b.session_id))
+			ORDER BY t.updated_at DESC LIMIT 1
+		) s ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT t.id FROM trips t
+			WHERE b.session_id IS NULL AND b.city_id IS NOT NULL
+			  AND t.user_id = $1 AND t.deleted_at IS NULL AND t.saved_at IS NOT NULL
+			  AND (t.city_id = b.city_id
+			       OR lower(t.city_name) = (SELECT lower(ci.name) FROM cities ci WHERE ci.id = b.city_id))
+			  AND abs(extract(epoch FROM t.saved_at - b.created_at)) <= $5
+			ORDER BY abs(extract(epoch FROM t.saved_at - b.created_at)), t.id LIMIT 1
+		) c ON TRUE`,
+		userID, sessions, cities, created, bookmarkCityWindow.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("trips for bookmarks: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			ord int64
+			id  pgtype.UUID
+		)
+		if err := rows.Scan(&ord, &id); err != nil {
+			return nil, fmt.Errorf("trips for bookmarks: %w", err)
+		}
+		if id.Valid && ord >= 1 && int(ord) <= len(out) {
+			tid := uuid.UUID(id.Bytes)
+			out[ord-1] = &tid
+		}
+	}
+	return out, rows.Err()
 }

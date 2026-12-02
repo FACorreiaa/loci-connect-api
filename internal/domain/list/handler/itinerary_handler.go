@@ -49,6 +49,7 @@ type TripKeeper interface {
 	ListTripsFiltered(ctx context.Context, userID uuid.UUID, filter trip.ListFilter, limit, offset int) ([]*trip.Trip, int, error)
 	GetTrip(ctx context.Context, id, userID uuid.UUID) (*trip.Trip, error)
 	SetKept(ctx context.Context, id, userID uuid.UUID, kept bool) (*trip.Trip, error)
+	TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []trip.BookmarkRef) ([]*uuid.UUID, error)
 }
 
 // WithTrips connects the bookmark RPCs to kept trips. mode is "legacy" (the
@@ -251,22 +252,40 @@ func (h *ItineraryHandler) DeleteBookmark(ctx context.Context, req *connect.Requ
 	}
 
 	if h.tripsMode() {
-		// Un-keep, never delete the trip. An id that is no trip may be a
-		// legacy bookmark, so it goes on to the (quiet) legacy removal.
-		_, err := h.trips.SetKept(ctx, itineraryID, userID, false)
+		// A kept trip's id: un-keep it, never delete it, and remove its
+		// legacy twins with it so none reappears in the merged list. The
+		// twins are resolved first: the city rule only matches kept trips.
+		t, err := h.trips.GetTrip(ctx, itineraryID, userID)
+		if err != nil && !errors.Is(err, trip.ErrNotFound) {
+			h.logger.ErrorContext(ctx, "could not read trip", slog.Any("error", err))
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 		if err == nil {
+			if err := h.unkeepWithTwins(ctx, userID, t); err != nil {
+				return nil, err
+			}
 			msg := "itinerary bookmark removed: " + itineraryID.String()
 			return connect.NewResponse(&commonpb.Response{Success: true, Message: &msg}), nil
 		}
-		if !errors.Is(err, trip.ErrNotFound) {
-			h.logger.ErrorContext(ctx, "could not un-keep trip", slog.Any("error", err))
-			return nil, connect.NewError(connect.CodeInternal, err)
-		}
+		// No trip: it may be a legacy bookmark, which goes on to the (quiet)
+		// legacy removal below.
 	}
 
+	// In dual and trips modes the legacy row's trip is resolved before the
+	// row is removed, then un-kept.
+	var kept *uuid.UUID
+	if h.dualMode() || h.tripsMode() {
+		kept = h.bookmarkTrip(ctx, userID, itineraryID)
+	}
 	if err := h.chatService.RemoveItinerary(ctx, userID, itineraryID); err != nil {
 		h.logger.ErrorContext(ctx, "could not remove bookmarked itinerary", slog.Any("error", err))
 		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if kept != nil {
+		if _, err := h.trips.SetKept(ctx, *kept, userID, false); err != nil && !errors.Is(err, trip.ErrNotFound) {
+			h.logger.ErrorContext(ctx, "could not un-keep bookmarked trip", slog.Any("error", err))
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 	}
 
 	msg := "itinerary bookmark removed: " + itineraryID.String()
@@ -274,6 +293,86 @@ func (h *ItineraryHandler) DeleteBookmark(ctx context.Context, req *connect.Requ
 		Success: true,
 		Message: &msg,
 	}), nil
+}
+
+// bookmarkRef is what a legacy row says about its trip, for TripsForBookmarks.
+func bookmarkRef(it *locitypes.UserSavedItinerary) trip.BookmarkRef {
+	return trip.BookmarkRef{SessionID: it.SessionID, CityID: it.PrimaryCityID, CreatedAt: it.CreatedAt}
+}
+
+// bookmarkTrip is the trip the legacy bookmark id refers to (R14), or nil when
+// there is none or it cannot be told. Removing the bookmark goes ahead either
+// way, as the legacy delete always has.
+func (h *ItineraryHandler) bookmarkTrip(ctx context.Context, userID, itineraryID uuid.UUID) *uuid.UUID {
+	if h.itineraries == nil {
+		return nil
+	}
+	it, err := h.itineraries.GetItinerary(ctx, userID, itineraryID)
+	if err != nil || it == nil {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			h.logger.WarnContext(ctx, "could not read bookmark to un-keep its trip", slog.Any("error", err))
+		}
+		return nil
+	}
+	ids, err := h.trips.TripsForBookmarks(ctx, userID, []trip.BookmarkRef{bookmarkRef(it)})
+	if err != nil {
+		h.logger.WarnContext(ctx, "could not match bookmark to a trip", slog.Any("error", err))
+		return nil
+	}
+	return ids[0]
+}
+
+// legacyPageSize and legacyMaxPages bound the walk over a user's legacy
+// bookmarks when looking for a trip's twins.
+const (
+	legacyPageSize = 100
+	legacyMaxPages = 50
+)
+
+// unkeepWithTwins un-keeps t and removes its legacy twins: rows on its
+// session, and rows TripsForBookmarks matches to it. The twins are resolved
+// before anything is changed.
+func (h *ItineraryHandler) unkeepWithTwins(ctx context.Context, userID uuid.UUID, t *trip.Trip) error {
+	var rows []locitypes.UserSavedItinerary
+	for page := 1; page <= legacyMaxPages; page++ {
+		got, err := h.chatService.GetBookmarkedItineraries(ctx, userID, page, legacyPageSize)
+		if err != nil {
+			h.logger.ErrorContext(ctx, "could not list legacy bookmarks", slog.Any("error", err))
+			return connect.NewError(connect.CodeInternal, err)
+		}
+		rows = append(rows, got.Itineraries...)
+		if len(got.Itineraries) < legacyPageSize {
+			break
+		}
+	}
+	refs := make([]trip.BookmarkRef, len(rows))
+	for i := range rows {
+		refs[i] = bookmarkRef(&rows[i])
+	}
+	matched, err := h.trips.TripsForBookmarks(ctx, userID, refs)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "could not match legacy bookmarks", slog.Any("error", err))
+		return connect.NewError(connect.CodeInternal, err)
+	}
+	var twins []uuid.UUID
+	for i := range rows {
+		sameSession := rows[i].SessionID != nil && t.SourceSessionID != nil && rows[i].SessionID.String() == *t.SourceSessionID
+		if sameSession || (matched[i] != nil && *matched[i] == t.ID) {
+			twins = append(twins, rows[i].ID)
+		}
+	}
+
+	if _, err := h.trips.SetKept(ctx, t.ID, userID, false); err != nil {
+		h.logger.ErrorContext(ctx, "could not un-keep trip", slog.Any("error", err))
+		return connect.NewError(connect.CodeInternal, err)
+	}
+	for _, id := range twins {
+		if err := h.chatService.RemoveItinerary(ctx, userID, id); err != nil {
+			h.logger.ErrorContext(ctx, "could not remove legacy twin", slog.Any("error", err))
+			return connect.NewError(connect.CodeInternal, err)
+		}
+	}
+	return nil
 }
 
 // callerID is the authenticated user; every itinerary procedure is user-scoped.
@@ -339,22 +438,37 @@ func (h *ItineraryHandler) listKeptTrips(ctx context.Context, userID uuid.UUID, 
 	}
 	out := make([]*itineraryv1.UserSavedItinerary, 0, len(trips))
 	sessions := map[string]bool{}
+	listed := map[uuid.UUID]bool{}
 	for _, t := range trips {
 		out = append(out, tripToProto(t))
+		listed[t.ID] = true
 		if t.SourceSessionID != nil {
 			sessions[*t.SourceSessionID] = true
 		}
 	}
 	// Bookmarks no trip matched stay visible after the kept trips (first page
-	// only), unless a kept trip already covers their session.
+	// only), unless they are a listed trip's twin: on its session, or matched
+	// to it by TripsForBookmarks (the city rule).
 	if page == 1 {
 		legacy, lerr := h.chatService.GetBookmarkedItineraries(ctx, userID, 1, pageSize)
 		if lerr != nil {
 			h.logger.WarnContext(ctx, "could not list legacy bookmarks", slog.Any("error", lerr))
 		} else {
+			refs := make([]trip.BookmarkRef, len(legacy.Itineraries))
+			for i := range legacy.Itineraries {
+				refs[i] = bookmarkRef(&legacy.Itineraries[i])
+			}
+			matched, merr := h.trips.TripsForBookmarks(ctx, userID, refs)
+			if merr != nil {
+				h.logger.WarnContext(ctx, "could not match legacy bookmarks; deduping by session only", slog.Any("error", merr))
+				matched = make([]*uuid.UUID, len(refs))
+			}
 			for i := range legacy.Itineraries {
 				it := &legacy.Itineraries[i]
 				if it.SessionID != nil && sessions[it.SessionID.String()] {
+					continue
+				}
+				if matched[i] != nil && listed[*matched[i]] {
 					continue
 				}
 				out = append(out, itineraryToProto(it))

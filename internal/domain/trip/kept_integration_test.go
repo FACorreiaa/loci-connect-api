@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -269,4 +270,69 @@ func TestDeletedTripTakesNoSharingWrites(t *testing.T) {
 	mayAfter, err := members.CoPlannersMayApply(ctx, d.ID)
 	require.NoError(t, err)
 	assert.Equal(t, mayBefore, mayAfter, "a write to the deleted trip changed its planning rules")
+}
+
+// TripsForBookmarks inverts KeepForBookmark (R14): a row with a session is
+// matched by it alone; a row without one is matched to the user's kept trip in
+// its city whose saved_at is nearest its created_at, within 24h either way.
+func TestTripsForBookmarks(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	uid := newTripUser(t, "kept-bm-"+uuid.NewString()+"@loci.test")
+	cityName := "Bm-" + uuid.NewString()[:8]
+	var cityID uuid.UUID
+	require.NoError(t, testTripDB.QueryRow(ctx,
+		`INSERT INTO cities (name, country) VALUES ($1, 'Test') RETURNING id`, cityName).Scan(&cityID))
+
+	trip := func(city string, cityRef *uuid.UUID, session *string, savedAgo time.Duration) uuid.UUID {
+		t.Helper()
+		tr, err := repo.SaveTrip(ctx, &Trip{
+			UserID: uid, CityName: city, CityID: cityRef, Title: city, SourceSessionID: session, ChangeSource: "chat",
+		}, 0)
+		require.NoError(t, err)
+		if savedAgo >= 0 {
+			_, err = testTripDB.Exec(ctx, `UPDATE trips SET saved_at = $2 WHERE id = $1`, tr.ID, time.Now().Add(-savedAgo))
+			require.NoError(t, err)
+		}
+		return tr.ID
+	}
+	sess := uuid.New()
+	sessStr := sess.String()
+	near := trip(cityName, nil, nil, 2*time.Hour) // matched by name
+	far := trip(cityName, nil, nil, 10*time.Hour) // matched by name
+	byID := trip("Elsewhere", &cityID, nil, 100*time.Hour)
+	_ = trip(cityName, nil, nil, -1) // a draft: never a city match
+	inSession := trip(cityName, nil, &sessStr, 0)
+	other := uuid.New()
+	now := time.Now()
+
+	refs := []BookmarkRef{
+		{CityID: &cityID, CreatedAt: now.Add(-3 * time.Hour)},                     // 0: near (1h) beats far (7h)
+		{CityID: &cityID, CreatedAt: now.Add(-9 * time.Hour)},                     // 1: far (1h) beats near (7h)
+		{CreatedAt: now.Add(-2 * time.Hour)},                                      // 2: no city, no session
+		{SessionID: &sess, CityID: &cityID, CreatedAt: now.Add(-2 * time.Hour)},   // 3: session wins over city
+		{SessionID: &other, CityID: &cityID, CreatedAt: now.Add(-2 * time.Hour)},  // 4: unknown session, no city fallback
+		{CityID: &cityID, CreatedAt: now.Add(-48 * time.Hour)},                    // 5: nothing within 24h
+		{CityID: &cityID, CreatedAt: now.Add(-100*time.Hour - time.Minute)},       // 6: city by id
+		{CityID: &cityID, CreatedAt: now.Add(-2*time.Hour - 50*time.Millisecond)}, // 7: row written just before the keep
+	}
+	got, err := repo.TripsForBookmarks(ctx, uid, refs)
+	require.NoError(t, err)
+	require.Len(t, got, len(refs))
+	want := []*uuid.UUID{&near, &far, nil, &inSession, nil, nil, &byID, &near}
+	for i := range refs {
+		if want[i] == nil {
+			assert.Nil(t, got[i], "ref %d", i)
+			continue
+		}
+		if assert.NotNil(t, got[i], "ref %d", i) {
+			assert.Equal(t, *want[i], *got[i], "ref %d", i)
+		}
+	}
+
+	// Another user's bookmarks match none of these trips.
+	stranger := newTripUser(t, "kept-bm2-"+uuid.NewString()+"@loci.test")
+	got, err = repo.TripsForBookmarks(ctx, stranger, refs[:1])
+	require.NoError(t, err)
+	assert.Nil(t, got[0])
 }

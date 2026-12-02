@@ -42,9 +42,17 @@ type fakeChat struct {
 	legacy  []locitypes.UserSavedItinerary
 }
 
-func (f *fakeChat) SaveItineraryFromInteraction(_ context.Context, _ uuid.UUID, req locitypes.BookmarkRequest) (uuid.UUID, error) {
+// SaveItineraryFromInteraction records the legacy row the real insert would
+// write, created now: in dual mode that is just before the trip is kept.
+func (f *fakeChat) SaveItineraryFromInteraction(_ context.Context, uid uuid.UUID, req locitypes.BookmarkRequest) (uuid.UUID, error) {
 	f.saved = append(f.saved, req)
-	return uuid.New(), nil
+	id := uuid.New()
+	now := time.Now()
+	f.legacy = append([]locitypes.UserSavedItinerary{{
+		ID: id, UserID: uid, Title: req.Title, SessionID: req.SessionID, PrimaryCityID: req.PrimaryCityID,
+		CreatedAt: now, UpdatedAt: now,
+	}}, f.legacy...)
+	return id, nil
 }
 
 func (f *fakeChat) RemoveItinerary(_ context.Context, _, id uuid.UUID) error {
@@ -114,6 +122,50 @@ func (e *shimEnv) draft(t *testing.T, city, session string, stops int) *trip.Tri
 	require.NoError(t, err)
 	require.Nil(t, got.SavedAt)
 	return got
+}
+
+// city writes a cities row, for bookmarks that name their city by id.
+func (e *shimEnv) city(t *testing.T, name string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, shimDB.QueryRow(e.ctx, `INSERT INTO cities (name, country) VALUES ($1, 'Test') RETURNING id`, name).Scan(&id))
+	return id
+}
+
+// as is a handler in another shim mode over the same trips and bookmarks.
+func (e *shimEnv) as(mode string) *ItineraryHandler {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return NewItineraryHandler(nil, e.chat, log).WithItineraries(e.chat).WithTrips(e.repo, mode)
+}
+
+func (e *shimEnv) lastLegacyID(t *testing.T) uuid.UUID {
+	t.Helper()
+	require.NotEmpty(t, e.chat.legacy)
+	return e.chat.legacy[0].ID
+}
+
+func (e *shimEnv) listedIDs(t *testing.T, h *ItineraryHandler) []string {
+	t.Helper()
+	resp, err := h.GetUserItineraries(e.ctx, connect.NewRequest(&itineraryv1.GetUserItinerariesRequest{}))
+	require.NoError(t, err)
+	out := make([]string, 0, len(resp.Msg.Itineraries))
+	for _, it := range resp.Msg.Itineraries {
+		out = append(out, it.Id)
+	}
+	return out
+}
+
+func (e *shimEnv) del(t *testing.T, h *ItineraryHandler, id uuid.UUID) {
+	t.Helper()
+	_, err := h.DeleteBookmark(e.ctx, connect.NewRequest(&itineraryv1.DeleteBookmarkRequest{ItineraryId: id.String()}))
+	require.NoError(t, err)
+}
+
+func (e *shimEnv) savedAt(t *testing.T, id uuid.UUID) *time.Time {
+	t.Helper()
+	got, err := e.repo.GetTrip(e.ctx, id, e.uid)
+	require.NoError(t, err)
+	return got.SavedAt
 }
 
 func (e *shimEnv) bookmark(t *testing.T, req *itineraryv1.BookmarkRequest) error {
@@ -291,4 +343,100 @@ func TestTripsModeDeleteLegacyBookmark(t *testing.T) {
 	resp, err := e.h.GetUserItineraries(e.ctx, connect.NewRequest(&itineraryv1.GetUserItinerariesRequest{}))
 	require.NoError(t, err)
 	assert.Empty(t, resp.Msg.Itineraries)
+}
+
+// Dual mode: removing a bookmark removes its legacy row and un-keeps the trip
+// it kept, found by session or, with no session, by the city rule. The legacy
+// row is written just before the trip is kept, as the real dual write does.
+func TestDualDeleteUnkeepsTheTripItKept(t *testing.T) {
+	e := newShimEnv(t, "dual")
+	session := uuid.NewString()
+	bySession := e.draft(t, "Lisbon", session, 1)
+	cityName := "Porto-" + uuid.NewString()[:6]
+	cityID := e.city(t, cityName)
+	byCity := e.draft(t, cityName, "", 1)
+
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "s", PrimaryCityName: "Lisbon", SessionId: &session}))
+	sessionRow := e.lastLegacyID(t)
+	cid := cityID.String()
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "c", PrimaryCityName: cityName, PrimaryCityId: &cid}))
+	cityRow := e.lastLegacyID(t)
+	require.NotNil(t, e.savedAt(t, bySession.ID))
+	require.NotNil(t, e.savedAt(t, byCity.ID))
+
+	e.del(t, e.h, sessionRow)
+	assert.Nil(t, e.savedAt(t, bySession.ID), "the session's trip is a draft again")
+	assert.NotNil(t, e.savedAt(t, byCity.ID), "only the bookmark's own trip is un-kept")
+	e.del(t, e.h, cityRow)
+	assert.Nil(t, e.savedAt(t, byCity.ID), "the city-fallback trip is a draft again")
+	assert.ElementsMatch(t, []uuid.UUID{sessionRow, cityRow}, e.chat.removed)
+	assert.Empty(t, e.chat.legacy, "the legacy rows are gone")
+}
+
+// Trips mode: a kept trip's legacy twins (written in dual mode) are listed
+// once, as the trip, and deleting the trip once un-keeps it and removes them,
+// so nothing reappears. An unrelated bookmark is untouched.
+func TestTripsModeDeleteRemovesTwins(t *testing.T) {
+	e := newShimEnv(t, "dual")
+	session := uuid.NewString()
+	bySession := e.draft(t, "Lisbon", session, 1)
+	cityName := "Porto-" + uuid.NewString()[:6]
+	cityID := e.city(t, cityName)
+	byCity := e.draft(t, cityName, "", 1)
+	cid := cityID.String()
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "s", PrimaryCityName: "Lisbon", SessionId: &session}))
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "c", PrimaryCityName: cityName, PrimaryCityId: &cid}))
+	orphan := locitypes.UserSavedItinerary{ID: uuid.New(), UserID: e.uid, Title: "Orphan", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	e.chat.legacy = append(e.chat.legacy, orphan)
+
+	trips := e.as("trips")
+	assert.ElementsMatch(t, []string{bySession.ID.String(), byCity.ID.String(), orphan.ID.String()}, e.listedIDs(t, trips),
+		"each twin is shown once, as its trip")
+
+	e.del(t, trips, byCity.ID)
+	assert.Nil(t, e.savedAt(t, byCity.ID))
+	assert.ElementsMatch(t, []string{bySession.ID.String(), orphan.ID.String()}, e.listedIDs(t, trips),
+		"one delete: the city twin does not reappear")
+	e.del(t, trips, bySession.ID)
+	assert.Nil(t, e.savedAt(t, bySession.ID))
+	assert.Equal(t, []string{orphan.ID.String()}, e.listedIDs(t, trips), "one delete: the session twin does not reappear")
+	require.Len(t, e.chat.legacy, 1)
+	assert.Equal(t, orphan.ID, e.chat.legacy[0].ID)
+}
+
+// Trips mode: deleting a legacy id removes the row and un-keeps its trip.
+func TestTripsModeDeleteLegacyIDUnkeepsItsTrip(t *testing.T) {
+	e := newShimEnv(t, "dual")
+	session := uuid.NewString()
+	d := e.draft(t, "Lisbon", session, 1)
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "s", PrimaryCityName: "Lisbon", SessionId: &session}))
+	row := e.lastLegacyID(t)
+
+	trips := e.as("trips")
+	e.del(t, trips, row)
+	assert.Nil(t, e.savedAt(t, d.ID))
+	assert.Empty(t, e.chat.legacy)
+	assert.Empty(t, e.listedIDs(t, trips))
+}
+
+// A sessionless bookmark with no city id matches no trip: it is listed on its
+// own, and deleting either one leaves the other.
+func TestBookmarkWithoutCityMatchesNothing(t *testing.T) {
+	e := newShimEnv(t, "dual")
+	cityName := "Porto-" + uuid.NewString()[:6]
+	e.city(t, cityName)
+	d := e.draft(t, cityName, "", 1)
+	require.NoError(t, e.bookmark(t, &itineraryv1.BookmarkRequest{Title: "c", PrimaryCityName: cityName}))
+	row := e.lastLegacyID(t)
+	require.NotNil(t, e.savedAt(t, d.ID), "KeepForBookmark matched the draft by name")
+
+	trips := e.as("trips")
+	assert.ElementsMatch(t, []string{d.ID.String(), row.String()}, e.listedIDs(t, trips))
+	e.del(t, e.h, row) // dual
+	assert.NotNil(t, e.savedAt(t, d.ID), "a row with no city un-keeps nothing")
+
+	e.chat.legacy = append(e.chat.legacy, locitypes.UserSavedItinerary{ID: row, UserID: e.uid, Title: "c", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	e.del(t, trips, d.ID)
+	assert.Nil(t, e.savedAt(t, d.ID))
+	assert.Equal(t, []string{row.String()}, e.listedIDs(t, trips), "the unmatched row is not a twin")
 }
