@@ -79,6 +79,12 @@ func (r *repository) EnsureBackfilled(ctx context.Context, userID uuid.UUID) (bo
 	}
 	visits = append(visits, tripVisits...)
 
+	// The traveller's zone, for the day a check-off's visit falls on.
+	zone, err := userZone(ctx, tx, userID)
+	if err != nil {
+		return false, err
+	}
+
 	written := 0
 	for _, in := range visits {
 		in.Normalise(r.now())
@@ -86,6 +92,17 @@ func (r *repository) EnsureBackfilled(ctx context.Context, userID uuid.UUID) (bo
 			// Not an error: a signal we cannot place is simply not evidence of a
 			// visit. Skipping is the honest outcome.
 			continue
+		}
+		if in.POIID != "" {
+			// A stop checked off since records its own visit. The old signal
+			// for the same place on the same day is that visit, not another.
+			held, err := checkOffHolds(ctx, tx, userID, in.POIID, in.VisitedAt, zone)
+			if err != nil {
+				return false, err
+			}
+			if held {
+				continue
+			}
 		}
 		if _, err := upsertVisitedCity(ctx, tx, userID, in); err != nil {
 			return false, err

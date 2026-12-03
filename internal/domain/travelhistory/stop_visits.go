@@ -85,11 +85,11 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 		return StopVisitResult{Held: true}, nil
 	}
 
-	city, err := upsertVisitedCity(ctx, tx, userID, in)
+	city, was, err := countVisitedCity(ctx, tx, userID, in)
 	if err != nil {
 		return StopVisitResult{}, err
 	}
-	visitID, err := insertVisitedPOI(ctx, tx, userID, in, &v.StopID, &city.ID)
+	visitID, err := insertVisitedPOI(ctx, tx, userID, in, &stopLink{StopID: v.StopID, CityRow: city.ID, Was: was})
 	if err != nil {
 		return StopVisitResult{}, err
 	}
@@ -115,10 +115,9 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 // promoted to say so: the order of the two calls must not decide what
 // history remembers.
 func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (bool, error) {
-	var zone string
-	if err := tx.QueryRow(ctx,
-		`SELECT COALESCE((SELECT timezone FROM user_progress WHERE user_id = $1), '')`, userID).Scan(&zone); err != nil {
-		return false, fmt.Errorf("read timezone: %w", err)
+	zone, err := userZone(ctx, tx, userID)
+	if err != nil {
+		return false, err
 	}
 	start, end := LocalDay(in.VisitedAt, zone)
 
@@ -127,7 +126,7 @@ func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInp
 		WHERE user_id = $1 AND poi_id = $2 AND trip_id = $3 AND trip_stop_id IS NOT NULL
 		  AND visited_at >= $4 AND visited_at < $5`
 	var found bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 `+held+`)`,
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 `+held+`)`,
 		userID, in.POIID, in.TripID, start, end).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("check stop visit: %w", err)
@@ -141,6 +140,33 @@ func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInp
 		}
 	}
 	return found, nil
+}
+
+// userZone is the IANA zone the points layer keeps for the traveller, "" when
+// it keeps none. It is read as text and resolved here (LocalDay): asking the
+// database to resolve it means reading its whole timezone directory.
+func userZone(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (string, error) {
+	var zone string
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE((SELECT timezone FROM user_progress WHERE user_id = $1), '')`, userID).Scan(&zone); err != nil {
+		return "", fmt.Errorf("read timezone: %w", err)
+	}
+	return zone, nil
+}
+
+// checkOffHolds reports whether a stop's check-off recorded a visit to the
+// place on the day at falls on in zone, on any trip.
+func checkOffHolds(ctx context.Context, tx pgx.Tx, userID uuid.UUID, poiID string, at time.Time, zone string) (bool, error) {
+	start, end := LocalDay(at, zone)
+	var held bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM user_visited_pois
+			WHERE user_id = $1 AND poi_id = $2 AND trip_stop_id IS NOT NULL
+			  AND visited_at >= $3 AND visited_at < $4)`, userID, poiID, start, end).Scan(&held); err != nil {
+		return false, fmt.Errorf("check stop visit: %w", err)
+	}
+	return held, nil
 }
 
 // LocalDay is the day at falls on in the IANA zone tz, from its first
@@ -177,11 +203,13 @@ func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UU
 		out       DeletedVisit
 		cityRow   *uuid.UUID
 		visitedAt time.Time
+		firstWas  *time.Time
+		lastWas   *time.Time
 	)
 	err = tx.QueryRow(ctx, `
 		DELETE FROM user_visited_pois WHERE trip_stop_id = $1 AND user_id = $2
-		RETURNING id, poi_id, visited_city_id, visited_at`, stopID, userID).
-		Scan(&out.ID, &out.POIID, &cityRow, &visitedAt)
+		RETURNING id, poi_id, visited_city_id, visited_at, visited_city_first_was, visited_city_last_was`, stopID, userID).
+		Scan(&out.ID, &out.POIID, &cityRow, &visitedAt, &firstWas, &lastWas)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DeletedVisit{}, nil
 	}
@@ -195,7 +223,7 @@ func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UU
 		return DeletedVisit{}, fmt.Errorf("delete stop visit: %w", err)
 	}
 	if cityRow != nil {
-		if err := lowerVisitedCity(ctx, tx, userID, *cityRow, visitedAt); err != nil {
+		if err := lowerVisitedCity(ctx, tx, userID, *cityRow, visitedAt, firstWas, lastWas); err != nil {
 			return DeletedVisit{}, err
 		}
 	}
@@ -206,12 +234,15 @@ func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UU
 }
 
 // lowerVisitedCity takes back the one visit a check-off at visitedAt counted
-// towards the city row, after that visit's own row is gone.
+// towards the city row, after that visit's own row is gone. firstWas and
+// lastWas are the row's dates before the check-off, nil when it made the row.
 //
-// The row keeps no list of its visits, so when the visit taken back was its
-// first or its last, that end moves to the nearest place visit still recorded
-// in the city, and failing that to the other end.
-func lowerVisitedCity(ctx context.Context, tx pgx.Tx, userID, cityRow uuid.UUID, visitedAt time.Time) error {
+// The dates move only when the visit taken back was the row's first or last,
+// and then to what the row can still justify: the date it had before the
+// check-off, or a place visit recorded in the city since, whichever is nearer
+// the end that moved. They never leave the span the row had, and never cross
+// (chk_user_visited_cities_order), so a reopen cannot fail on them.
+func lowerVisitedCity(ctx context.Context, tx pgx.Tx, userID, cityRow uuid.UUID, visitedAt time.Time, firstWas, lastWas *time.Time) error {
 	// A count of one is this check-off's own (the column cannot hold zero),
 	// so the row goes; anything more is lowered below.
 	tag, err := tx.Exec(ctx,
@@ -222,32 +253,106 @@ func lowerVisitedCity(ctx context.Context, tx pgx.Tx, userID, cityRow uuid.UUID,
 	if tag.RowsAffected() > 0 {
 		return nil
 	}
+
+	var (
+		first, last      time.Time
+		earliest, latest *time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT c.first_visit_at, c.last_visit_at, v.earliest, v.latest
+		FROM user_visited_cities c
+		LEFT JOIN LATERAL (
+			SELECT MIN(p.visited_at) AS earliest, MAX(p.visited_at) AS latest
+			FROM user_visited_pois p
+			WHERE p.user_id = c.user_id
+			  AND (p.visited_city_id = c.id OR LOWER(BTRIM(p.city_name)) = LOWER(BTRIM(c.city_name)))
+			  AND p.visited_at BETWEEN c.first_visit_at AND c.last_visit_at
+		) v ON TRUE
+		WHERE c.id = $1 AND c.user_id = $2
+		FOR UPDATE OF c`, cityRow, userID).Scan(&first, &last, &earliest, &latest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The traveller removed the city since; there is nothing to lower.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read visited city: %w", err)
+	}
+	newFirst, newLast := datesWithout(first, last, visitedAt, cityDatesSeen{
+		FirstWas: firstWas, LastWas: lastWas, Earliest: earliest, Latest: latest,
+	})
 	if _, err := tx.Exec(ctx, `
-		UPDATE user_visited_cities c SET
-			visit_count    = c.visit_count - 1,
-			first_visit_at = CASE WHEN c.first_visit_at = $3
-				THEN COALESCE(left_.first_at, c.last_visit_at) ELSE c.first_visit_at END,
-			last_visit_at  = CASE WHEN c.last_visit_at = $3
-				THEN COALESCE(left_.last_at, c.first_visit_at) ELSE c.last_visit_at END,
-			updated_at     = NOW()
-		FROM (
-			SELECT MIN(v.visited_at) AS first_at, MAX(v.visited_at) AS last_at
-			FROM user_visited_pois v, user_visited_cities c2
-			WHERE c2.id = $1 AND v.user_id = $2
-			  AND (v.visited_city_id = c2.id OR LOWER(BTRIM(v.city_name)) = LOWER(BTRIM(c2.city_name)))
-		) left_
-		WHERE c.id = $1 AND c.user_id = $2 AND c.visit_count > 1`, cityRow, userID, visitedAt); err != nil {
+		UPDATE user_visited_cities
+		SET visit_count = visit_count - 1, first_visit_at = $3, last_visit_at = $4, updated_at = NOW()
+		WHERE id = $1 AND user_id = $2`, cityRow, userID, newFirst, newLast); err != nil {
 		return fmt.Errorf("lower visited city: %w", err)
 	}
 	return nil
 }
 
+// cityDatesSeen is what is known of a city row's visits besides the one
+// being taken back.
+type cityDatesSeen struct {
+	// FirstWas and LastWas are the row's dates before the check-off.
+	FirstWas, LastWas *time.Time
+	// Earliest and Latest are the place visits still recorded in the city,
+	// within the row's span.
+	Earliest, Latest *time.Time
+}
+
+// datesWithout is a city row's first and last visit once the visit at gone
+// is taken back. An end moves only when gone was that end. The result is
+// always in order and inside the span first to last.
+func datesWithout(first, last, gone time.Time, seen cityDatesSeen) (newFirst, newLast time.Time) {
+	within := func(t *time.Time) bool { return t != nil && !t.Before(first) && !t.After(last) }
+	newFirst, newLast = first, last
+	if last.Equal(gone) {
+		// The latest thing known to have happened here before gone.
+		newLast = first
+		for _, t := range []*time.Time{seen.LastWas, seen.Latest} {
+			if within(t) && t.After(newLast) {
+				newLast = *t
+			}
+		}
+	}
+	if first.Equal(gone) {
+		// The earliest thing known to have happened here after gone.
+		newFirst = newLast
+		for _, t := range []*time.Time{seen.FirstWas, seen.Earliest} {
+			if within(t) && t.Before(newFirst) {
+				newFirst = *t
+			}
+		}
+	}
+	if newLast.Before(newFirst) {
+		newLast = newFirst
+	}
+	return newFirst, newLast
+}
+
+// stopLink ties a place visit to the trip stop whose check-off recorded it.
+type stopLink struct {
+	StopID uuid.UUID
+	// CityRow is the visited-city row the visit counted towards, and Was that
+	// row's dates before it did (nil when the visit made the row).
+	CityRow uuid.UUID
+	Was     *cityDates
+}
+
 // insertVisitedPOI inserts one place visit. A visit that came from checking a
-// trip stop off is filed under stopID and remembers cityRow, the city row it
-// counted towards; both are nil for any other visit. It returns nil when the visit is there
-// already: the same place at the same instant, or a visit already filed under
-// the stop.
-func insertVisitedPOI(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput, stopID, cityRow *uuid.UUID) (*uuid.UUID, error) {
+// trip stop off carries its link; link is nil for any other visit. It returns
+// nil when the visit is there already: the same place at the same instant, or
+// a visit already filed under the stop.
+func insertVisitedPOI(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput, link *stopLink) (*uuid.UUID, error) {
+	var (
+		stopID, cityRow   *uuid.UUID
+		firstWas, lastWas *time.Time
+	)
+	if link != nil {
+		stopID, cityRow = &link.StopID, &link.CityRow
+		if link.Was != nil {
+			firstWas, lastWas = &link.Was.First, &link.Was.Last
+		}
+	}
 	// ON CONFLICT DO NOTHING: replaying the same event (same instant, same
 	// POI) must not inflate the count. A genuine second visit has a different
 	// timestamp. It names no constraint so that it also covers the one visit
@@ -256,12 +361,14 @@ func insertVisitedPOI(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Visit
 	err := tx.QueryRow(ctx, `
 		INSERT INTO user_visited_pois (
 			user_id, poi_id, poi_name, city_name, latitude, longitude,
-			trip_id, source, visited_at, trip_stop_id, visited_city_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			trip_id, source, visited_at, trip_stop_id, visited_city_id,
+			visited_city_first_was, visited_city_last_was
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
 		userID, in.POIID, in.POIName, in.CityName,
 		in.Latitude, in.Longitude, in.TripID, string(in.Source), in.VisitedAt, stopID, cityRow,
+		firstWas, lastWas,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

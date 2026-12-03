@@ -51,6 +51,24 @@ func seedStopTrip(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) uuid.UUID 
 	return trip
 }
 
+// doneStop is a stop of the trip that the traveller has marked done. Only its
+// mark is seeded: nothing here reads the stop's own row.
+func doneStop(t *testing.T, pool *pgxpool.Pool, trip uuid.UUID) uuid.UUID {
+	t.Helper()
+	stop := uuid.New()
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, 2)`, stop, trip)
+	require.NoError(t, err)
+	return stop
+}
+
+// reopen clears the stop's mark, as marking it open does.
+func reopen(t *testing.T, pool *pgxpool.Pool, stop uuid.UUID) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `DELETE FROM trip_stop_marks WHERE stop_id = $1`, stop)
+	require.NoError(t, err)
+}
+
 func stopVisit(trip, stop uuid.UUID, poi string, at time.Time) StopVisit {
 	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
 	return StopVisit{
