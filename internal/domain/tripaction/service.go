@@ -91,8 +91,11 @@ type Deps struct {
 	// Checker keeps the stop checker's offers; optional. Without it (and
 	// Board) OfferMoves does nothing.
 	Checker CheckerStore
-	Logger  *slog.Logger
-	Now     func() time.Time
+	// Meter counts the daily edit and re-plan caps. Nil fails closed with
+	// ErrNoMeter; tests that do not care pass Unmetered.
+	Meter  Meter
+	Logger *slog.Logger
+	Now    func() time.Time
 }
 
 // Service proposes, applies and dismisses the agent's trip actions.

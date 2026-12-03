@@ -20,6 +20,9 @@ const (
 	QuotaReasonHeader    = "X-Loci-Quota-Reason"
 	QuotaReasonFreeDaily = "free_daily_limit"
 	QuotaReasonFairUse   = "fair_use"
+	// The trip edit engine's own daily caps (tripaction.Meter).
+	QuotaReasonEditDaily   = "edit_daily_limit"
+	QuotaReasonReplanDaily = "replan_daily_limit"
 )
 
 // meteredProcedures are the LLM-backed RPCs that consume daily quota.

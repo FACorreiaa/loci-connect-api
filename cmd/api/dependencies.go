@@ -1274,8 +1274,14 @@ func (d *Dependencies) initHandlers() error {
 				checkerOffers = store
 			}
 			tripActions := tripaction.NewService(tripaction.Deps{
-				LLM:       chatImpl.ActionLLM(),
-				Checker:   checkerOffers,
+				LLM:     chatImpl.ActionLLM(),
+				Checker: checkerOffers,
+				Meter: tripaction.NewMeter(d.DB.Pool, d.SubscriptionService, tripaction.MeterLimits{
+					EditFree:   envInt("TRIP_EDIT_DAILY_LIMIT_FREE", 20),
+					EditPro:    envInt("TRIP_EDIT_DAILY_LIMIT_PRO", 100),
+					ReplanFree: envInt("TRIP_REPLAN_DAILY_LIMIT_FREE", 3),
+					ReplanPro:  envInt("TRIP_REPLAN_DAILY_LIMIT_PRO", 15),
+				}, d.Logger),
 				Store:     store,
 				Board:     store,
 				Members:   trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc),
