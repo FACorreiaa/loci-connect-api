@@ -2,7 +2,9 @@ package tripaction
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,7 +25,7 @@ type Finder interface {
 
 const (
 	// lookupTimeout bounds finding one place, across every city it is
-	// looked for in; a slow one only means that place is not added.
+	// looked for in; a slow one only means that place is unresolved.
 	lookupTimeout = 3 * time.Second
 	// lookupParallel is how many lookups one turn runs at once.
 	lookupParallel = 4
@@ -47,24 +49,45 @@ type stopEdit struct {
 
 // editTarget is a stop edit on its way to being resolved.
 type editTarget struct {
-	a      Action
-	day    *trip.TripDay  // the day named; nil for a day-less add
-	stop   *trip.TripStop // the stop removed, replaced or moved
-	cities []string       // where to look the place up (add, replace)
-	place  *trip.TripStop // the place found
-	city   string         // the city it was found in
-	unsure bool           // stop matched loosely or ambiguously (see editStop)
+	a       Action
+	at      int            // its index among the turn's stop edits
+	day     *trip.TripDay  // the day named; nil for a day-less add
+	stop    *trip.TripStop // the stop removed, replaced or moved
+	cities  []string       // where to look the place up (add, replace)
+	place   *trip.TripStop // the place found
+	city    string         // the city it was found in
+	unsure  bool           // stop matched loosely or ambiguously (see editStop)
+	missing *Unresolved    // what it names that is not there; set, it is left out
+}
+
+// foundPlace is a lookup's outcome: the place, and the city it was found in.
+type foundPlace struct {
+	place *trip.TripStop
+	city  string
 }
 
 // editPlan is what an edit turn will do, decided before anything is written.
 type editPlan struct {
-	edits   []stopEdit // written as one version
-	cards   []Proposal // unsaved
-	skipped []string   // places already on the trip
+	edits      []stopEdit // written as one version
+	stopCards  []Proposal // unsaved: stop edits not written straight away
+	otherCards []Proposal // unsaved: every other kind
+	skipped    []string   // places already on the trip
+	unresolved []Unresolved
+	// stops are the turn's edit-mode stop edits, and found their places by
+	// index in stops: looked up once a turn, so a retry places the edits on
+	// a reloaded trip without looking anything up again.
+	stops []Action
+	found []foundPlace
 }
 
 func (p *editPlan) empty() bool {
-	return len(p.edits) == 0 && len(p.cards) == 0 && len(p.skipped) == 0
+	return len(p.edits) == 0 && len(p.stopCards) == 0 && len(p.otherCards) == 0 &&
+		len(p.skipped) == 0 && len(p.unresolved) == 0
+}
+
+// cards are the plan's cards, stop edits first.
+func (p *editPlan) cards() []Proposal {
+	return append(slices.Clip(p.stopCards), p.otherCards...)
 }
 
 // summary says what the turn wrote and what it left alone.
@@ -84,24 +107,47 @@ func (p *editPlan) summary() string {
 // looked up among stored places only; for the trip's owner, with AutoApply,
 // they are written as one version, and every other kind (dates, re-plans,
 // hotels, flights) stays a card, as does a stop edit whose stop was not
-// surely matched. A co-planner's are all suggestions.
+// surely matched. A co-planner's are all suggestions. What a stop edit names
+// that is not there is listed as unresolved.
 func (s *Service) planEdit(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, actions []Action) editPlan {
 	if !req.EditMode {
-		return editPlan{cards: s.resolveActions(ctx, req.UserID, t, owner, req.SessionID, actions)}
+		return editPlan{otherCards: s.resolveActions(ctx, req.UserID, t, owner, req.SessionID, actions)}
 	}
-	var stops, others []Action
+	var p editPlan
+	var others []Action
 	for _, a := range actions {
 		if a.Kind.IsStopEdit() {
-			stops = append(stops, a)
+			p.stops = append(p.stops, a)
 		} else {
 			others = append(others, a)
 		}
 	}
-	var p editPlan
-	edits, skipped := s.resolveEditStops(ctx, t, stops)
-	p.skipped = skipped
+	s.placeStops(ctx, req, t, owner, &p)
+	if len(others) > 0 {
+		p.otherCards = s.resolveActions(ctx, req.UserID, t, owner, req.SessionID, others)
+	}
+	return p
+}
+
+// placeStops decides p's stop edits against t: what is written, what
+// becomes a card, what is skipped and what is unresolved. Their places are
+// looked up the first time only; a second call, on a reloaded trip, reuses
+// what was found.
+func (s *Service) placeStops(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, p *editPlan) {
+	targets := editTargets(t, p.stops)
+	if p.found == nil {
+		p.found = make([]foundPlace, len(p.stops))
+		s.findPlaces(ctx, targets, p.found)
+	}
+	for i := range targets {
+		f := p.found[targets[i].at]
+		targets[i].place, targets[i].city = f.place, f.city
+	}
+	edits, skipped, unresolved := placeEdits(t, targets)
+	p.edits, p.skipped, p.unresolved = nil, skipped, unresolved
+	confirm := edits
 	if req.AutoApply && owner {
-		var confirm []stopEdit
+		confirm = nil
 		for _, e := range edits {
 			if e.unsure {
 				confirm = append(confirm, e)
@@ -109,19 +155,35 @@ func (s *Service) planEdit(ctx context.Context, req EditRequest, t *trip.Trip, o
 				p.edits = append(p.edits, e)
 			}
 		}
-		p.cards = s.stopCards(ctx, req.UserID, t, owner, req.SessionID, confirm)
-	} else {
-		p.cards = s.stopCards(ctx, req.UserID, t, owner, req.SessionID, edits)
 	}
-	if len(others) > 0 {
-		p.cards = append(p.cards, s.resolveActions(ctx, req.UserID, t, owner, req.SessionID, others)...)
-	}
-	return p
+	p.stopCards = s.stopCards(ctx, req.UserID, t, owner, req.SessionID, confirm)
 }
 
 // writeEdits writes the plan's stop edits on t as one version and records
-// the result in res. Nothing is written when an error comes back.
-func (s *Service) writeEdits(ctx context.Context, req EditRequest, t *trip.Trip, p *editPlan, res *EditResult) error {
+// the result in res. When another write got there first (a version
+// conflict), it loads the trip again, places the edits on it again with the
+// places already found, and writes once more; the trip it returns is then
+// the reloaded one, and res's versions are counted from it. A second
+// conflict is returned. Nothing is written when an error comes back.
+func (s *Service) writeEdits(ctx context.Context, req EditRequest, t *trip.Trip, p *editPlan, res *EditResult) (*trip.Trip, error) {
+	err := s.editStops(ctx, req, t, p, res)
+	if !errors.Is(err, trip.ErrVersionConflict) {
+		return t, err
+	}
+	reloaded, owner, lerr := s.proposer(ctx, req.UserID, req.TripID)
+	if lerr != nil {
+		return t, lerr
+	}
+	if reloaded == nil || !owner {
+		return t, err
+	}
+	s.placeStops(ctx, req, reloaded, owner, p)
+	res.PriorVersion, res.AppliedVersion = reloaded.Version, reloaded.Version
+	return reloaded, s.editStops(ctx, req, reloaded, p, res)
+}
+
+// editStops is one EditStops call for the plan's edits on t, at t's version.
+func (s *Service) editStops(ctx context.Context, req EditRequest, t *trip.Trip, p *editPlan, res *EditResult) error {
 	if len(p.edits) == 0 {
 		return nil
 	}
@@ -159,26 +221,23 @@ func (s *Service) stopCards(ctx context.Context, userID uuid.UUID, t *trip.Trip,
 	return out
 }
 
-// resolveEditStops resolves edit-mode stop edits against t. Places are
-// looked up in parallel among stored places, a day-less add goes on the
-// lightest day, and a place already on the trip is not added but named in
-// skipped. An edit that names nothing on the trip, a place that can't be
-// found, or a stop another edit of the batch already took is left out.
-func (s *Service) resolveEditStops(ctx context.Context, t *trip.Trip, actions []Action) ([]stopEdit, []string) {
-	targets := editTargets(t, actions)
-	s.findPlaces(ctx, targets)
-	return placeEdits(t, targets)
-}
-
 // editTargets finds the day and stop each edit names, and the cities its
 // place is looked up in: the named day's city, else the add's own city,
-// else every trip city in order.
+// else every trip city in order. A stop or day the trip does not have, or
+// an add on a trip with no days, is missing.
 func editTargets(t *trip.Trip, actions []Action) []editTarget {
 	out := make([]editTarget, 0, len(actions))
-	for _, a := range actions {
-		e := editTarget{a: a}
+	for i, a := range actions {
+		e := editTarget{a: a, at: i}
 		if a.Day != 0 {
 			if e.day = dayNumbered(t, a.Day); e.day == nil {
+				// Vetting checks the day; only a reloaded trip can lose it.
+				q := a.StopName
+				if a.Kind == KindAddStop {
+					q = a.PlaceQuery
+				}
+				e.missing = &Unresolved{Query: q, City: oneCity(tripCities(t)), Day: a.Day}
+				out = append(out, e)
 				continue
 			}
 		}
@@ -193,16 +252,33 @@ func editTargets(t *trip.Trip, actions []Action) []editTarget {
 			continue // only an add may leave its day out
 		default:
 			if e.stop, e.unsure = editStop(t, e.day, a.StopName); e.stop == nil {
-				continue
+				e.missing = &Unresolved{Query: a.StopName, City: cityOf(t, e.day), Day: a.Day}
+				break
 			}
 			if a.Kind == KindReplaceStop {
 				_, on := trip.FindStop(t, e.stop.ID)
 				e.cities = []string{cityOf(t, on)}
 			}
 		}
+		if a.Kind == KindAddStop && len(t.Days) == 0 {
+			e.missing = e.placeMissing(oneCity(e.cities))
+		}
 		out = append(out, e)
 	}
 	return out
+}
+
+// placeMissing is e's place, unresolved in city.
+func (e *editTarget) placeMissing(city string) *Unresolved {
+	return &Unresolved{Query: e.a.PlaceQuery, City: city, Day: e.a.Day}
+}
+
+// oneCity is the city when there is exactly one, else empty.
+func oneCity(cities []string) string {
+	if len(cities) == 1 {
+		return cities[0]
+	}
+	return ""
 }
 
 // editStop is the stop an edit-mode remove, replace or move names, and
@@ -283,22 +359,22 @@ func matchStops(stops []*trip.TripStop, want string) (exact, holding []*trip.Tri
 	return exact, holding
 }
 
-// findPlaces looks up every target's place, lookupParallel at a time. A
-// lookup that fails or times out leaves its place unfound; it never fails
-// the turn.
-func (s *Service) findPlaces(ctx context.Context, targets []editTarget) {
+// findPlaces looks up every target's place, lookupParallel at a time, into
+// found by the target's index. A lookup that fails or times out leaves its
+// place unfound; it never fails the turn.
+func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []foundPlace) {
 	if s.d.Finder == nil {
 		return
 	}
 	var g errgroup.Group
 	g.SetLimit(lookupParallel)
-	for i := range targets {
-		e := &targets[i]
-		if len(e.cities) == 0 || e.a.PlaceQuery == "" {
+	for _, e := range targets {
+		if e.missing != nil || len(e.cities) == 0 || e.a.PlaceQuery == "" {
 			continue
 		}
 		g.Go(func() error {
-			e.place, e.city = s.findPlace(ctx, e.a, e.cities)
+			place, city := s.findPlace(ctx, e.a, e.cities)
+			found[e.at] = foundPlace{place: place, city: city}
 			return nil
 		})
 	}
@@ -353,48 +429,77 @@ func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripS
 	return placeStop(found[i])
 }
 
-// placeEdits turns looked-up targets into edits, kept in the order asked.
-// Removes, replaces and moves are decided first, then adds, so an add knows
-// which stops the batch really takes off the trip: "remove X, add X to day
-// 3" moves X, while a replace that is skipped leaves its stop on the trip. A
-// place already on the trip is not added or swapped in but named in
-// skipped; a place the batch already writes is dropped; a stop is changed at
-// most once. An unsure edit (a card) reserves neither its place nor its stop.
-func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
+// editPasses are the order placeEdits decides a batch in. A remove always
+// goes ahead once its stop is found, so the stops removed are known before
+// anything asks what is on the trip; a replace may then swap in a place the
+// batch removes elsewhere. Replaces and moves come next, so an add knows
+// which stops really leave: "remove X, add X to day 3" moves X, while a
+// replace that is skipped leaves its stop on the trip.
+var editPasses = [][]Kind{{KindRemoveStop}, {KindReplaceStop, KindMoveStop}, {KindAddStop}}
+
+// placeEdits turns looked-up targets into edits, kept in the order asked,
+// along with the places skipped and what is unresolved. A place already on
+// the trip is not added or swapped in but named in skipped; a place the
+// batch already writes is dropped; a stop is changed at most once. An
+// unsure edit (a card) reserves neither its place nor its stop, and its card
+// is dropped when a sure edit of the batch changes that stop or writes that
+// place: it would ask for what is already done.
+func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string, []Unresolved) {
 	b := &editBatch{
-		t: t, onTrip: newPlaceSet(), adding: newPlaceSet(), pending: map[uuid.UUID]int{},
+		t: t, adding: newPlaceSet(), pending: map[uuid.UUID]int{},
 		touched: map[uuid.UUID]bool{}, carded: map[uuid.UUID]bool{},
 	}
 	decided := make([]*stopEdit, len(targets))
 	leaving := map[uuid.UUID]bool{}
-	b.onTripExcept(leaving)
-	for i, e := range targets {
-		if e.a.Kind == KindAddStop {
-			continue
-		}
-		if decided[i] = b.change(e); decided[i] != nil && !decided[i].unsure && decided[i].op.Kind != trip.StopMoveOp {
-			leaving[decided[i].op.StopID] = true
-		}
-	}
-	b.onTripExcept(leaving)
-	for i, e := range targets {
-		if e.a.Kind == KindAddStop {
-			decided[i] = b.add(e)
+	for _, pass := range editPasses {
+		b.onTripExcept(leaving)
+		for i := range targets {
+			e := &targets[i]
+			if e.missing != nil || !slices.Contains(pass, e.a.Kind) {
+				continue
+			}
+			if e.a.Kind == KindAddStop {
+				decided[i] = b.add(e)
+			} else {
+				decided[i] = b.change(e)
+			}
+			if d := decided[i]; d != nil && !d.unsure && (d.op.Kind == trip.StopRemove || d.op.Kind == trip.StopReplace) {
+				leaving[d.op.StopID] = true
+			}
 		}
 	}
 	edits := make([]stopEdit, 0, len(targets))
 	for _, e := range decided {
-		if e != nil {
+		if e != nil && !b.stale(e) {
 			edits = append(edits, *e)
 		}
 	}
-	return edits, b.skipped
+	return edits, b.skipped, unresolvedOf(targets)
+}
+
+// unresolvedOf lists the targets' missing places and stops in the order
+// asked, each once.
+func unresolvedOf(targets []editTarget) []Unresolved {
+	var out []Unresolved
+	seen := map[Unresolved]bool{}
+	for _, e := range targets {
+		if e.missing == nil {
+			continue
+		}
+		key := *e.missing
+		key.Query = FoldName(key.Query)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, *e.missing)
+		}
+	}
+	return out
 }
 
 // editBatch is placeEdits' state while it decides a batch.
 type editBatch struct {
 	t       *trip.Trip
-	onTrip  placeSet          // places on the trip, less what the batch takes off
+	onTrip  placeSet          // places on the trip, less what the batch takes off so far
 	adding  placeSet          // places the batch writes
 	pending map[uuid.UUID]int // adds placed per day
 	touched map[uuid.UUID]bool
@@ -416,7 +521,7 @@ func (b *editBatch) onTripExcept(leaving map[uuid.UUID]bool) {
 // fresh reports whether place may be written: not already written by the
 // batch, and not on the trip (then it is named in skipped, once).
 func (b *editBatch) fresh(place *trip.TripStop) bool {
-	if place == nil || b.adding.holds(place) {
+	if b.adding.holds(place) {
 		return false
 	}
 	if b.onTrip.holds(place) {
@@ -427,8 +532,15 @@ func (b *editBatch) fresh(place *trip.TripStop) bool {
 	return true
 }
 
-// change decides a remove, replace or move.
-func (b *editBatch) change(e editTarget) *stopEdit {
+// stale reports whether e is a card for a stop the batch surely changes,
+// or for swapping in a place the batch writes.
+func (b *editBatch) stale(e *stopEdit) bool {
+	return e.unsure && (b.touched[e.op.StopID] || (e.op.Kind == trip.StopReplace && b.adding.holds(&e.op.Stop)))
+}
+
+// change decides a remove, replace or move. A replace whose place was not
+// found is missing.
+func (b *editBatch) change(e *editTarget) *stopEdit {
 	id := e.stop.ID
 	if b.touched[id] || (e.unsure && b.carded[id]) {
 		return nil
@@ -441,6 +553,10 @@ func (b *editBatch) change(e editTarget) *stopEdit {
 	case KindRemoveStop:
 		op.Kind = trip.StopRemove
 	case KindReplaceStop:
+		if e.place == nil {
+			e.missing = e.placeMissing(oneCity(e.cities))
+			return nil
+		}
 		if !b.fresh(e.place) {
 			return nil
 		}
@@ -472,8 +588,13 @@ func (b *editBatch) change(e editTarget) *stopEdit {
 	return &stopEdit{a: a, op: op, summary: summary, onDay: onDay, unsure: e.unsure}
 }
 
-// add decides an add, placing a day-less one.
-func (b *editBatch) add(e editTarget) *stopEdit {
+// add decides an add, placing a day-less one. A place not found, or with
+// no day to go on, is missing.
+func (b *editBatch) add(e *editTarget) *stopEdit {
+	if e.place == nil {
+		e.missing = e.placeMissing(oneCity(e.cities))
+		return nil
+	}
 	if !b.fresh(e.place) {
 		return nil
 	}
@@ -484,6 +605,7 @@ func (b *editBatch) add(e editTarget) *stopEdit {
 			city = e.city
 		}
 		if day = placeDay(b.t, city, b.pending); day == nil {
+			e.missing = e.placeMissing(e.city)
 			return nil
 		}
 	}

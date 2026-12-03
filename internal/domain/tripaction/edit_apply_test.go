@@ -3,8 +3,10 @@ package tripaction
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -13,21 +15,75 @@ import (
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
 
-// fakeFinder answers a lookup by "query@city", else by query alone.
+// fakeFinder answers a lookup by "query@city", else by query alone. A query
+// in fail errors; one in block waits for its context to end.
 type fakeFinder struct {
 	mu    sync.Mutex
 	found map[string][]locitypes.POIDetailedInfo
+	fail  map[string]error
+	block map[string]bool
 	asked []string
 }
 
-func (f *fakeFinder) FindPOIsInCity(_ context.Context, query, city string) ([]locitypes.POIDetailedInfo, error) {
+func (f *fakeFinder) FindPOIsInCity(ctx context.Context, query, city string) ([]locitypes.POIDetailedInfo, error) {
+	f.mu.Lock()
+	f.asked = append(f.asked, query+"@"+city)
+	blocks := f.block[query]
+	f.mu.Unlock()
+	if blocks {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.asked = append(f.asked, query+"@"+city)
+	if err := f.fail[query]; err != nil {
+		return nil, err
+	}
 	if r, ok := f.found[query+"@"+city]; ok {
 		return r, nil
 	}
 	return f.found[query], nil
+}
+
+// racingPlans lets another writer in at the start of each EditStops call
+// (call counts from 1), before the version is checked.
+type racingPlans struct {
+	*fakePlans
+	before func(call int)
+	calls  int
+}
+
+func (r *racingPlans) EditStops(ctx context.Context, userID, tripID uuid.UUID, base int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error) {
+	r.calls++
+	r.before(r.calls)
+	return r.fakePlans.EditStops(ctx, userID, tripID, base, meta, ops)
+}
+
+// race makes the next EditStops calls lose to another writer: each of the
+// first n bumps the stored trip's version (after change, when given) first.
+func (a *applyFixture) race(n int, change func(days []trip.TripDay)) {
+	a.svc.d.Plans = &racingPlans{fakePlans: a.plans, before: func(call int) {
+		if call > n {
+			return
+		}
+		tr := a.plans.trips.t
+		days := make([]trip.TripDay, len(tr.Days))
+		for i, d := range tr.Days {
+			d.Stops = append([]trip.TripStop(nil), d.Stops...)
+			days[i] = d
+		}
+		if change != nil {
+			change(days)
+		}
+		tr.Days = days
+		tr.Version++
+	}}
+}
+
+func (a *applyFixture) editErr(ctx context.Context) (*EditResult, error) {
+	return a.svc.Edit(ctx, EditRequest{
+		UserID: a.uid, TripID: a.tid, Message: "x", RequestID: "r1", EditMode: true, AutoApply: true,
+	})
 }
 
 func places(names ...string) []locitypes.POIDetailedInfo {
@@ -195,7 +251,7 @@ func TestNamedPlaceNeedsItsName(t *testing.T) {
 		a.finder.found["Time Out Market"] = places("Mercado da Ribeira Food Hall")
 		res := a.edit(t)
 		require.Empty(t, a.plans.edits, "nothing applied")
-		require.True(t, res.Empty())
+		require.Equal(t, []Unresolved{{Query: "Time Out Market", City: "Lisbon"}}, res.Unresolved)
 		require.Empty(t, a.spots.asked, "the legacy search was never called")
 		require.Equal(t, []string{"Time Out Market@Lisbon"}, a.finder.asked)
 	})
@@ -408,10 +464,10 @@ func TestSureStopMatchIsWritten(t *testing.T) {
 			require.Empty(t, res.Proposals)
 		})
 	}
-	t.Run("no match is dropped", func(t *testing.T) {
+	t.Run("no match is unresolved", func(t *testing.T) {
 		a := newApplyFixture(t, removeReply(1, "Oceanário"), []string{"Alfama"})
 		res := a.edit(t)
-		require.True(t, res.Empty())
+		require.Equal(t, []Unresolved{{Query: "Oceanário", City: "Lisbon", Day: 1}}, res.Unresolved)
 		require.Empty(t, a.plans.edits)
 	})
 }
@@ -572,7 +628,8 @@ func TestSkippedReplaceKeepsItsStopOnTheTrip(t *testing.T) {
 }
 
 // An edit that becomes a card reserves neither its place nor its stop: a
-// sure edit of the same place or stop later in the batch still applies.
+// sure edit of the same place or stop elsewhere in the batch still applies,
+// and then the card, which would ask for what is already done, is dropped.
 func TestUnsureEditReservesNothing(t *testing.T) {
 	t.Run("its place", func(t *testing.T) {
 		reply := `{"actions":[
@@ -585,8 +642,8 @@ func TestUnsureEditReservesNothing(t *testing.T) {
 		require.Len(t, a.plans.edits, 1)
 		require.Len(t, a.plans.edits[0].ops, 1)
 		require.Equal(t, trip.StopAdd, a.plans.edits[0].ops[0].Kind)
-		require.Len(t, res.Proposals, 1)
-		require.Equal(t, KindReplaceStop, res.Proposals[0].Action.Kind)
+		require.Empty(t, res.Proposals, "no card to swap in a place the turn already added")
+		require.Empty(t, a.store.byID)
 	})
 	t.Run("its stop", func(t *testing.T) {
 		reply := `{"actions":[
@@ -597,7 +654,231 @@ func TestUnsureEditReservesNothing(t *testing.T) {
 
 		res := a.edit(t)
 		require.Len(t, a.plans.edits, 1)
+		require.Len(t, a.plans.edits[0].ops, 1)
 		require.Equal(t, tower, a.plans.edits[0].ops[0].StopID)
-		require.Len(t, res.Proposals, 1)
+		require.Empty(t, res.Proposals, "no card to remove a stop the turn already removed")
+		require.Empty(t, a.store.byID)
 	})
+}
+
+// Removes are decided before anything checks what is on the trip, so a
+// place the turn removes may be swapped in elsewhere, whatever the order.
+func TestReplaceWithAPlaceTheTurnRemoves(t *testing.T) {
+	const (
+		remove  = `{"kind":"remove_stop","day":2,"stop_name":"Belém Tower"}`
+		replace = `{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"Belém Tower","named":true}`
+		removed = "Remove Belém Tower from day 2."
+		swapped = "Swap Alfama for Belém Tower on day 1."
+	)
+	cases := []struct {
+		name, reply string
+		kinds       []trip.StopOpKind
+		summary     string
+	}{
+		{
+			name: "remove first", reply: `{"actions":[` + remove + `,` + replace + `]}`,
+			kinds: []trip.StopOpKind{trip.StopRemove, trip.StopReplace}, summary: removed + " " + swapped,
+		},
+		{
+			name: "replace first", reply: `{"actions":[` + replace + `,` + remove + `]}`,
+			kinds: []trip.StopOpKind{trip.StopReplace, trip.StopRemove}, summary: swapped + " " + removed,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApplyFixture(t, c.reply, []string{"Alfama"}, []string{"Belém Tower"})
+			a.finder.found["Belém Tower"] = places("Belém Tower")
+
+			res := a.edit(t)
+			require.Len(t, a.plans.edits, 1)
+			var kinds []trip.StopOpKind
+			for _, op := range a.plans.edits[0].ops {
+				kinds = append(kinds, op.Kind)
+			}
+			require.Equal(t, c.kinds, kinds)
+			require.Empty(t, res.Skipped)
+			require.Equal(t, c.summary, res.Summary)
+			require.Equal(t, c.summary, a.plans.edits[0].meta.Summary)
+			require.Equal(t, "Belém Tower", res.Trip.Days[0].Stops[0].Name)
+			require.Empty(t, res.Trip.Days[1].Stops)
+		})
+	}
+}
+
+// Every place the turn names is unresolved: a lookalike, a lookup that
+// errors, a stop that is not on the trip. That is still an edit reply, and
+// it keeps its unit.
+func TestUnresolvedOnlyIsStillAnEditReply(t *testing.T) {
+	reply := `{"actions":[
+		{"kind":"add_stop","place":"Time Out Market","named":true},
+		{"kind":"add_stop","day":2,"place":"Oceanário","named":true},
+		{"kind":"remove_stop","day":1,"stop_name":"Castelo"}]}`
+	a := newApplyFixture(t, reply, []string{"Alfama"}, nil)
+	a.finder.found["Time Out Market"] = places("Mercado da Ribeira")
+	a.finder.fail = map[string]error{"Oceanário": errors.New("db down")}
+
+	res := a.edit(t)
+	require.False(t, res.Empty())
+	require.Equal(t, []Unresolved{
+		{Query: "Time Out Market", City: "Lisbon"},
+		{Query: "Oceanário", City: "Lisbon", Day: 2},
+		{Query: "Castelo", City: "Lisbon", Day: 1},
+	}, res.Unresolved)
+	require.Nil(t, res.Trip)
+	require.Equal(t, int64(3), res.PriorVersion)
+	require.Equal(t, res.PriorVersion, res.AppliedVersion)
+	require.Empty(t, a.plans.edits, "zero writes")
+	require.Empty(t, res.Proposals)
+	require.Equal(t, 1, a.meter.spends[UnitEdit])
+	require.Zero(t, a.meter.refunds[UnitEdit])
+	require.Zero(t, a.log.releases)
+	require.True(t, a.log.rows[a.uid.String()+"r1"].Finished)
+
+	t.Run("default mode drops them, as before", func(t *testing.T) {
+		a := newApplyFixture(t, removeReply(1, "Castelo"), []string{"Alfama"})
+		res, err := a.svc.Edit(context.Background(), EditRequest{UserID: a.uid, TripID: a.tid, Message: "x", RequestID: "r1"})
+		require.NoError(t, err)
+		require.True(t, res.Empty())
+		require.Equal(t, 1, a.meter.refunds[UnitEdit])
+		require.Equal(t, 1, a.log.releases)
+	})
+}
+
+func TestMixedResolvedAndUnresolved(t *testing.T) {
+	a := newApplyFixture(t, addsReply(t, true, "Belém Tower", "Nowhere Café", "LX Factory"), []string{"Alfama"}, nil)
+	a.finder.found["Belém Tower"] = places("Belém Tower")
+	a.finder.found["LX Factory"] = places("LX Factory")
+
+	res := a.edit(t)
+	require.Len(t, a.plans.edits, 1)
+	require.Len(t, a.plans.edits[0].ops, 2)
+	require.Equal(t, []Unresolved{{Query: "Nowhere Café", City: "Lisbon"}}, res.Unresolved)
+	require.Len(t, res.AddedStopIDs, 2)
+	require.Equal(t, res.PriorVersion+1, res.AppliedVersion)
+	require.Equal(t, 1, a.meter.spends[UnitEdit])
+	require.Zero(t, a.meter.refunds[UnitEdit])
+}
+
+func TestAddOnATripWithNoDaysIsUnresolved(t *testing.T) {
+	a := newApplyFixture(t, addsReply(t, true, "LX Factory"))
+	a.finder.found["LX Factory"] = places("LX Factory")
+
+	res := a.edit(t)
+	require.False(t, res.Empty())
+	require.Equal(t, []Unresolved{{Query: "LX Factory", City: "Lisbon"}}, res.Unresolved)
+	require.Empty(t, a.plans.edits)
+	require.Empty(t, a.finder.asked, "a place with nowhere to go is not looked up")
+	require.Equal(t, 1, a.meter.spends[UnitEdit])
+	require.Zero(t, a.meter.refunds[UnitEdit])
+}
+
+// City is the one city searched; a day-less add searched across a
+// multi-city trip has none.
+func TestUnresolvedOnAMultiCityTrip(t *testing.T) {
+	reply := `{"actions":[
+		{"kind":"add_stop","place":"Nowhere","named":true},
+		{"kind":"add_stop","place":"Nowhere Porto","named":true,"city":"Porto"},
+		{"kind":"add_stop","day":1,"place":"Nowhere Lisbon","named":true}]}`
+	a := newApplyFixture(t, reply, nil, nil)
+	tr := a.plans.trips.t
+	tr.Cities = []trip.TripCity{{CityName: "Lisbon"}, {CityName: "Porto"}}
+	tr.Days[0].CityName, tr.Days[1].CityName = "Lisbon", "Porto"
+
+	res := a.edit(t)
+	require.Equal(t, []Unresolved{
+		{Query: "Nowhere"},
+		{Query: "Nowhere Porto", City: "Porto"},
+		{Query: "Nowhere Lisbon", City: "Lisbon", Day: 1},
+	}, res.Unresolved)
+}
+
+func TestEditRetriesOnceOnConflict(t *testing.T) {
+	t.Run("the retry carries the reloaded version", func(t *testing.T) {
+		a := newApplyFixture(t, addsReply(t, true, "LX Factory"), []string{"Alfama"}, nil)
+		a.finder.found["LX Factory"] = places("LX Factory")
+		a.race(1, nil)
+		llm := a.svc.d.LLM.(*scripted)
+
+		res := a.edit(t)
+		require.Len(t, a.plans.edits, 2)
+		require.Equal(t, int64(3), a.plans.edits[0].base)
+		require.Equal(t, int64(4), a.plans.edits[1].base, "the reloaded version")
+		require.Equal(t, int64(4), res.PriorVersion, "undo goes back to the version this turn wrote on")
+		require.Equal(t, int64(5), res.AppliedVersion)
+		require.Equal(t, int64(5), res.Trip.Version)
+		require.Len(t, res.AddedStopIDs, 1)
+		require.True(t, stopIDs(res.Trip)[res.AddedStopIDs[0]])
+		require.Len(t, a.finder.asked, 1, "the places are not looked up again")
+		require.Len(t, llm.prompts, 1, "nor extracted again")
+		require.Equal(t, 1, a.meter.spends[UnitEdit])
+		require.Zero(t, a.meter.refunds[UnitEdit])
+		require.Zero(t, a.log.releases)
+		rec := a.log.rows[a.uid.String()+"r1"]
+		require.True(t, rec.Finished)
+		require.Equal(t, int64(4), rec.PriorVersion)
+		require.Equal(t, int64(5), rec.AppliedVersion)
+	})
+	t.Run("resolved again against the reloaded trip", func(t *testing.T) {
+		a := newApplyFixture(t, addsReply(t, true, "LX Factory"), []string{"Alfama"}, nil)
+		a.finder.found["LX Factory"] = places("LX Factory")
+		a.race(1, func(days []trip.TripDay) {
+			days[1].Stops = append(days[1].Stops, trip.TripStop{ID: uuid.New(), Name: "LX Factory"})
+		})
+
+		res := a.edit(t)
+		require.Len(t, a.plans.edits, 1, "the other writer already added it: nothing left to write")
+		require.Equal(t, []string{"LX Factory"}, res.Skipped)
+		require.Nil(t, res.Trip)
+		require.Equal(t, int64(4), res.PriorVersion)
+		require.Equal(t, res.PriorVersion, res.AppliedVersion)
+		require.Zero(t, a.meter.refunds[UnitEdit])
+	})
+	t.Run("a second conflict is returned", func(t *testing.T) {
+		a := newApplyFixture(t, addsReply(t, true, "LX Factory"), []string{"Alfama"}, nil)
+		a.finder.found["LX Factory"] = places("LX Factory")
+		a.race(2, nil)
+
+		_, err := a.editErr(context.Background())
+		require.ErrorIs(t, err, trip.ErrVersionConflict)
+		require.Len(t, a.plans.edits, 2, "one retry, no more")
+		require.Equal(t, int64(4), a.plans.edits[1].base)
+		require.Equal(t, 1, a.meter.refunds[UnitEdit])
+		require.True(t, a.meter.refundCtxOK)
+		require.Equal(t, 1, a.log.releases)
+		require.Empty(t, a.store.byID)
+	})
+}
+
+// The turn's deadline passes while a place is being looked up: nothing is
+// written, not even the place that was found, and the unit comes back.
+func TestEditTimeoutRefunds(t *testing.T) {
+	a := newApplyFixture(t, addsReply(t, true, "LX Factory", "Slow Place"), []string{"Alfama"}, nil)
+	a.finder.found["LX Factory"] = places("LX Factory")
+	a.finder.block = map[string]bool{"Slow Place": true}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := a.editErr(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, 1, a.meter.spends[UnitEdit])
+	require.Zero(t, a.meter.net(UnitEdit))
+	require.True(t, a.meter.refundCtxOK, "refunded on a live context")
+	require.Equal(t, 1, a.log.releases)
+	require.Empty(t, a.plans.edits, "nothing written")
+	require.Empty(t, a.store.byID)
+}
+
+func TestAutoApplyAtTheCapWritesNothing(t *testing.T) {
+	a := newApplyFixture(t, addReplanDates, nil, nil)
+	a.finder.found["LX Factory"] = places("LX Factory")
+	a.meter.refuse[UnitEdit] = &LimitError{Unit: UnitEdit, Limit: 20}
+
+	_, err := a.editErr(context.Background())
+	var le *LimitError
+	require.ErrorAs(t, err, &le)
+	require.Empty(t, a.finder.asked, "the finder is never called")
+	require.Empty(t, a.plans.edits)
+	require.Empty(t, a.store.byID, "no cards")
+	require.Zero(t, a.meter.refunds[UnitEdit], "a refused unit was never spent")
+	require.Equal(t, 1, a.log.releases)
 }

@@ -24,7 +24,10 @@ type EditRequest struct {
 	Actions                   []Action // already decided; skips extraction (Task 20)
 }
 
-// Unresolved is a place the turn named that could not be found.
+// Unresolved is a place or stop an edit-mode turn named that could not be
+// found: Query as asked; City the one city it was looked for in (on a
+// one-city trip, the trip's city), empty when that was several; Day the day
+// named, 0 when none was.
 type Unresolved struct {
 	Query, City string
 	Day         int
@@ -61,10 +64,15 @@ func (r *EditResult) Empty() bool {
 // Edit decides what a trip-bound message asks for, charges one edit unit for
 // the turn, then makes the changes: as cards, or, for the trip's owner in
 // edit mode with AutoApply, its stop edits written as one trip version (see
-// planEdit). A turn that asks for nothing, or whose changes cannot be found,
-// costs nothing. Once the trip is written, a place is found already on it,
-// or one card is stored, the turn is answered and keeps its unit, even if a
-// later card fails to store.
+// planEdit), retried once on a version conflict (writeEdits). A turn that
+// asks for nothing costs nothing, nor does one whose changes cannot be found
+// outside edit mode; in edit mode what cannot be found is listed in
+// Unresolved, and that is an answer. Once the trip is written, a place is
+// found already on it or unresolved, or one card is stored, the turn is
+// answered and keeps its unit, even if a later card fails to store. An edit-
+// mode turn whose context ends before its write returns the context's error,
+// having written nothing, as does any other error before the write; the
+// unit is refunded and the request released.
 func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error) {
 	t, owner, err := s.proposer(ctx, req.UserID, req.TripID)
 	if err != nil || t == nil {
@@ -115,22 +123,29 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	}
 
 	plan := s.planEdit(ctx, req, t, owner, actions)
+	if req.EditMode && ctx.Err() != nil {
+		// The lookups were cut short: what was found may be partial, so
+		// nothing is written.
+		s.d.Meter.Refund(bg, req.UserID, UnitEdit)
+		release()
+		return nil, ctx.Err()
+	}
+	if t, err = s.writeEdits(ctx, req, t, &plan, res); err != nil {
+		s.d.Meter.Refund(bg, req.UserID, UnitEdit)
+		release()
+		return nil, err
+	}
 	if plan.empty() {
 		s.d.Meter.Refund(bg, req.UserID, UnitEdit)
 		release()
 		return res, nil
 	}
-	if err := s.writeEdits(ctx, req, t, &plan, res); err != nil {
-		s.d.Meter.Refund(bg, req.UserID, UnitEdit)
-		release()
-		return nil, err
-	}
-	res.Skipped, res.Summary = plan.skipped, plan.summary()
-	// A written trip or a skipped place is already an answer; from here on
-	// the unit is kept and a re-send replays.
-	answered := res.Trip != nil || len(res.Skipped) > 0
+	res.Skipped, res.Unresolved, res.Summary = plan.skipped, plan.unresolved, plan.summary()
+	// A written trip, a skipped place or an unresolved one is already an
+	// answer; from here on the unit is kept and a re-send replays.
+	answered := res.Trip != nil || len(res.Skipped) > 0 || len(res.Unresolved) > 0
 
-	proposals := plan.cards
+	proposals := plan.cards()
 	stored := proposals[:0:0]
 	for i := range proposals {
 		if err := s.d.Store.Create(ctx, &proposals[i]); err != nil {
