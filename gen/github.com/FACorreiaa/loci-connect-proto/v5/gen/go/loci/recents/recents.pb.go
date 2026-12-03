@@ -38,6 +38,7 @@ const (
 	InteractionType_INTERACTION_TYPE_DISCOVERY            InteractionType = 8
 	InteractionType_INTERACTION_TYPE_RECOMMENDATION_CLICK InteractionType = 9
 	InteractionType_INTERACTION_TYPE_BOOKING_ATTEMPT      InteractionType = 10
+	InteractionType_INTERACTION_TYPE_EDIT_TRIP            InteractionType = 11
 )
 
 // Enum value maps for InteractionType.
@@ -54,6 +55,7 @@ var (
 		8:  "INTERACTION_TYPE_DISCOVERY",
 		9:  "INTERACTION_TYPE_RECOMMENDATION_CLICK",
 		10: "INTERACTION_TYPE_BOOKING_ATTEMPT",
+		11: "INTERACTION_TYPE_EDIT_TRIP",
 	}
 	InteractionType_value = map[string]int32{
 		"INTERACTION_TYPE_UNSPECIFIED":          0,
@@ -67,6 +69,7 @@ var (
 		"INTERACTION_TYPE_DISCOVERY":            8,
 		"INTERACTION_TYPE_RECOMMENDATION_CLICK": 9,
 		"INTERACTION_TYPE_BOOKING_ATTEMPT":      10,
+		"INTERACTION_TYPE_EDIT_TRIP":            11,
 	}
 )
 
@@ -113,8 +116,10 @@ type RecentInteraction struct {
 	Context         *InteractionContext    `protobuf:"bytes,11,opt,name=context,proto3" json:"context,omitempty"`
 	Metadata        map[string]string      `protobuf:"bytes,12,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	CreatedAt       *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Set on INTERACTION_TYPE_EDIT_TRIP rows.
+	TripId        string `protobuf:"bytes,14,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RecentInteraction) Reset() {
@@ -236,6 +241,13 @@ func (x *RecentInteraction) GetCreatedAt() *timestamppb.Timestamp {
 		return x.CreatedAt
 	}
 	return nil
+}
+
+func (x *RecentInteraction) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
 }
 
 // Context of the interaction
@@ -1563,6 +1575,9 @@ type GetInteractionHistoryRequest struct {
 	SortBy           string `protobuf:"bytes,5,opt,name=sort_by,json=sortBy,proto3" json:"sort_by,omitempty"`          // "date", "frequency", "relevance"
 	SortOrder        string `protobuf:"bytes,6,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"` // "asc", "desc"
 	IncludeAnalytics bool   `protobuf:"varint,7,opt,name=include_analytics,json=includeAnalytics,proto3" json:"include_analytics,omitempty"`
+	// Include INTERACTION_TYPE_EDIT_TRIP rows. An older client never sets it,
+	// so it never receives a row it cannot route.
+	IncludeTripEdits bool `protobuf:"varint,8,opt,name=include_trip_edits,json=includeTripEdits,proto3" json:"include_trip_edits,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1642,6 +1657,13 @@ func (x *GetInteractionHistoryRequest) GetSortOrder() string {
 func (x *GetInteractionHistoryRequest) GetIncludeAnalytics() bool {
 	if x != nil {
 		return x.IncludeAnalytics
+	}
+	return false
+}
+
+func (x *GetInteractionHistoryRequest) GetIncludeTripEdits() bool {
+	if x != nil {
+		return x.IncludeTripEdits
 	}
 	return false
 }
@@ -2036,7 +2058,7 @@ var File_loci_recents_recents_proto protoreflect.FileDescriptor
 
 const file_loci_recents_recents_proto_rawDesc = "" +
 	"\n" +
-	"\x1aloci/recents/recents.proto\x12\floci.recents\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd6\x04\n" +
+	"\x1aloci/recents/recents.proto\x12\floci.recents\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xef\x04\n" +
 	"\x11RecentInteraction\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12H\n" +
@@ -2054,7 +2076,8 @@ const file_loci_recents_recents_proto_rawDesc = "" +
 	"\acontext\x18\v \x01(\v2 .loci.recents.InteractionContextR\acontext\x12I\n" +
 	"\bmetadata\x18\f \x03(\v2-.loci.recents.RecentInteraction.MetadataEntryR\bmetadata\x129\n" +
 	"\n" +
-	"created_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x1a;\n" +
+	"created_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x17\n" +
+	"\atrip_id\x18\x0e \x01(\tR\x06tripId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdf\x03\n" +
@@ -2205,7 +2228,7 @@ const file_loci_recents_recents_proto_rawDesc = "" +
 	"\x19RecordInteractionResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12%\n" +
 	"\x0einteraction_id\x18\x02 \x01(\tR\rinteractionId\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xde\x02\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\x8c\x03\n" +
 	"\x1cGetInteractionHistoryRequest\x12\"\n" +
 	"\auser_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06userId\x127\n" +
 	"\x06filter\x18\x02 \x01(\v2\x1f.loci.recents.InteractionFilterR\x06filter\x12 \n" +
@@ -2215,7 +2238,8 @@ const file_loci_recents_recents_proto_rawDesc = "" +
 	"\asort_by\x18\x05 \x01(\tB$\xbaH!\xd8\x01\x01r\x1cR\x04dateR\tfrequencyR\trelevanceR\x06sortBy\x122\n" +
 	"\n" +
 	"sort_order\x18\x06 \x01(\tB\x13\xbaH\x10\xd8\x01\x01r\vR\x03ascR\x04descR\tsortOrder\x12+\n" +
-	"\x11include_analytics\x18\a \x01(\bR\x10includeAnalytics\"\xf8\x01\n" +
+	"\x11include_analytics\x18\a \x01(\bR\x10includeAnalytics\x12,\n" +
+	"\x12include_trip_edits\x18\b \x01(\bR\x10includeTripEdits\"\xf8\x01\n" +
 	"\x1dGetInteractionHistoryResponse\x12C\n" +
 	"\finteractions\x18\x01 \x03(\v2\x1f.loci.recents.RecentInteractionR\finteractions\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x05R\n" +
@@ -2245,7 +2269,7 @@ const file_loci_recents_recents_proto_rawDesc = "" +
 	"\x13favorite_categories\x18\x02 \x03(\tR\x12favoriteCategories\x12W\n" +
 	"\x1bexploration_diversity_score\x18\x03 \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x00Y@)\x00\x00\x00\x00\x00\x00\x00\x00R\x19explorationDiversityScore\x12.\n" +
 	"\rloyalty_level\x18\x04 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x182R\floyaltyLevel\x124\n" +
-	"\x16recommended_new_places\x18\x05 \x03(\tR\x14recommendedNewPlaces*\xfe\x02\n" +
+	"\x16recommended_new_places\x18\x05 \x03(\tR\x14recommendedNewPlaces*\x9e\x03\n" +
 	"\x0fInteractionType\x12 \n" +
 	"\x1cINTERACTION_TYPE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17INTERACTION_TYPE_SEARCH\x10\x01\x12\x19\n" +
@@ -2258,7 +2282,8 @@ const file_loci_recents_recents_proto_rawDesc = "" +
 	"\x1aINTERACTION_TYPE_DISCOVERY\x10\b\x12)\n" +
 	"%INTERACTION_TYPE_RECOMMENDATION_CLICK\x10\t\x12$\n" +
 	" INTERACTION_TYPE_BOOKING_ATTEMPT\x10\n" +
-	"2\xac\x04\n" +
+	"\x12\x1e\n" +
+	"\x1aINTERACTION_TYPE_EDIT_TRIP\x10\v2\xac\x04\n" +
 	"\x0eRecentsService\x12p\n" +
 	"\x15GetRecentInteractions\x12*.loci.recents.GetRecentInteractionsRequest\x1a+.loci.recents.GetRecentInteractionsResponse\x12j\n" +
 	"\x13GetCityInteractions\x12(.loci.recents.GetCityInteractionsRequest\x1a).loci.recents.GetCityInteractionsResponse\x12d\n" +
