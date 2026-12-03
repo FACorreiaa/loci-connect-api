@@ -32,12 +32,40 @@ const (
 var meteredProcedures = map[string]struct{}{
 	chatconnect.ChatServiceStartChatProcedure:    {},
 	chatconnect.ChatServiceContinueChatProcedure: {},
-	chatconnect.ChatServiceStreamChatProcedure:   {},
 	// Metered on every call, cached or not: the quota is taken before the
 	// handler runs, so a hit cannot be told from a miss here.
 	gastronomyconnect.GastronomyServiceGetCityGastronomyProcedure: {},
 	// One extraction call, plus a generation per place search has to create.
 	placeconnect.PlaceIntelligenceServiceImportPlacesProcedure: {},
+}
+
+// deferredProcedures are metered too, but the handler decides the price: a
+// StreamChat turn that is answered from a replay or as a trip edit costs no
+// search. The interceptor arms the context instead of charging; the handler
+// calls ChargeSearch when it knows it will generate.
+var deferredProcedures = map[string]struct{}{
+	chatconnect.ChatServiceStreamChatProcedure: {},
+}
+
+// searchChargerKey is private to this file on purpose: WithQuotaConsumer is
+// the MCP path's key and poi_service.go reads it at its generation sites, so
+// sharing it would charge a StreamChat turn twice.
+type searchChargerKey struct{}
+
+// ChargeSearch spends one daily request for a procedure whose handler decides
+// the price. Same errors and header as the interceptor. A no-op when the
+// context was not armed by the interceptor (unit tests, other transports).
+func ChargeSearch(ctx context.Context) error {
+	fn, ok := ctx.Value(searchChargerKey{}).(func(context.Context) error)
+	if !ok || fn == nil {
+		return nil
+	}
+	return fn(ctx)
+}
+
+func isDeferredProcedure(proc string) bool {
+	_, ok := deferredProcedures[proc]
+	return ok
 }
 
 func isMeteredProcedure(proc string) bool {
@@ -74,6 +102,9 @@ func (i *RateLimitInterceptor) WrapStreamingHandler(next connect.StreamingHandle
 			if err := i.consumeQuota(ctx); err != nil {
 				return err
 			}
+		}
+		if isDeferredProcedure(conn.Spec().Procedure) {
+			ctx = context.WithValue(ctx, searchChargerKey{}, i.consumeQuota)
 		}
 		return next(ctx, conn)
 	})

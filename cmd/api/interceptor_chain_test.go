@@ -136,11 +136,16 @@ func TestInterceptorChain_SubscriptionBeforeAuthReturnsUnauthenticated(t *testin
 
 // streamChatHandler serves the real server-streaming StreamChat procedure
 // through the auth + quota interceptors, guarding against the pre-fix bug
-// where StreamChat bypassed the daily quota entirely.
+// where StreamChat bypassed the daily quota entirely. The interceptor now only
+// arms the context; the handler charges, so this stand-in does what the real
+// handler does for a turn that generates.
 func streamChatHandler(secret []byte, subSvc subscription.Service) http.Handler {
 	return connect.NewServerStreamHandler(
 		chatconnect.ChatServiceStreamChatProcedure,
 		func(ctx context.Context, _ *connect.Request[chatpb.ChatRequest], stream *connect.ServerStream[chatpb.StreamEvent]) error {
+			if err := subscription.ChargeSearch(ctx); err != nil {
+				return err
+			}
 			return stream.Send(&chatpb.StreamEvent{})
 		},
 		connect.WithInterceptors(

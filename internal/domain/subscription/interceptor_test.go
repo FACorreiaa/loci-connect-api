@@ -7,15 +7,18 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
 	"github.com/google/uuid"
 )
 
 // stubService lets interceptor tests drive consumeQuota outcomes directly.
 type stubService struct {
 	consumeErr error
+	calls      int
 }
 
 func (s *stubService) ConsumeQuota(_ context.Context, _ uuid.UUID, _ string) error {
+	s.calls++
 	return s.consumeErr
 }
 
@@ -29,7 +32,7 @@ func TestIsMeteredProcedure(t *testing.T) {
 	cases := map[string]bool{
 		"/loci.chat.ChatService/StartChat":               true,
 		"/loci.chat.ChatService/ContinueChat":            true,
-		"/loci.chat.ChatService/StreamChat":              true,
+		"/loci.chat.ChatService/StreamChat":              false, // deferred to the handler
 		"/loci.chat.ChatService/GetChatSession":          false,
 		"/loci.chat.ChatService/ContinueSessionStreamed": false, // no such RPC in the proto
 		"/loci.user.UserService/GetUser":                 false,
@@ -142,3 +145,119 @@ func TestConsumeQuota_Pass(t *testing.T) {
 		t.Fatalf("consumeQuota should pass, got %v", err)
 	}
 }
+
+// specConn is a StreamingHandlerConn that only knows its procedure.
+type specConn struct {
+	connect.StreamingHandlerConn
+	proc string
+}
+
+func (c specConn) Spec() connect.Spec { return connect.Spec{Procedure: c.proc} }
+
+// reasonOf returns the quota reason header of a Connect error.
+func reasonOf(t *testing.T, err error) string {
+	t.Helper()
+	var cerr *connect.Error
+	if !errors.As(err, &cerr) {
+		t.Fatalf("expected *connect.Error, got %T (%v)", err, err)
+	}
+	return cerr.Meta().Get(QuotaReasonHeader)
+}
+
+func TestStreamChatIsDeferredNotMetered(t *testing.T) {
+	ctx, _ := ctxWithUser(t, "user@example.com")
+	svc := &stubService{}
+	i := NewRateLimitInterceptor(svc)
+
+	var seen context.Context
+	h := i.WrapStreamingHandler(func(c context.Context, _ connect.StreamingHandlerConn) error {
+		if svc.calls != 0 {
+			t.Errorf("quota consumed before next: %d calls", svc.calls)
+		}
+		seen = c
+		return nil
+	})
+	conn := specConn{proc: chatconnect.ChatServiceStreamChatProcedure}
+	if err := h(ctx, conn); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if svc.calls != 0 {
+		t.Fatalf("interceptor consumed %d, want 0", svc.calls)
+	}
+	if err := ChargeSearch(seen); err != nil {
+		t.Fatalf("ChargeSearch: %v", err)
+	}
+	if svc.calls != 1 {
+		t.Fatalf("ChargeSearch consumed %d, want 1", svc.calls)
+	}
+
+	for _, tc := range []struct {
+		plan, reason string
+	}{{PlanFree, QuotaReasonFreeDaily}, {PlanPremiumMonthly, QuotaReasonFairUse}} {
+		svc := &stubService{consumeErr: &QuotaExceededError{Plan: tc.plan, Limit: 10}}
+		var armed context.Context
+		h := NewRateLimitInterceptor(svc).WrapStreamingHandler(func(c context.Context, _ connect.StreamingHandlerConn) error {
+			armed = c
+			return nil
+		})
+		if err := h(ctx, conn); err != nil {
+			t.Fatalf("handler at limit must not refuse up front: %v", err)
+		}
+		err := ChargeSearch(armed)
+		if connect.CodeOf(err) != connect.CodeResourceExhausted {
+			t.Fatalf("%s: code = %v (%v)", tc.plan, connect.CodeOf(err), err)
+		}
+		if got := reasonOf(t, err); got != tc.reason {
+			t.Fatalf("%s: reason = %q, want %q", tc.plan, got, tc.reason)
+		}
+	}
+}
+
+func TestUnaryChatIsStillMeteredUpFront(t *testing.T) {
+	ctx, _ := ctxWithUser(t, "user@example.com")
+	for _, proc := range []string{
+		chatconnect.ChatServiceStartChatProcedure,
+		chatconnect.ChatServiceContinueChatProcedure,
+	} {
+		svc := &stubService{}
+		var callsAtNext int
+		next := NewRateLimitInterceptor(svc).WrapUnary(func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+			callsAtNext = svc.calls
+			return nil, nil
+		})
+		if _, err := next(ctx, specRequest{proc: proc}); err != nil {
+			t.Fatalf("%s: %v", proc, err)
+		}
+		if callsAtNext != 1 {
+			t.Errorf("%s: %d charges before next, want 1", proc, callsAtNext)
+		}
+	}
+
+	if err := ChargeSearch(context.Background()); err != nil {
+		t.Fatalf("ChargeSearch on unarmed context = %v, want nil", err)
+	}
+
+	svc := &stubService{}
+	var seen context.Context
+	h := NewRateLimitInterceptor(svc).WrapStreamingHandler(func(c context.Context, _ connect.StreamingHandlerConn) error {
+		seen = c
+		return nil
+	})
+	if err := h(ctx, specConn{proc: chatconnect.ChatServiceStreamChatProcedure}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ConsumeQuotaFromContext(seen); err != nil {
+		t.Fatalf("ConsumeQuotaFromContext: %v", err)
+	}
+	if svc.calls != 0 {
+		t.Fatalf("MCP key must stay unarmed on StreamChat; %d charges", svc.calls)
+	}
+}
+
+// specRequest is an AnyRequest that only knows its procedure.
+type specRequest struct {
+	connect.AnyRequest
+	proc string
+}
+
+func (r specRequest) Spec() connect.Spec { return connect.Spec{Procedure: r.proc} }
