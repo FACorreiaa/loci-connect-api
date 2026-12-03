@@ -46,7 +46,44 @@ func (v StopVisit) validate() error {
 	return v.Visit.Validate()
 }
 
+// lockTraveller makes tx the only writer of the traveller's visits until it
+// ends. RecordVisit, RecordStopVisit and DeleteStopVisit all decide what to
+// write from what they have just read (the stop's mark, the visits already
+// held, the city row), and two of them at once for one traveller would each
+// act on a picture the other is changing.
+//
+// It is taken first, before any row is locked, and only by those three. So a
+// transaction waiting for it holds nothing another needs, and the ones that
+// never take it (the backfill, deleting a visit or a city, which are single
+// statements or lock rows in their own order) cannot be made to wait on it:
+// it adds no cycle. The key is namespaced, so it is not the lock runs take
+// on the bare user id.
+func lockTraveller(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('travelhistory:' || $1::text, 0))`, userID); err != nil {
+		return fmt.Errorf("lock traveller: %w", err)
+	}
+	return nil
+}
+
+// stopIsDone reports whether the stop is marked done as things stand
+// (trip_stop_marks, status 2).
+func stopIsDone(ctx context.Context, tx pgx.Tx, stopID uuid.UUID) (bool, error) {
+	var done bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM trip_stop_marks WHERE stop_id = $1 AND status = 2)`, stopID).Scan(&done); err != nil {
+		return false, fmt.Errorf("read stop mark: %w", err)
+	}
+	return done, nil
+}
+
 // RecordStopVisit records the visit a checked-off stop stands for, once.
+//
+// The mark and the visit are written in two steps, so by the time this runs
+// the stop may have been reopened. It reads the mark again under the
+// traveller's lock and records nothing for a stop that is no longer done:
+// whichever of an overlapping Done and Open finishes last, the visit matches
+// the mark.
 //
 // It writes nothing when history already holds it: a visit filed under this
 // stop (the stop was checked off before), or a visit to the same place on the
@@ -71,6 +108,17 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := lockTraveller(ctx, tx, userID); err != nil {
+		return StopVisitResult{}, err
+	}
+	done, err := stopIsDone(ctx, tx, v.StopID)
+	if err != nil {
+		return StopVisitResult{}, err
+	}
+	if !done {
+		return StopVisitResult{}, nil
+	}
+
 	var held bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -94,8 +142,9 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 		return StopVisitResult{}, err
 	}
 	if visitID == nil {
-		// Another call recorded it between the check and the insert. The
-		// visit is held, and rolling back leaves its city counted once.
+		// It is there already (the same place at the same instant, logged
+		// outside a trip). The visit is held, and rolling back leaves its
+		// city counted once.
 		return StopVisitResult{Held: true}, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -192,6 +241,11 @@ func LocalDay(at time.Time, tz string) (start, end time.Time) {
 // lowered by the one it was raised, and removed when that leaves nothing, so
 // a mis-tap leaves neither a visit nor a city that never happened. A city
 // the traveller reached any other way has a count of its own and stays.
+//
+// Two things keep the visit. The stop is done again as things stand (an Open
+// overtaken by a Done: see RecordStopVisit). Or another stop of the trip at
+// the same place is done and has been relying on this visit, in which case
+// the visit is filed under that stop instead (refileStopVisit).
 func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UUID) (DeletedVisit, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -199,21 +253,50 @@ func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UU
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := lockTraveller(ctx, tx, userID); err != nil {
+		return DeletedVisit{}, err
+	}
+	done, err := stopIsDone(ctx, tx, stopID)
+	if err != nil {
+		return DeletedVisit{}, err
+	}
+	if done {
+		return DeletedVisit{}, nil
+	}
+
 	var (
 		out       DeletedVisit
+		tripID    *uuid.UUID
 		cityRow   *uuid.UUID
 		visitedAt time.Time
 		firstWas  *time.Time
 		lastWas   *time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		DELETE FROM user_visited_pois WHERE trip_stop_id = $1 AND user_id = $2
-		RETURNING id, poi_id, visited_city_id, visited_at, visited_city_first_was, visited_city_last_was`, stopID, userID).
-		Scan(&out.ID, &out.POIID, &cityRow, &visitedAt, &firstWas, &lastWas)
+		SELECT id, poi_id, trip_id, visited_city_id, visited_at, visited_city_first_was, visited_city_last_was
+		FROM user_visited_pois WHERE trip_stop_id = $1 AND user_id = $2`, stopID, userID).
+		Scan(&out.ID, &out.POIID, &tripID, &cityRow, &visitedAt, &firstWas, &lastWas)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DeletedVisit{}, nil
 	}
 	if err != nil {
+		return DeletedVisit{}, fmt.Errorf("read stop visit: %w", err)
+	}
+
+	if tripID != nil {
+		refiled, err := refileStopVisit(ctx, tx, userID, out.ID, *tripID, stopID, out.POIID, visitedAt)
+		if err != nil {
+			return DeletedVisit{}, err
+		}
+		if refiled {
+			if err := tx.Commit(ctx); err != nil {
+				return DeletedVisit{}, fmt.Errorf("commit refile stop visit: %w", err)
+			}
+			return DeletedVisit{}, nil
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM user_visited_pois WHERE id = $1 AND user_id = $2`, out.ID, userID); err != nil {
 		return DeletedVisit{}, fmt.Errorf("delete stop visit: %w", err)
 	}
 	out.Deleted = true
@@ -231,6 +314,51 @@ func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UU
 		return DeletedVisit{}, fmt.Errorf("commit delete stop visit: %w", err)
 	}
 	return out, nil
+}
+
+// refileStopVisit files a visit under another stop that has been relying on
+// it, and reports whether it did.
+//
+// A trip can hold the same place twice. The second check-off finds the first
+// one's visit and records none of its own, so reopening the first must not
+// take the visit away while the second is still done. The stop that relied
+// on it is one of the same trip, at the same place, marked done, with no
+// visit of its own, whose mark is not older than the visit's day: a stop
+// ticked before that day (or before check-offs recorded visits at all) never
+// leant on this visit.
+func refileStopVisit(ctx context.Context, tx pgx.Tx, userID, visitID, tripID, stopID uuid.UUID, poiID string, visitedAt time.Time) (bool, error) {
+	zone, err := userZone(ctx, tx, userID)
+	if err != nil {
+		return false, err
+	}
+	dayStart, _ := LocalDay(visitedAt, zone)
+	tag, err := tx.Exec(ctx, `
+		UPDATE user_visited_pois SET trip_stop_id = (
+			SELECT s.id
+			FROM trip_stops s
+			JOIN trip_days d ON d.id = s.day_id
+			JOIN trip_stop_marks m ON m.stop_id = s.id
+			WHERE d.trip_id = $3 AND s.poi_id = $4 AND s.id <> $5
+			  AND m.status = 2 AND m.marked_at >= $6
+			  AND NOT EXISTS (
+			    SELECT 1 FROM user_visited_pois o WHERE o.user_id = $2 AND o.trip_stop_id = s.id)
+			ORDER BY m.marked_at, s.id
+			LIMIT 1)
+		WHERE id = $1 AND user_id = $2
+		  AND EXISTS (
+			SELECT 1
+			FROM trip_stops s
+			JOIN trip_days d ON d.id = s.day_id
+			JOIN trip_stop_marks m ON m.stop_id = s.id
+			WHERE d.trip_id = $3 AND s.poi_id = $4 AND s.id <> $5
+			  AND m.status = 2 AND m.marked_at >= $6
+			  AND NOT EXISTS (
+			    SELECT 1 FROM user_visited_pois o WHERE o.user_id = $2 AND o.trip_stop_id = s.id))`,
+		visitID, userID, tripID, poiID, stopID, dayStart)
+	if err != nil {
+		return false, fmt.Errorf("refile stop visit: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // lowerVisitedCity takes back the one visit a check-off at visitedAt counted

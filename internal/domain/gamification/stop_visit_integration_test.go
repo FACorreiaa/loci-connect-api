@@ -673,3 +673,70 @@ func TestRecordVisitAfterMarkStop(t *testing.T) {
 		})
 	}
 }
+
+// The same place twice on one trip (a café at the start and the end of the
+// day). The second check-off finds the visit already recorded and relies on
+// it, so reopening the first may not take it away while the second is done.
+func TestMarkStopSamePlaceTwice(t *testing.T) {
+	l := newLive(t, true)
+	poi := seedPOI(t, l.pool, l.city, "Café Majestic", 41.1473, -8.6067)
+	a := l.stop(l.day, "Coffee", poi, nil)
+	f := l.stop(l.day, "Coffee again", poi, nil)
+
+	l.mark(l.trip, a, StopDone, "UTC", nil)
+	l.now = l.now.Add(6 * time.Hour)
+	if res := l.mark(l.trip, f, StopDone, "UTC", nil); !res.VisitRecorded {
+		t.Fatal("the second stop reports no visit")
+	}
+	if l.visits(poi) != 1 || l.linked(a) != 1 || l.linked(f) != 0 {
+		t.Fatalf("%d visits, %d under the first stop, %d under the second; want 1, 1, 0", l.visits(poi), l.linked(a), l.linked(f))
+	}
+
+	l.mark(l.trip, a, StopOpen, "UTC", nil)
+	if l.visits(poi) != 1 {
+		t.Fatalf("%d visits after reopening the first stop; the second is still done and has none", l.visits(poi))
+	}
+	if l.linked(f) != 1 || l.linked(a) != 0 {
+		t.Fatalf("the visit is filed under the first stop %d times and the second %d; want 0 and 1", l.linked(a), l.linked(f))
+	}
+	if got := l.cityCount(l.cityName()); got != 1 {
+		t.Fatalf("city visit_count = %d, want 1", got)
+	}
+	if len(l.taste.forgotten) != 0 {
+		t.Fatalf("the taste signal of a visit that stands was forgotten")
+	}
+
+	// The first stop ticked again relies on it in turn, and adds nothing.
+	l.mark(l.trip, a, StopDone, "UTC", nil)
+	if l.visits(poi) != 1 || l.cityCount(l.cityName()) != 1 {
+		t.Fatalf("%d visits, city count %d; want 1 and 1", l.visits(poi), l.cityCount(l.cityName()))
+	}
+	// Reopen the second: the visit moves back. Reopen both: it goes.
+	l.mark(l.trip, f, StopOpen, "UTC", nil)
+	if l.visits(poi) != 1 || l.linked(a) != 1 {
+		t.Fatalf("%d visits, %d under the first stop; want 1 and 1", l.visits(poi), l.linked(a))
+	}
+	l.mark(l.trip, a, StopOpen, "UTC", nil)
+	if l.visits(poi) != 0 || l.cityCount(l.cityName()) != 0 {
+		t.Fatalf("%d visits and city count %d with both stops open; want none", l.visits(poi), l.cityCount(l.cityName()))
+	}
+}
+
+// A second stop at the same place ticked on another day is a visit of its
+// own, so reopening the first takes only the first's.
+func TestMarkStopSamePlaceOnAnotherDay(t *testing.T) {
+	l := newLive(t, true)
+	poi := seedPOI(t, l.pool, l.city, "Café Majestic", 41.1473, -8.6067)
+	a := l.stop(l.day, "Coffee", poi, nil)
+	f := l.stop(l.day, "Coffee again", poi, nil)
+	l.mark(l.trip, a, StopDone, "UTC", nil)
+	l.now = l.now.AddDate(0, 0, 1)
+	l.mark(l.trip, f, StopDone, "UTC", nil)
+	if l.visits(poi) != 2 {
+		t.Fatalf("%d visits, want one a day", l.visits(poi))
+	}
+	l.mark(l.trip, a, StopOpen, "UTC", nil)
+	if l.visits(poi) != 1 || l.linked(f) != 1 || l.linked(a) != 0 {
+		t.Fatalf("%d visits, %d under the second stop; want its own and no other", l.visits(poi), l.linked(f))
+	}
+}

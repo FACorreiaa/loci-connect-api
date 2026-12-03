@@ -318,6 +318,13 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// One writer of the traveller's visits at a time: a stop being marked
+	// while this runs would otherwise be missed by the check below, or find
+	// this visit half written.
+	if err := lockTraveller(ctx, tx, userID); err != nil {
+		return nil, nil, err
+	}
+
 	if serverStamped && in.POIID != "" {
 		var known bool
 		if err := tx.QueryRow(ctx, `

@@ -56,10 +56,17 @@ func seedStopTrip(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) uuid.UUID 
 func doneStop(t *testing.T, pool *pgxpool.Pool, trip uuid.UUID) uuid.UUID {
 	t.Helper()
 	stop := uuid.New()
-	_, err := pool.Exec(context.Background(),
-		`INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, 2)`, stop, trip)
-	require.NoError(t, err)
+	markDone(t, pool, trip, stop)
 	return stop
+}
+
+// markDone marks the stop done, as MarkStop does before it records the visit.
+func markDone(t *testing.T, pool *pgxpool.Pool, trip, stop uuid.UUID) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, 2)
+		ON CONFLICT (stop_id) DO UPDATE SET status = 2, marked_at = NOW()`, stop, trip)
+	require.NoError(t, err)
 }
 
 // reopen clears the stop's mark, as marking it open does.
@@ -102,7 +109,7 @@ func TestRecordStopVisit_OncePerStop(t *testing.T) {
 	repo, pool := newTestRepo(t, stopVisitNoon)
 	user := seedTraveller(t, pool)
 	trip := seedStopTrip(t, pool, user)
-	stop, poi := uuid.New(), uuid.NewString()
+	stop, poi := doneStop(t, pool, trip), uuid.NewString()
 
 	first, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
 	require.NoError(t, err)
@@ -124,7 +131,7 @@ func TestRecordStopVisit_OncePerStop(t *testing.T) {
 	assert.Equal(t, 1, portoCount(t, pool, user))
 
 	// Another stop at the same place the same day is the same visit.
-	other, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, uuid.New(), poi, stopVisitNoon.Add(2*time.Hour)))
+	other, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, doneStop(t, pool, trip), poi, stopVisitNoon.Add(2*time.Hour)))
 	require.NoError(t, err)
 	assert.True(t, other.Held)
 	assert.Nil(t, other.VisitID)
@@ -173,7 +180,7 @@ func TestRecordStopVisit_ConcurrentCheckOffs(t *testing.T) {
 	repo, pool := newTestRepo(t, stopVisitNoon)
 	user := seedTraveller(t, pool)
 	trip := seedStopTrip(t, pool, user)
-	stop, poi := uuid.New(), uuid.NewString()
+	stop, poi := doneStop(t, pool, trip), uuid.NewString()
 
 	const n = 8
 	var (
@@ -209,7 +216,7 @@ func TestDeleteStopVisit_RemovesOnlyTheStopsVisit(t *testing.T) {
 	repo, pool := newTestRepo(t, stopVisitNoon)
 	user := seedTraveller(t, pool)
 	trip := seedStopTrip(t, pool, user)
-	stop, poi := uuid.New(), uuid.NewString()
+	stop, poi := doneStop(t, pool, trip), uuid.NewString()
 
 	// A visit from last week, logged another way, and today's check-off.
 	_, older, err := repo.RecordVisit(ctx, user, VisitInput{
@@ -224,6 +231,7 @@ func TestDeleteStopVisit_RemovesOnlyTheStopsVisit(t *testing.T) {
 	cityBefore := portoCount(t, pool, user)
 
 	// Someone else cannot remove it.
+	reopen(t, pool, stop)
 	gone, err := repo.DeleteStopVisit(ctx, seedTraveller(t, pool), stop)
 	require.NoError(t, err)
 	assert.False(t, gone.Deleted)
@@ -335,7 +343,7 @@ func TestDeleteStopVisit_PutsTheCityBack(t *testing.T) {
 			repo, pool := newTestRepo(t, stopVisitNoon)
 			user := seedTraveller(t, pool)
 			trip := seedStopTrip(t, pool, user)
-			stop, poi := uuid.New(), uuid.NewString()
+			stop, poi := doneStop(t, pool, trip), uuid.NewString()
 			if tt.before != nil {
 				tt.before(t, repo, user, trip)
 			}
@@ -346,6 +354,7 @@ func TestDeleteStopVisit_PutsTheCityBack(t *testing.T) {
 				tt.after(t, repo, user, trip)
 			}
 
+			reopen(t, pool, stop)
 			gone, err := repo.DeleteStopVisit(ctx, user, stop)
 			require.NoError(t, err)
 			require.True(t, gone.Deleted)
@@ -376,7 +385,7 @@ func TestDeleteStopVisit_LowersOnlyWhatTheCheckOffRaised(t *testing.T) {
 	repo, pool := newTestRepo(t, stopVisitNoon)
 	user := seedTraveller(t, pool)
 	trip := seedStopTrip(t, pool, user)
-	stop, poi := uuid.New(), uuid.NewString()
+	stop, poi := doneStop(t, pool, trip), uuid.NewString()
 
 	// The traveller logged the place themselves this morning.
 	_, id, err := repo.RecordVisit(ctx, user, VisitInput{
@@ -388,19 +397,22 @@ func TestDeleteStopVisit_LowersOnlyWhatTheCheckOffRaised(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Held)
 	require.Nil(t, res.VisitID)
+	reopen(t, pool, stop)
 	gone, err := repo.DeleteStopVisit(ctx, user, stop)
 	require.NoError(t, err)
 	assert.False(t, gone.Deleted)
 	assert.Equal(t, 1, portoCount(t, pool, user), "a city the check-off never raised was lowered")
 
 	// Another stop, another place: three ticks with two undos are one visit.
-	stop2, poi2 := uuid.New(), uuid.NewString()
+	stop2, poi2 := doneStop(t, pool, trip), uuid.NewString()
 	for i := 0; i < 3; i++ {
+		markDone(t, pool, trip, stop2)
 		res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop2, poi2, stopVisitNoon.Add(time.Duration(i)*time.Minute)))
 		require.NoError(t, err)
 		require.NotNil(t, res.VisitID)
 		assert.Equal(t, 2, portoCount(t, pool, user), "tick %d", i+1)
 		if i < 2 {
+			reopen(t, pool, stop2)
 			_, err = repo.DeleteStopVisit(ctx, user, stop2)
 			require.NoError(t, err)
 			assert.Equal(t, 1, portoCount(t, pool, user), "undo %d", i+1)
@@ -434,7 +446,7 @@ func TestRecordVisit_AfterCheckOffUsesTheTravellersDay(t *testing.T) {
 				_, err := pool.Exec(ctx, `INSERT INTO user_progress (user_id, timezone) VALUES ($1, $2)`, user, tt.zone)
 				require.NoError(t, err)
 			}
-			stop, poi := uuid.New(), uuid.NewString()
+			stop, poi := doneStop(t, pool, trip), uuid.NewString()
 			at := stopVisitNoon
 			v := stopVisit(trip, stop, poi, at)
 			v.DayStart, v.DayEnd = LocalDay(at, tt.zone)
@@ -458,7 +470,7 @@ func TestStopVisits_TasteFollowsTheVisit(t *testing.T) {
 	repo, pool := newTestRepo(t, stopVisitNoon)
 	user := seedTraveller(t, pool)
 	trip := seedStopTrip(t, pool, user)
-	stop, poi := uuid.New(), uuid.NewString()
+	stop, poi := doneStop(t, pool, trip), uuid.NewString()
 	taste := &stopTaste{}
 	visits := NewStopVisits(repo, nil).WithTaste(taste, taste)
 
@@ -472,6 +484,7 @@ func TestStopVisits_TasteFollowsTheVisit(t *testing.T) {
 	assert.Equal(t, poi, taste.recorded[0].POIID)
 	assert.Equal(t, "trip", taste.recorded[0].Metadata["source"])
 
+	reopen(t, pool, stop)
 	require.NoError(t, visits.Remove(ctx, user, stop))
 	require.NoError(t, visits.Remove(ctx, user, stop))
 	require.Len(t, taste.forgotten, 1, "one visit taken back, one signal forgotten")
@@ -479,10 +492,144 @@ func TestStopVisits_TasteFollowsTheVisit(t *testing.T) {
 	assert.Zero(t, visitCount(t, pool, user, poi))
 
 	// A caller that has gone away does not lose the visit.
+	markDone(t, pool, trip, stop)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	held, err = visits.Record(cancelled, user, stopVisit(trip, stop, poi, stopVisitNoon.Add(2*time.Minute)))
 	require.NoError(t, err)
 	assert.True(t, held)
 	assert.Equal(t, 1, visitCount(t, pool, user, poi))
+}
+
+// MarkStop writes the mark and then the visit, as two steps, so a Done and
+// an Open that overlap can finish in either order. Whichever finishes last,
+// the visit follows the mark as it stands, not the call that carried it.
+func TestStopVisit_FollowsTheMarkAsItStands(t *testing.T) {
+	ctx := context.Background()
+	repo, pool := newTestRepo(t, stopVisitNoon)
+	user := seedTraveller(t, pool)
+	trip := seedStopTrip(t, pool, user)
+
+	t.Run("a late Done finds the stop reopened and records nothing", func(t *testing.T) {
+		stop, poi := doneStop(t, pool, trip), uuid.NewString()
+		reopen(t, pool, stop)
+		res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
+		require.NoError(t, err)
+		assert.False(t, res.Held)
+		assert.Nil(t, res.VisitID)
+		assert.Zero(t, visitCount(t, pool, user, poi), "an open stop has a visit")
+		assert.Zero(t, portoCount(t, pool, user), "an open stop counted towards its city")
+	})
+	t.Run("a stop skipped is not a visit either", func(t *testing.T) {
+		stop, poi := doneStop(t, pool, trip), uuid.NewString()
+		_, err := pool.Exec(ctx, `UPDATE trip_stop_marks SET status = 3 WHERE stop_id = $1`, stop)
+		require.NoError(t, err)
+		res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
+		require.NoError(t, err)
+		assert.False(t, res.Held)
+		assert.Zero(t, visitCount(t, pool, user, poi))
+	})
+	t.Run("a late Open finds the stop done again and keeps the visit", func(t *testing.T) {
+		stop, poi := doneStop(t, pool, trip), uuid.NewString()
+		res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
+		require.NoError(t, err)
+		require.NotNil(t, res.VisitID)
+		gone, err := repo.DeleteStopVisit(ctx, user, stop)
+		require.NoError(t, err)
+		assert.False(t, gone.Deleted)
+		assert.Equal(t, 1, visitCount(t, pool, user, poi), "a done stop lost its visit")
+		assert.Equal(t, 1, portoCount(t, pool, user))
+	})
+}
+
+// The three writers of a traveller's visits take one lock each, so that what
+// they read (the mark, the visits held, the city row) is still true when they
+// write. Each waits while another holds it, and no other traveller does.
+func TestStopVisit_WritersTakeTheTravellersLock(t *testing.T) {
+	ctx := context.Background()
+	repo, pool := newTestRepo(t, stopVisitNoon)
+	user := seedTraveller(t, pool)
+	trip := seedStopTrip(t, pool, user)
+	other := seedTraveller(t, pool)
+
+	writers := []struct {
+		name string
+		call func(u uuid.UUID) error
+	}{
+		{"RecordVisit", func(u uuid.UUID) error {
+			_, _, err := repo.RecordVisit(ctx, u, VisitInput{CityName: "Porto", Latitude: 41.1496, Longitude: -8.6070, VisitedAt: stopVisitNoon})
+			return err
+		}},
+		{"RecordStopVisit", func(u uuid.UUID) error {
+			_, err := repo.RecordStopVisit(ctx, u, stopVisit(trip, doneStop(t, pool, trip), uuid.NewString(), stopVisitNoon))
+			return err
+		}},
+		{"DeleteStopVisit", func(u uuid.UUID) error {
+			_, err := repo.DeleteStopVisit(ctx, u, uuid.New())
+			return err
+		}},
+	}
+	for _, w := range writers {
+		t.Run(w.name, func(t *testing.T) {
+			holder, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			require.NoError(t, lockTraveller(ctx, holder, user))
+
+			require.NoError(t, w.call(other), "another traveller was held up")
+
+			done := make(chan error, 1)
+			go func() { done <- w.call(user) }()
+			select {
+			case err := <-done:
+				t.Fatalf("finished while the lock was held (err = %v)", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			require.NoError(t, holder.Commit(ctx))
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting after the lock was released")
+			}
+		})
+	}
+}
+
+// Two reopens at once take one visit back once: the city is lowered once and
+// goes with its only visit.
+func TestDeleteStopVisit_TwoReopensAtOnce(t *testing.T) {
+	ctx := context.Background()
+	repo, pool := newTestRepo(t, stopVisitNoon)
+	user := seedTraveller(t, pool)
+	trip := seedStopTrip(t, pool, user)
+	_, _, err := repo.RecordVisit(ctx, user, VisitInput{CityName: "Porto", Latitude: 41.1496, Longitude: -8.6070, VisitedAt: stopVisitNoon.AddDate(0, 0, -7)})
+	require.NoError(t, err)
+	stop, poi := doneStop(t, pool, trip), uuid.NewString()
+	_, err = repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
+	require.NoError(t, err)
+	require.Equal(t, 2, portoCount(t, pool, user))
+
+	reopen(t, pool, stop)
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		deleted int
+	)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gone, err := repo.DeleteStopVisit(ctx, user, stop)
+			if assert.NoError(t, err) && gone.Deleted {
+				mu.Lock()
+				deleted++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, 1, deleted)
+	assert.Zero(t, visitCount(t, pool, user, poi))
+	assert.Equal(t, 1, portoCount(t, pool, user), "the city was lowered more than once")
 }
