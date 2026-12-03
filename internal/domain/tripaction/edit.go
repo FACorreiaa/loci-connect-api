@@ -185,7 +185,11 @@ func (s *Service) finish(ctx context.Context, req EditRequest, res *EditResult, 
 	for i, p := range stored {
 		ids[i] = p.ID
 	}
-	rec := EditRecord{TripID: res.TripID, PriorVersion: res.PriorVersion, AppliedVersion: res.AppliedVersion, ProposalIDs: ids, Finished: true}
+	rec := EditRecord{
+		TripID: res.TripID, PriorVersion: res.PriorVersion, AppliedVersion: res.AppliedVersion, ProposalIDs: ids,
+		Summary: res.Summary, AddedStopIDs: res.AddedStopIDs, ChangedStopIDs: res.ChangedStopIDs,
+		Skipped: res.Skipped, Unresolved: res.Unresolved, Finished: true,
+	}
 	if err := s.d.EditLog.Finish(ctx, req.UserID, req.RequestID, rec); err != nil {
 		s.d.Logger.WarnContext(ctx, "trip edit: could not record the finished turn", slog.Any("error", err))
 	}
@@ -194,9 +198,9 @@ func (s *Service) finish(ctx context.Context, req EditRequest, res *EditResult, 
 // replay answers a re-sent turn from its record: no unit, no model. A
 // record for another trip replays as nothing written; an unfinished one is
 // in flight (EditLog.Claim takes it over once it is old enough to have been
-// abandoned). A turn that wrote the trip replays with t, the trip as it is
-// now. The record keeps no stop ids, summary or skipped places, so a replay
-// carries none.
+// abandoned). Otherwise it is the first reply again: its versions, stop
+// ids, summary, skipped and unresolved places, and the cards still pending.
+// A turn that wrote the trip replays with t, the trip as it is now.
 func (s *Service) replay(ctx context.Context, req EditRequest, prior *EditRecord, t *trip.Trip, owner bool) *EditResult {
 	res := &EditResult{TripID: req.TripID, Replayed: true, AwaitsOwner: !owner}
 	if prior == nil || prior.TripID != req.TripID {
@@ -207,6 +211,8 @@ func (s *Service) replay(ctx context.Context, req EditRequest, prior *EditRecord
 		return res
 	}
 	res.PriorVersion, res.AppliedVersion = prior.PriorVersion, prior.AppliedVersion
+	res.Summary, res.AddedStopIDs, res.ChangedStopIDs = prior.Summary, prior.AddedStopIDs, prior.ChangedStopIDs
+	res.Skipped, res.Unresolved = prior.Skipped, prior.Unresolved
 	if prior.AppliedVersion != prior.PriorVersion {
 		res.Trip = t
 	}

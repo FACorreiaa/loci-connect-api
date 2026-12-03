@@ -373,6 +373,8 @@ func TestAutoApplyReplaysRepeatedRequest(t *testing.T) {
 	require.Equal(t, first.AppliedVersion, second.Trip.Version)
 	require.True(t, stopIDs(second.Trip)[first.AddedStopIDs[0]])
 	require.False(t, second.AwaitsOwner)
+	require.Equal(t, first.AddedStopIDs, second.AddedStopIDs, "the same reply")
+	require.Equal(t, first.Summary, second.Summary)
 	require.Len(t, a.plans.edits, 1, "EditStops ran once")
 	require.Equal(t, 1, a.meter.spends[UnitEdit])
 	require.Len(t, llm.prompts, 1)
@@ -881,4 +883,169 @@ func TestAutoApplyAtTheCapWritesNothing(t *testing.T) {
 	require.Empty(t, a.store.byID, "no cards")
 	require.Zero(t, a.meter.refunds[UnitEdit], "a refused unit was never spent")
 	require.Equal(t, 1, a.log.releases)
+}
+
+// A re-send replays the first reply whole: what it could not find, what it
+// skipped, and its summary.
+func TestReplayRepeatsTheReply(t *testing.T) {
+	t.Run("unresolved only", func(t *testing.T) {
+		a := newApplyFixture(t, removeReply(1, "Castelo"), []string{"Alfama"})
+		first, second := a.edit(t), a.edit(t)
+		require.True(t, second.Replayed)
+		require.NotEmpty(t, first.Unresolved)
+		require.Equal(t, first.Unresolved, second.Unresolved)
+		require.Equal(t, 1, a.meter.spends[UnitEdit])
+	})
+	t.Run("skipped only", func(t *testing.T) {
+		a := newApplyFixture(t, addsReply(t, true, "Belém Tower"), []string{"Belém Tower"})
+		a.finder.found["Belém Tower"] = places("Belém Tower")
+		first, second := a.edit(t), a.edit(t)
+		require.True(t, second.Replayed)
+		require.Equal(t, []string{"Belém Tower"}, second.Skipped)
+		require.Equal(t, first.Summary, second.Summary)
+	})
+	t.Run("replace and move", func(t *testing.T) {
+		reply := `{"actions":[
+			{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"LX Factory","named":true},
+			{"kind":"move_stop","day":1,"stop_name":"Chiado","to_day":2}]}`
+		a := newApplyFixture(t, reply, []string{"Alfama", "Chiado"}, nil)
+		a.finder.found["LX Factory"] = places("LX Factory")
+		first, second := a.edit(t), a.edit(t)
+		require.True(t, second.Replayed)
+		require.Len(t, first.ChangedStopIDs, 2)
+		require.Equal(t, first.ChangedStopIDs, second.ChangedStopIDs)
+	})
+}
+
+// twoCityTrip makes days 1 and 2 Lisbon and day 3 Porto.
+func (a *applyFixture) twoCityTrip() {
+	tr := a.plans.trips.t
+	tr.Cities = []trip.TripCity{{CityName: "Lisbon"}, {CityName: "Porto"}}
+	for i, c := range []string{"Lisbon", "Lisbon", "Porto"} {
+		tr.Days[i].CityName = c
+	}
+}
+
+// A retry never writes a place found in one city onto a day that another
+// writer has since moved to another: the place is unresolved there.
+func TestRetryDropsAPlaceFoundInTheOldCity(t *testing.T) {
+	for name, reply := range map[string]string{
+		"add":     `{"actions":[{"kind":"add_stop","day":2,"place":"LX Factory","named":true}]}`,
+		"replace": `{"actions":[{"kind":"replace_stop","day":2,"stop_name":"Chiado","place":"LX Factory","named":true}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApplyFixture(t, reply, []string{"Alfama"}, []string{"Chiado"}, nil)
+			a.twoCityTrip()
+			a.finder.found["LX Factory@Lisbon"] = places("LX Factory")
+			a.race(1, func(days []trip.TripDay) { days[1].CityName = "Porto" })
+
+			res := a.edit(t)
+			require.Len(t, a.plans.edits, 1, "only the write that lost the race")
+			require.Nil(t, res.Trip)
+			require.Equal(t, []Unresolved{{Query: "LX Factory", City: "Porto", Day: 2}}, res.Unresolved)
+			require.Equal(t, []string{"LX Factory@Lisbon"}, a.finder.asked, "not looked up again")
+			require.Zero(t, a.meter.refunds[UnitEdit])
+		})
+	}
+}
+
+// A move whose day another writer took away is unresolved, not dropped.
+func TestRetryMoveToALostDayIsUnresolved(t *testing.T) {
+	a := newApplyFixture(t, moveReply(1, "Chiado", 3), []string{"Chiado"}, nil, nil)
+	a.race(1, func(days []trip.TripDay) { days[2].DayNumber = 4 })
+
+	res := a.edit(t)
+	require.Len(t, a.plans.edits, 1)
+	require.False(t, res.Empty())
+	require.Equal(t, []Unresolved{{Query: "Chiado", City: "Lisbon", Day: 1}}, res.Unresolved)
+	require.Zero(t, a.meter.refunds[UnitEdit])
+	require.Zero(t, a.log.releases)
+}
+
+func opKinds(ops []trip.StopOp) []trip.StopOpKind {
+	out := make([]trip.StopOpKind, len(ops))
+	for i, op := range ops {
+		out[i] = op.Kind
+	}
+	return out
+}
+
+// A sure replace of a stop absorbs a remove of it, whatever the order; the
+// summary says so. A replace that does not go ahead leaves the remove.
+func TestReplaceAbsorbsARemoveOfItsStop(t *testing.T) {
+	const (
+		replace = `{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"LX Factory","named":true}`
+		remove  = `{"kind":"remove_stop","day":1,"stop_name":"Alfama"}`
+		swapped = "Swap Alfama for LX Factory on day 1."
+	)
+	for name, reply := range map[string]string{
+		"replace first": `{"actions":[` + replace + `,` + remove + `]}`,
+		"remove first":  `{"actions":[` + remove + `,` + replace + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApplyFixture(t, reply, []string{"Alfama"}, nil)
+			a.finder.found["LX Factory"] = places("LX Factory")
+
+			res := a.edit(t)
+			require.Len(t, a.plans.edits, 1)
+			require.Equal(t, []trip.StopOpKind{trip.StopReplace}, opKinds(a.plans.edits[0].ops))
+			require.Equal(t, swapped+" Alfama is swapped out, not removed.", res.Summary)
+			require.Equal(t, swapped, a.plans.edits[0].meta.Summary, "the history keeps what was written")
+			require.Equal(t, "LX Factory", res.Trip.Days[0].Stops[0].Name)
+		})
+	}
+	t.Run("a skipped replace leaves the remove", func(t *testing.T) {
+		reply := `{"actions":[
+			{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"Belém Tower","named":true},` + remove + `]}`
+		a := newApplyFixture(t, reply, []string{"Alfama"}, []string{"Belém Tower"})
+		a.finder.found["Belém Tower"] = places("Belém Tower")
+
+		res := a.edit(t)
+		require.Len(t, a.plans.edits, 1)
+		require.Equal(t, []trip.StopOpKind{trip.StopRemove}, opKinds(a.plans.edits[0].ops))
+		require.Equal(t, []string{"Belém Tower"}, res.Skipped)
+	})
+}
+
+// A remove beats a move of the same stop, whatever the order; the summary
+// names the move it dropped.
+func TestRemoveBeatsAMoveOfItsStop(t *testing.T) {
+	const (
+		move   = `{"kind":"move_stop","day":1,"stop_name":"Chiado","to_day":2}`
+		remove = `{"kind":"remove_stop","day":1,"stop_name":"Chiado"}`
+	)
+	for name, reply := range map[string]string{
+		"move first":   `{"actions":[` + move + `,` + remove + `]}`,
+		"remove first": `{"actions":[` + remove + `,` + move + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApplyFixture(t, reply, []string{"Alfama", "Chiado"}, nil)
+			res := a.edit(t)
+			require.Len(t, a.plans.edits, 1)
+			require.Equal(t, []trip.StopOpKind{trip.StopRemove}, opKinds(a.plans.edits[0].ops))
+			require.Equal(t, "Remove Chiado from day 1. Chiado is removed, not moved.", res.Summary)
+		})
+	}
+}
+
+// One place running out its own lookup budget, on a live turn, is
+// unresolved; the rest of the turn is written and keeps its unit.
+func TestASlowPlaceIsUnresolved(t *testing.T) {
+	saved := lookupTimeout
+	lookupTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { lookupTimeout = saved })
+	a := newApplyFixture(t, addsReply(t, true, "LX Factory", "Slow Place"), []string{"Alfama"}, nil)
+	a.finder.found["LX Factory"] = places("LX Factory")
+	a.finder.block = map[string]bool{"Slow Place": true}
+
+	res, err := a.editErr(context.Background())
+	require.NoError(t, err)
+	require.Len(t, a.plans.edits, 1)
+	require.Len(t, a.plans.edits[0].ops, 1)
+	require.Equal(t, "LX Factory", a.plans.edits[0].ops[0].Stop.Name)
+	require.Equal(t, []Unresolved{{Query: "Slow Place", City: "Lisbon"}}, res.Unresolved)
+	require.Equal(t, 1, a.meter.spends[UnitEdit])
+	require.Zero(t, a.meter.refunds[UnitEdit])
+	require.Zero(t, a.log.releases)
+	require.True(t, a.log.rows[a.uid.String()+"r1"].Finished)
 }

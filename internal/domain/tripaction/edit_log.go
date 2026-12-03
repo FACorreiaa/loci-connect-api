@@ -2,6 +2,7 @@ package tripaction
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,12 +22,64 @@ const editLogTTL = 48 * time.Hour
 // the chat's 20s proposal budget, so a live one never gets this old.
 const editClaimStale = 2 * time.Minute
 
-// EditRecord is what one edit turn did.
+// EditRecord is what one edit turn did: enough to answer a re-send with
+// the same reply.
 type EditRecord struct {
 	TripID                       uuid.UUID
 	PriorVersion, AppliedVersion int64
 	ProposalIDs                  []uuid.UUID
+	Summary                      string
+	AddedStopIDs, ChangedStopIDs []uuid.UUID
+	Skipped                      []string
+	Unresolved                   []Unresolved
 	Finished                     bool
+}
+
+// unresolvedRow is how an Unresolved is kept in trip_edit_requests.unresolved.
+type unresolvedRow struct {
+	Query string `json:"query"`
+	City  string `json:"city"`
+	Day   int    `json:"day"`
+}
+
+func encodeUnresolved(us []Unresolved) (string, error) {
+	rows := make([]unresolvedRow, len(us))
+	for i, u := range us {
+		rows[i] = unresolvedRow(u)
+	}
+	b, err := json.Marshal(rows)
+	return string(b), err
+}
+
+func decodeUnresolved(raw []byte) ([]Unresolved, error) {
+	var rows []unresolvedRow
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	out := make([]Unresolved, len(rows))
+	for i, r := range rows {
+		out[i] = Unresolved(r)
+	}
+	return out, nil
+}
+
+// orEmpty keeps a nil slice out of a NOT NULL array column.
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+// orNil reads an empty array column back as nil, as the turn had it.
+func orNil[T any](s []T) []T {
+	if len(s) == 0 {
+		return nil
+	}
+	return s
 }
 
 // EditLog dedupes a re-sent edit turn by the client's request_id, so the
@@ -71,7 +124,8 @@ func (l *pgEditLog) Claim(ctx context.Context, userID uuid.UUID, requestID strin
 		// racing for an abandoned claim only the first moves created_at and wins.
 		tag, err = l.pool.Exec(ctx,
 			`UPDATE trip_edit_requests
-			 SET trip_id = $3, created_at = NOW(), prior_version = NULL, applied_version = NULL, proposal_ids = '{}'
+			 SET trip_id = $3, created_at = NOW(), prior_version = NULL, applied_version = NULL, proposal_ids = '{}',
+			     summary = '', added_stop_ids = '{}', changed_stop_ids = '{}', skipped = '{}', unresolved = '[]'
 			 WHERE user_id = $1 AND request_id = $2 AND finished_at IS NULL
 			   AND created_at < NOW() - make_interval(secs => $4)`,
 			userID, requestID, tripID, editClaimStale.Seconds())
@@ -81,32 +135,51 @@ func (l *pgEditLog) Claim(ctx context.Context, userID uuid.UUID, requestID strin
 		if tag.RowsAffected() == 1 {
 			return nil, true, nil
 		}
-		var rec EditRecord
-		err = l.pool.QueryRow(ctx,
-			`SELECT trip_id, COALESCE(prior_version, 0), COALESCE(applied_version, 0), proposal_ids, finished_at IS NOT NULL
-			 FROM trip_edit_requests WHERE user_id = $1 AND request_id = $2`, userID, requestID).
-			Scan(&rec.TripID, &rec.PriorVersion, &rec.AppliedVersion, &rec.ProposalIDs, &rec.Finished)
+		rec, err := l.read(ctx, userID, requestID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("read edit request: %w", err)
 		}
-		return &rec, false, nil
+		return rec, false, nil
 	}
 	return nil, false, fmt.Errorf("claim edit request %q: row kept vanishing", requestID)
 }
 
+func (l *pgEditLog) read(ctx context.Context, userID uuid.UUID, requestID string) (*EditRecord, error) {
+	var (
+		rec        EditRecord
+		unresolved []byte
+	)
+	err := l.pool.QueryRow(ctx,
+		`SELECT trip_id, COALESCE(prior_version, 0), COALESCE(applied_version, 0), proposal_ids,
+		        summary, added_stop_ids, changed_stop_ids, skipped, unresolved, finished_at IS NOT NULL
+		 FROM trip_edit_requests WHERE user_id = $1 AND request_id = $2`, userID, requestID).
+		Scan(&rec.TripID, &rec.PriorVersion, &rec.AppliedVersion, &rec.ProposalIDs,
+			&rec.Summary, &rec.AddedStopIDs, &rec.ChangedStopIDs, &rec.Skipped, &unresolved, &rec.Finished)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Unresolved, err = decodeUnresolved(unresolved); err != nil {
+		return nil, err
+	}
+	rec.AddedStopIDs, rec.ChangedStopIDs, rec.Skipped = orNil(rec.AddedStopIDs), orNil(rec.ChangedStopIDs), orNil(rec.Skipped)
+	return &rec, nil
+}
+
 func (l *pgEditLog) Finish(ctx context.Context, userID uuid.UUID, requestID string, rec EditRecord) error {
-	ids := rec.ProposalIDs
-	if ids == nil {
-		ids = []uuid.UUID{}
+	unresolved, err := encodeUnresolved(rec.Unresolved)
+	if err != nil {
+		return fmt.Errorf("finish edit request: %w", err)
 	}
 	if _, err := l.pool.Exec(ctx,
 		`UPDATE trip_edit_requests
-		 SET prior_version = $3, applied_version = $4, proposal_ids = $5, finished_at = NOW()
+		 SET prior_version = $3, applied_version = $4, proposal_ids = $5, summary = $6, added_stop_ids = $7,
+		     changed_stop_ids = $8, skipped = $9, unresolved = $10, finished_at = NOW()
 		 WHERE user_id = $1 AND request_id = $2`,
-		userID, requestID, rec.PriorVersion, rec.AppliedVersion, ids); err != nil {
+		userID, requestID, rec.PriorVersion, rec.AppliedVersion, orEmpty(rec.ProposalIDs), rec.Summary,
+		orEmpty(rec.AddedStopIDs), orEmpty(rec.ChangedStopIDs), orEmpty(rec.Skipped), unresolved); err != nil {
 		return fmt.Errorf("finish edit request: %w", err)
 	}
 	return nil

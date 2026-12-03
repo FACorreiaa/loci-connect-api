@@ -23,10 +23,12 @@ type Finder interface {
 	FindPOIsInCity(ctx context.Context, query, cityName string) ([]locitypes.POIDetailedInfo, error)
 }
 
+// lookupTimeout bounds finding one place, across every city it is looked
+// for in; a slow one only means that place is unresolved. A var so a test
+// can shorten it.
+var lookupTimeout = 3 * time.Second
+
 const (
-	// lookupTimeout bounds finding one place, across every city it is
-	// looked for in; a slow one only means that place is unresolved.
-	lookupTimeout = 3 * time.Second
 	// lookupParallel is how many lookups one turn runs at once.
 	lookupParallel = 4
 	// editSource is how an auto-applied edit is recorded in the trip's history.
@@ -72,6 +74,7 @@ type editPlan struct {
 	stopCards  []Proposal // unsaved: stop edits not written straight away
 	otherCards []Proposal // unsaved: every other kind
 	skipped    []string   // places already on the trip
+	dropped    []string   // lines naming edits another edit of the turn overruled
 	unresolved []Unresolved
 	// stops are the turn's edit-mode stop edits, and found their places by
 	// index in stops: looked up once a turn, so a retry places the edits on
@@ -92,10 +95,11 @@ func (p *editPlan) cards() []Proposal {
 
 // summary says what the turn wrote and what it left alone.
 func (p *editPlan) summary() string {
-	lines := make([]string, 0, len(p.edits)+len(p.skipped))
+	lines := make([]string, 0, len(p.edits)+len(p.dropped)+len(p.skipped))
 	for _, e := range p.edits {
 		lines = append(lines, e.summary)
 	}
+	lines = append(lines, p.dropped...)
 	for _, name := range p.skipped {
 		lines = append(lines, name+" is already on the trip.")
 	}
@@ -132,7 +136,8 @@ func (s *Service) planEdit(ctx context.Context, req EditRequest, t *trip.Trip, o
 // placeStops decides p's stop edits against t: what is written, what
 // becomes a card, what is skipped and what is unresolved. Their places are
 // looked up the first time only; a second call, on a reloaded trip, reuses
-// what was found.
+// what was found, except a place found in a city the edit no longer looks
+// in (another writer moved its day to another city): that is unresolved.
 func (s *Service) placeStops(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, p *editPlan) {
 	targets := editTargets(t, p.stops)
 	if p.found == nil {
@@ -141,14 +146,20 @@ func (s *Service) placeStops(ctx context.Context, req EditRequest, t *trip.Trip,
 	}
 	for i := range targets {
 		f := p.found[targets[i].at]
+		if f.place != nil && !slices.ContainsFunc(targets[i].cities, func(c string) bool { return strings.EqualFold(c, f.city) }) {
+			f = foundPlace{}
+		}
 		targets[i].place, targets[i].city = f.place, f.city
 	}
-	edits, skipped, unresolved := placeEdits(t, targets)
-	p.edits, p.skipped, p.unresolved = nil, skipped, unresolved
-	confirm := edits
+	r := placeEdits(t, targets)
+	p.edits, p.skipped, p.dropped, p.unresolved = nil, r.skipped, nil, r.unresolved
+	confirm := r.edits
 	if req.AutoApply && owner {
+		// Only a turn that writes says what it overruled; a card turn
+		// simply offers no card for the losing edit.
+		p.dropped = r.dropped
 		confirm = nil
-		for _, e := range edits {
+		for _, e := range r.edits {
 			if e.unsure {
 				confirm = append(confirm, e)
 			} else {
@@ -429,33 +440,59 @@ func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripS
 	return placeStop(found[i])
 }
 
+// placed is what placeEdits decided.
+type placed struct {
+	edits      []stopEdit
+	skipped    []string // places already on the trip
+	dropped    []string // lines naming edits another edit overruled
+	unresolved []Unresolved
+}
+
 // editPasses are the order placeEdits decides a batch in. A remove always
 // goes ahead once its stop is found, so the stops removed are known before
-// anything asks what is on the trip; a replace may then swap in a place the
-// batch removes elsewhere. Replaces and moves come next, so an add knows
-// which stops really leave: "remove X, add X to day 3" moves X, while a
-// replace that is skipped leaves its stop on the trip.
-var editPasses = [][]Kind{{KindRemoveStop}, {KindReplaceStop, KindMoveStop}, {KindAddStop}}
+// anything asks what is on the trip, and a replace may then swap in a place
+// the batch removes elsewhere. The exception is a remove of a stop a sure
+// replace swaps out: the replace goes first and absorbs it, and the remove
+// goes ahead only if the replace does not. Replaces and moves come before
+// adds, so an add knows which stops really leave: "remove X, add X to day 3"
+// moves X, while a replace that is skipped leaves its stop on the trip.
+func editPasses(targets []editTarget) []func(*editTarget) bool {
+	swapping := map[uuid.UUID]bool{}
+	for _, e := range targets {
+		if e.a.Kind == KindReplaceStop && e.missing == nil && !e.unsure && e.place != nil {
+			swapping[e.stop.ID] = true
+		}
+	}
+	absorbed := func(e *editTarget) bool { return e.a.Kind == KindRemoveStop && swapping[e.stop.ID] }
+	return []func(*editTarget) bool{
+		func(e *editTarget) bool { return e.a.Kind == KindRemoveStop && !absorbed(e) },
+		func(e *editTarget) bool { return e.a.Kind == KindReplaceStop || e.a.Kind == KindMoveStop },
+		absorbed,
+		func(e *editTarget) bool { return e.a.Kind == KindAddStop },
+	}
+}
 
 // placeEdits turns looked-up targets into edits, kept in the order asked,
-// along with the places skipped and what is unresolved. A place already on
-// the trip is not added or swapped in but named in skipped; a place the
-// batch already writes is dropped; a stop is changed at most once. An
-// unsure edit (a card) reserves neither its place nor its stop, and its card
-// is dropped when a sure edit of the batch changes that stop or writes that
-// place: it would ask for what is already done.
-func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string, []Unresolved) {
+// along with the places skipped, the edits overruled and what is
+// unresolved. A place already on the trip is not added or swapped in but
+// named in skipped; a place the batch already writes is dropped; a stop is
+// changed at most once, and a sure edit of a stop another edit already
+// changed another way is named in dropped. An unsure edit (a card) reserves
+// neither its place nor its stop, and its card is dropped when a sure edit
+// of the batch changes that stop or writes that place: it would ask for
+// what is already done.
+func placeEdits(t *trip.Trip, targets []editTarget) placed {
 	b := &editBatch{
 		t: t, adding: newPlaceSet(), pending: map[uuid.UUID]int{},
-		touched: map[uuid.UUID]bool{}, carded: map[uuid.UUID]bool{},
+		touched: map[uuid.UUID]Kind{}, carded: map[uuid.UUID]bool{},
 	}
 	decided := make([]*stopEdit, len(targets))
 	leaving := map[uuid.UUID]bool{}
-	for _, pass := range editPasses {
+	for _, pass := range editPasses(targets) {
 		b.onTripExcept(leaving)
 		for i := range targets {
 			e := &targets[i]
-			if e.missing != nil || !slices.Contains(pass, e.a.Kind) {
+			if e.missing != nil || !pass(e) {
 				continue
 			}
 			if e.a.Kind == KindAddStop {
@@ -474,7 +511,7 @@ func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string, []Unr
 			edits = append(edits, *e)
 		}
 	}
-	return edits, b.skipped, unresolvedOf(targets)
+	return placed{edits: edits, skipped: b.skipped, dropped: b.dropped, unresolved: unresolvedOf(targets)}
 }
 
 // unresolvedOf lists the targets' missing places and stops in the order
@@ -499,13 +536,17 @@ func unresolvedOf(targets []editTarget) []Unresolved {
 // editBatch is placeEdits' state while it decides a batch.
 type editBatch struct {
 	t       *trip.Trip
-	onTrip  placeSet          // places on the trip, less what the batch takes off so far
-	adding  placeSet          // places the batch writes
-	pending map[uuid.UUID]int // adds placed per day
-	touched map[uuid.UUID]bool
+	onTrip  placeSet           // places on the trip, less what the batch takes off so far
+	adding  placeSet           // places the batch writes
+	pending map[uuid.UUID]int  // adds placed per day
+	touched map[uuid.UUID]Kind // stops a sure edit changes, and how
 	carded  map[uuid.UUID]bool // stops an unsure edit already offers a card on
 	skipped []string
+	dropped []string
 }
+
+// doneAs says how an edit of kind leaves its stop.
+var doneAs = map[Kind]string{KindRemoveStop: "removed", KindReplaceStop: "swapped out", KindMoveStop: "moved"}
 
 func (b *editBatch) onTripExcept(leaving map[uuid.UUID]bool) {
 	b.onTrip = newPlaceSet()
@@ -535,14 +576,21 @@ func (b *editBatch) fresh(place *trip.TripStop) bool {
 // stale reports whether e is a card for a stop the batch surely changes,
 // or for swapping in a place the batch writes.
 func (b *editBatch) stale(e *stopEdit) bool {
-	return e.unsure && (b.touched[e.op.StopID] || (e.op.Kind == trip.StopReplace && b.adding.holds(&e.op.Stop)))
+	return e.unsure && (b.touched[e.op.StopID] != "" || (e.op.Kind == trip.StopReplace && b.adding.holds(&e.op.Stop)))
 }
 
 // change decides a remove, replace or move. A replace whose place was not
-// found is missing.
+// found, or a move whose day is gone, is missing. A sure edit of a stop the
+// batch already changes another way is named in dropped.
 func (b *editBatch) change(e *editTarget) *stopEdit {
 	id := e.stop.ID
-	if b.touched[id] || (e.unsure && b.carded[id]) {
+	if won := b.touched[id]; won != "" {
+		if !e.unsure && won != e.a.Kind {
+			b.dropped = append(b.dropped, e.stop.Name+" is "+doneAs[won]+", not "+doneAs[e.a.Kind]+".")
+		}
+		return nil
+	}
+	if e.unsure && b.carded[id] {
 		return nil
 	}
 	a := e.a
@@ -566,6 +614,8 @@ func (b *editBatch) change(e *editTarget) *stopEdit {
 	case KindMoveStop:
 		to := dayNumbered(b.t, a.ToDay)
 		if to == nil {
+			// Vetting checks the day; only a reloaded trip can lose it.
+			e.missing = &Unresolved{Query: a.StopName, City: cityOf(b.t, e.day), Day: a.Day}
 			return nil
 		}
 		a.ToDayID, a.ToIndex = to.ID.String(), len(to.Stops)
@@ -580,7 +630,7 @@ func (b *editBatch) change(e *editTarget) *stopEdit {
 	if e.unsure {
 		b.carded[id] = true
 	} else {
-		b.touched[id] = true
+		b.touched[id] = a.Kind
 		if op.Kind == trip.StopReplace {
 			b.adding.add(e.place)
 		}

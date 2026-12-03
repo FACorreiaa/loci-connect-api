@@ -60,13 +60,33 @@ func TestEditLogFinishIsReadBack(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	ids := []uuid.UUID{uuid.New(), uuid.New()}
-	require.NoError(t, log.Finish(ctx, uid, "req-2", EditRecord{PriorVersion: 4, AppliedVersion: 5, ProposalIDs: ids}))
+	rec := EditRecord{
+		PriorVersion: 4, AppliedVersion: 5, ProposalIDs: []uuid.UUID{uuid.New(), uuid.New()},
+		Summary:      "Add LX Factory to day 2. Belém Tower is already on the trip.",
+		AddedStopIDs: []uuid.UUID{uuid.New()}, ChangedStopIDs: []uuid.UUID{uuid.New(), uuid.New()},
+		Skipped:    []string{"Belém Tower"},
+		Unresolved: []Unresolved{{Query: "Oceanário", City: "Lisbon", Day: 2}, {Query: "Nowhere"}},
+	}
+	require.NoError(t, log.Finish(ctx, uid, "req-2", rec))
 
 	prior, ok, err := log.Claim(ctx, uid, "req-2", trip)
 	require.NoError(t, err)
 	require.False(t, ok)
-	require.Equal(t, &EditRecord{TripID: trip, PriorVersion: 4, AppliedVersion: 5, ProposalIDs: ids, Finished: true}, prior)
+	rec.TripID, rec.Finished = trip, true
+	require.Equal(t, &rec, prior)
+
+	// A turn that recorded nothing reads back empty, not nil-versus-empty.
+	_, ok, err = log.Claim(ctx, uid, "req-2b", trip)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, log.Finish(ctx, uid, "req-2b", EditRecord{PriorVersion: 4, AppliedVersion: 4}))
+	prior, _, err = log.Claim(ctx, uid, "req-2b", trip)
+	require.NoError(t, err)
+	require.Empty(t, prior.Summary)
+	require.Empty(t, prior.AddedStopIDs)
+	require.Empty(t, prior.ChangedStopIDs)
+	require.Empty(t, prior.Skipped)
+	require.Empty(t, prior.Unresolved)
 }
 
 func TestEditLogReleaseAllowsARetry(t *testing.T) {
@@ -124,16 +144,27 @@ func TestEditLogTakesOverAnAbandonedClaim(t *testing.T) {
 	}
 
 	backdate("abandoned", 3*time.Minute, false)
+	// What the abandoned attempt got as far as recording.
+	_, err := testDB.Exec(ctx, `UPDATE trip_edit_requests
+		SET prior_version = 4, applied_version = 5, proposal_ids = ARRAY[gen_random_uuid()],
+		    summary = 'Add LX Factory to day 2.', added_stop_ids = ARRAY[gen_random_uuid()],
+		    changed_stop_ids = ARRAY[gen_random_uuid()], skipped = ARRAY['Belém Tower'],
+		    unresolved = '[{"query":"Nowhere","city":"","day":0}]'
+		WHERE user_id = $1 AND request_id = 'abandoned'`, uid)
+	require.NoError(t, err)
 	prior, ok, err := log.Claim(ctx, uid, "abandoned", other)
 	require.NoError(t, err)
 	require.True(t, ok, "an unfinished claim 3 minutes old is taken over")
 	require.Nil(t, prior)
 	var tripID uuid.UUID
-	var fresh bool
-	require.NoError(t, testDB.QueryRow(ctx, `SELECT trip_id, created_at > NOW() - INTERVAL '10 seconds'
-		FROM trip_edit_requests WHERE user_id = $1 AND request_id = 'abandoned'`, uid).Scan(&tripID, &fresh))
+	var fresh, cleared bool
+	require.NoError(t, testDB.QueryRow(ctx, `SELECT trip_id, created_at > NOW() - INTERVAL '10 seconds',
+		    prior_version IS NULL AND applied_version IS NULL AND proposal_ids = '{}' AND summary = ''
+		    AND added_stop_ids = '{}' AND changed_stop_ids = '{}' AND skipped = '{}' AND unresolved = '[]'
+		FROM trip_edit_requests WHERE user_id = $1 AND request_id = 'abandoned'`, uid).Scan(&tripID, &fresh, &cleared))
 	require.Equal(t, other, tripID, "the row now belongs to the new attempt")
 	require.True(t, fresh, "the claim time moved, so nobody else takes it over")
+	require.True(t, cleared, "nothing of the abandoned attempt is kept")
 	_, ok, err = log.Claim(ctx, uid, "abandoned", other)
 	require.NoError(t, err)
 	require.False(t, ok, "taken over once")
