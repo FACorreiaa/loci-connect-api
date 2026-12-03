@@ -342,25 +342,30 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 	// recorded the visit (RecordStopVisit), so this is the same one: same
 	// place, same trip, same day where the traveller is.
 	if in.POIID != "" && in.TripID != nil {
-		held, cityRow, err := stopVisitHeld(ctx, tx, userID, in)
+		held, err := stopVisitHeld(ctx, tx, userID, in)
 		if err != nil {
 			return nil, nil, err
 		}
-		if held {
-			// Nothing new to record, but the held visit may have been
-			// promoted to one made on the spot. The city it counted towards
-			// is returned as it stands: this is the app's first word of it.
+		if held != nil {
+			// Nothing new to record. The city the visit counted towards is
+			// returned as it stands: this is the app's first word of it.
+			// An adopted visit is the app's own now, so it is the one visit
+			// that makes the city new; one left with the stop is not.
+			own := 0
+			if held.Adopted {
+				own = 1
+			}
 			var city *VisitedCity
-			if cityRow != nil {
+			if held.CityRow != nil {
 				city, err = scanVisitedCity(tx.QueryRow(ctx, `
-					SELECT `+visitedCityColumns+` FROM user_visited_cities WHERE id = $1 AND user_id = $2`, *cityRow, userID))
+					SELECT `+visitedCityColumns+` FROM user_visited_cities WHERE id = $1 AND user_id = $2`, *held.CityRow, userID))
 				switch {
 				case errors.Is(err, pgx.ErrNoRows):
 					city = nil
 				case err != nil:
 					return nil, nil, fmt.Errorf("read visited city: %w", err)
 				default:
-					if err := markNewToTraveller(ctx, tx, userID, city, 0); err != nil {
+					if err := markNewToTraveller(ctx, tx, userID, city, own); err != nil {
 						return nil, nil, err
 					}
 				}
@@ -369,6 +374,21 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 				return nil, nil, fmt.Errorf("commit: %w", err)
 			}
 			return city, nil, nil
+		}
+	}
+
+	// The same visit sent again (the same place at the same instant: a
+	// retry) is already here, and must not count towards its city twice.
+	if in.POIID != "" && !serverStamped {
+		var replay bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM user_visited_pois WHERE user_id = $1 AND poi_id = $2 AND visited_at = $3)`,
+			userID, in.POIID, in.VisitedAt).Scan(&replay); err != nil {
+			return nil, nil, fmt.Errorf("check replayed visit: %w", err)
+		}
+		if replay {
+			return nil, nil, nil
 		}
 	}
 

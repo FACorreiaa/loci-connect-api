@@ -350,7 +350,7 @@ func (s *Service) ScoreVisit(ctx context.Context, v Visit) int {
 		}
 	}
 	if v.NewCityKey != "" && DistanceM(v.Fix.Latitude, v.Fix.Longitude, v.CityLat, v.CityLon) <= MaxCityDistanceKm*1000 {
-		total += s.AwardQuietly(ctx, Award{
+		total += s.newCity(ctx, Award{
 			UserID: v.UserID, Kind: KindNewCity,
 			RefKey: "city:" + v.NewCityKey, Label: "New city: " + v.CityName,
 			Name: v.CityName, CityID: v.NewCityID,

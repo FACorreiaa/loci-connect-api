@@ -27,7 +27,9 @@ ALTER TABLE user_visited_pois ADD COLUMN visited_city_id UUID;
 -- That city row's first_visit_at and last_visit_at as they were before the
 -- check-off counted towards it, NULL when the check-off made the row. The row
 -- keeps no list of its visits (one with no place leaves no other trace), so
--- this is the only way to put its dates back exactly.
+-- this is what its dates are put back from when the stop is reopened. It is
+-- right for one check-off undone, and close for several undone out of order:
+-- each remembers the dates as it found them, another check-off's included.
 ALTER TABLE user_visited_pois
     ADD COLUMN visited_city_first_was TIMESTAMPTZ,
     ADD COLUMN visited_city_last_was TIMESTAMPTZ;

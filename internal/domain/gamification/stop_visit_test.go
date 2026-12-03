@@ -149,7 +149,7 @@ func TestMarkStopDoneRecordsTheVisit(t *testing.T) {
 				t.Errorf("position = %v,%v, want %v,%v", got.Visit.Latitude, got.Visit.Longitude, tt.wantLat, tt.wantLon)
 			}
 			// The time is the fix's own when it has one (TestMarkStopVisitTime).
-			if want := visitTime(tt.fix, noon); !got.Visit.VisitedAt.Equal(want) {
+			if want := visitTime(tt.fix, noon, tt.wantLat, tt.wantLon); !got.Visit.VisitedAt.Equal(want) {
 				t.Errorf("visited at %v, want %v", got.Visit.VisitedAt, want)
 			}
 			if !got.DayStart.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)) || !got.DayEnd.Equal(time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)) {
@@ -342,6 +342,9 @@ func TestMarkStopVisitTime(t *testing.T) {
 		return &Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: 20, ObservedAt: noon.Add(d)}
 	}
 	day := func(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC) }
+	far := func(d time.Duration) *Fix {
+		return &Fix{Latitude: 41.9029, Longitude: 12.4534, AccuracyM: 20, ObservedAt: noon.Add(d)}
+	}
 	tests := []struct {
 		name       string
 		fix        *Fix
@@ -357,6 +360,15 @@ func TestMarkStopVisitTime(t *testing.T) {
 		{"a fix with no time: now", &Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: 20}, noon, travelhistory.SourceTrip},
 		// An absent timestamp reaches here as the Unix epoch, not the zero time.
 		{"a fix dated 1970: now", &Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: 20, ObservedAt: time.Unix(0, 0).UTC()}, noon, travelhistory.SourceTrip},
+		// A cached position from somewhere else says nothing of when the
+		// traveller was at the stop.
+		{"last night's fix from across town: now", far(-16 * time.Hour), noon, travelhistory.SourceTrip},
+		{"a minute-old fix from across town: now", far(-time.Minute), noon, travelhistory.SourceTrip},
+		{
+			"last night's fix at the stop, too vague to place: now",
+			&Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: MaxVisitAccuracyM + 1, ObservedAt: noon.Add(-16 * time.Hour)},
+			noon, travelhistory.SourceTrip,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

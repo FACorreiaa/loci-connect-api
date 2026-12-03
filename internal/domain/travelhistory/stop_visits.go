@@ -130,6 +130,14 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 		return StopVisitResult{}, fmt.Errorf("check stop visit: %w", err)
 	}
 	if held {
+		// Nothing to count, but the check-off may know which shared city
+		// this is when the row the visit was counted on does not.
+		if err := learnCityID(ctx, tx, userID, in); err != nil {
+			return StopVisitResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return StopVisitResult{}, fmt.Errorf("commit record stop visit: %w", err)
+		}
 		return StopVisitResult{Held: true}, nil
 	}
 
@@ -153,48 +161,124 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 	return StopVisitResult{Held: true, VisitID: visitID}, nil
 }
 
-// stopVisitHeld reports whether a stop's check-off already recorded the visit
-// in: a visit filed under a stop, to the same place on the same trip, on the
+// learnCityID tells the traveller's row for in's city which shared city it
+// is, when in knows and the row does not. Nothing is counted. The apps name
+// a city by name only, so a row they made learns its id from the first
+// check-off there, which is what the "new city" award is keyed by.
+func learnCityID(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) error {
+	if in.CityID == nil {
+		return nil
+	}
+	if in.Country == "" {
+		country, err := countryFromCities(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		in.Country = country
+	}
+	id, _, err := findVisitedCity(ctx, tx, userID, in)
+	if err != nil || id == nil {
+		return err
+	}
+	// findVisitedCity prefers the row that already holds the id, so a row
+	// without one is only returned when no row has it.
+	if _, err := tx.Exec(ctx, `
+		UPDATE user_visited_cities SET city_id = $3, updated_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND city_id IS NULL`, *id, userID, in.CityID); err != nil {
+		return fmt.Errorf("learn city id: %w", err)
+	}
+	return nil
+}
+
+// heldStopVisit is what RecordVisit found a check-off had already recorded.
+type heldStopVisit struct {
+	// CityRow is the visited-city row the visit counted towards.
+	CityRow *uuid.UUID
+	// Adopted reports that the visit is now the app's own (see stopVisitHeld).
+	Adopted bool
+}
+
+// stopVisitHeld looks for a visit that a stop's check-off already recorded
+// for in: one filed under a stop, to the same place on the same trip, on the
 // same day in the traveller's zone (LocalDay of the zone the points layer
 // keeps for them). It is RecordStopVisit's rule seen from the other side, for
-// the app that marks the stop first and records the visit second.
+// the app that marks the stop first and records the visit second. It returns
+// nil when there is none.
 //
-// That app's mark carries no fix, so the check-off was filed as a plain trip
-// visit. When in says the traveller was on the spot, the held visit is
-// promoted to say so: the order of the two calls must not decide what
-// history remembers.
-func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (bool, *uuid.UUID, error) {
+// When in says the traveller was on the spot, the visit becomes the app's
+// own: it takes in's time and source and is no longer filed under the stop.
+// That is what history holds when the two calls come the other way round
+// (the app's visit, then a check-off that relies on it), so reopening the
+// stop leaves the same thing behind in either order: the visit the app
+// recorded stays, and only a visit the check-off alone put there is taken
+// back. The city keeps its count, and its dates follow the visit's new time.
+//
+// It is left filed under the stop in the one case where it cannot move: the
+// traveller already has a visit to the place at that very instant.
+func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (*heldStopVisit, error) {
 	zone, err := userZone(ctx, tx, userID)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
 	start, end := LocalDay(in.VisitedAt, zone)
 
 	var (
-		id      uuid.UUID
-		cityRow *uuid.UUID
+		id                uuid.UUID
+		tickedAt          time.Time
+		firstWas, lastWas *time.Time
+		held              heldStopVisit
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, visited_city_id
+		SELECT id, visited_at, visited_city_id, visited_city_first_was, visited_city_last_was
 		FROM user_visited_pois
 		WHERE user_id = $1 AND poi_id = $2 AND trip_id = $3 AND trip_stop_id IS NOT NULL
 		  AND visited_at >= $4 AND visited_at < $5
 		ORDER BY visited_at, id
-		LIMIT 1`, userID, in.POIID, in.TripID, start, end).Scan(&id, &cityRow)
+		LIMIT 1`, userID, in.POIID, in.TripID, start, end).
+		Scan(&id, &tickedAt, &held.CityRow, &firstWas, &lastWas)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, nil, fmt.Errorf("check stop visit: %w", err)
+		return nil, fmt.Errorf("check stop visit: %w", err)
 	}
-	if in.Source == SourceVisitEvent {
+	if in.Source != SourceVisitEvent {
+		return &held, nil
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE user_visited_pois v SET
+			source = 'visit_event', visited_at = $2, trip_stop_id = NULL,
+			visited_city_id = NULL, visited_city_first_was = NULL, visited_city_last_was = NULL
+		WHERE v.id = $1
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_visited_pois o
+			WHERE o.user_id = v.user_id AND o.poi_id = v.poi_id AND o.visited_at = $2 AND o.id <> v.id)`,
+		id, in.VisitedAt)
+	if err != nil {
+		return nil, fmt.Errorf("adopt stop visit: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return &held, nil
+	}
+	held.Adopted = true
+	if held.CityRow != nil {
+		// The row counted a visit at the check-off's time, which is now one
+		// at in's. Where the check-off's time was an end of the row's span,
+		// that end goes back to what it was before, and then out to in's.
 		if _, err := tx.Exec(ctx, `
-			UPDATE user_visited_pois SET source = 'visit_event'
-			WHERE id = $1 AND source <> 'visit_event'`, id); err != nil {
-			return false, nil, fmt.Errorf("promote stop visit: %w", err)
+			UPDATE user_visited_cities SET
+				first_visit_at = LEAST(CASE WHEN first_visit_at = $3::timestamptz
+					THEN COALESCE($5::timestamptz, $4::timestamptz) ELSE first_visit_at END, $4::timestamptz),
+				last_visit_at  = GREATEST(CASE WHEN last_visit_at = $3::timestamptz
+					THEN COALESCE($6::timestamptz, $4::timestamptz) ELSE last_visit_at END, $4::timestamptz),
+				updated_at     = NOW()
+			WHERE id = $1 AND user_id = $2`,
+			*held.CityRow, userID, tickedAt, in.VisitedAt, firstWas, lastWas); err != nil {
+			return nil, fmt.Errorf("move visited city dates: %w", err)
 		}
 	}
-	return true, cityRow, nil
+	return &held, nil
 }
 
 // markNewToTraveller sets city.NewToTraveller: whether the visits counted
@@ -347,39 +431,63 @@ func (r *repository) DeleteStopVisit(ctx context.Context, userID, stopID uuid.UU
 // visit of its own, whose mark is not older than the visit's day: a stop
 // ticked before that day (or before check-offs recorded visits at all) never
 // leant on this visit.
+//
+// Nor did it lean on this visit if the traveller has another to the place,
+// on this trip, on the day that stop was marked: then that is the visit its
+// check-off found (the app's own record of the arrival, say), and this one
+// is free to go.
 func refileStopVisit(ctx context.Context, tx pgx.Tx, userID, visitID, tripID, stopID uuid.UUID, poiID string, visitedAt time.Time) (bool, error) {
 	zone, err := userZone(ctx, tx, userID)
 	if err != nil {
 		return false, err
 	}
 	dayStart, _ := LocalDay(visitedAt, zone)
-	tag, err := tx.Exec(ctx, `
-		UPDATE user_visited_pois SET trip_stop_id = (
-			SELECT s.id
-			FROM trip_stops s
-			JOIN trip_days d ON d.id = s.day_id
-			JOIN trip_stop_marks m ON m.stop_id = s.id
-			WHERE d.trip_id = $3 AND s.poi_id = $4 AND s.id <> $5
-			  AND m.status = 2 AND m.marked_at >= $6
-			  AND NOT EXISTS (
-			    SELECT 1 FROM user_visited_pois o WHERE o.user_id = $2 AND o.trip_stop_id = s.id)
-			ORDER BY m.marked_at, s.id
-			LIMIT 1)
-		WHERE id = $1 AND user_id = $2
-		  AND EXISTS (
-			SELECT 1
-			FROM trip_stops s
-			JOIN trip_days d ON d.id = s.day_id
-			JOIN trip_stop_marks m ON m.stop_id = s.id
-			WHERE d.trip_id = $3 AND s.poi_id = $4 AND s.id <> $5
-			  AND m.status = 2 AND m.marked_at >= $6
-			  AND NOT EXISTS (
-			    SELECT 1 FROM user_visited_pois o WHERE o.user_id = $2 AND o.trip_stop_id = s.id))`,
-		visitID, userID, tripID, poiID, stopID, dayStart)
+	rows, err := tx.Query(ctx, `
+		SELECT s.id, m.marked_at
+		FROM trip_stops s
+		JOIN trip_days d ON d.id = s.day_id
+		JOIN trip_stop_marks m ON m.stop_id = s.id
+		WHERE d.trip_id = $2 AND s.poi_id = $3 AND s.id <> $4
+		  AND m.status = 2 AND m.marked_at >= $5
+		  AND NOT EXISTS (
+		    SELECT 1 FROM user_visited_pois o WHERE o.user_id = $1 AND o.trip_stop_id = s.id)
+		ORDER BY m.marked_at, s.id`, userID, tripID, poiID, stopID, dayStart)
 	if err != nil {
-		return false, fmt.Errorf("refile stop visit: %w", err)
+		return false, fmt.Errorf("find stop to refile under: %w", err)
 	}
-	return tag.RowsAffected() > 0, nil
+	type candidate struct {
+		stop     uuid.UUID
+		markedAt time.Time
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		err := row.Scan(&c.stop, &c.markedAt)
+		return c, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("find stop to refile under: %w", err)
+	}
+	for _, c := range candidates {
+		start, end := LocalDay(c.markedAt, zone)
+		var other bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM user_visited_pois
+				WHERE user_id = $1 AND poi_id = $2 AND trip_id = $3 AND id <> $4
+				  AND visited_at >= $5 AND visited_at < $6)`,
+			userID, poiID, tripID, visitID, start, end).Scan(&other); err != nil {
+			return false, fmt.Errorf("check stop's own visit: %w", err)
+		}
+		if other {
+			continue
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE user_visited_pois SET trip_stop_id = $3 WHERE id = $1 AND user_id = $2`, visitID, userID, c.stop); err != nil {
+			return false, fmt.Errorf("refile stop visit: %w", err)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // lowerVisitedCity takes back the one visit a check-off at visitedAt counted

@@ -63,7 +63,7 @@ func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripStat
 		name = place.Name
 	}
 	now := s.now()
-	at := visitTime(fix, now)
+	at := visitTime(fix, now, lat, lon)
 	start, end := travelhistory.LocalDay(at, s.timezone(ctx, userID))
 	tripID := trip.ID
 	held, err := s.visits.Record(ctx, userID, travelhistory.StopVisit{
@@ -130,14 +130,22 @@ func visitCity(trip *TripState, day *DayState, place Place) (*uuid.UUID, string)
 }
 
 // visitTime is when the traveller was at a stop they are marking done: the
-// time of the fix the device sent, when it is not in the future and at most
-// MaxLateTick old, else now. A stop is often ticked after the fact, at
-// dinner or the next morning, and the phone's last fix there says when.
+// time of the fix the device sent, when that fix places them at the stop and
+// is not in the future nor more than MaxLateTick old; else now. A stop is
+// often ticked after the fact, at dinner or the next morning, and the phone's
+// last fix there says when.
+//
+// "At the stop" is the test visitSource uses, less the freshness: precise to
+// MaxVisitAccuracyM and within MaxVisitDistanceM of lat, lon. A cached
+// position from somewhere else says nothing of when they were here.
 //
 // A fix with no time arrives dated 1970 (an absent timestamp reads as the
 // Unix epoch), which the age limit turns away like any other old fix.
-func visitTime(fix *Fix, now time.Time) time.Time {
+func visitTime(fix *Fix, now time.Time, lat, lon float64) time.Time {
 	if fix == nil || fix.ObservedAt.IsZero() || fix.ObservedAt.After(now) || now.Sub(fix.ObservedAt) > MaxLateTick {
+		return now
+	}
+	if fix.AccuracyM > MaxVisitAccuracyM || DistanceM(fix.Latitude, fix.Longitude, lat, lon) > MaxVisitDistanceM {
 		return now
 	}
 	return fix.ObservedAt

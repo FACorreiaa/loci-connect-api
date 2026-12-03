@@ -82,14 +82,34 @@ func TestNewCityIsPaidOnce(t *testing.T) {
 		poi := place(l, "Sé")
 		stop := l.stop(day, "Sé", poi, nil)
 		l.mark(trip, stop, StopDone, "UTC", nil)
+		// Twice: the second is the app retrying the same visit.
 		for i := 1; i <= 2; i++ {
-			l.onTheSpot("Braga", poi, &trip, l.now.Add(time.Duration(i)*time.Minute))
+			l.onTheSpot("Braga", poi, &trip, l.now.Add(time.Minute))
 			if n := l.newCities(); n != 1 {
 				t.Fatalf("paid %d times after RecordVisit %d, want once", n, i)
 			}
 		}
 		if l.visits(poi) != 1 {
-			t.Fatalf("%d visits, want the check-off's alone", l.visits(poi))
+			t.Fatalf("%d visits, want one", l.visits(poi))
+		}
+	})
+
+	// The most common flow: the app records the arrival (a trip, a fresh
+	// fix, no city id), and the traveller ticks the same stop the same day.
+	t.Run("the app's arrival, then the same stop ticked", func(t *testing.T) {
+		l := newLive(t, true)
+		poi := place(l, "Sé")
+		stop := l.stop(l.day, "Sé", poi, nil)
+		l.onTheSpot(l.cityName(), poi, &l.trip, l.now.Add(-time.Minute))
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times on arrival, want once", n)
+		}
+		l.mark(l.trip, stop, StopDone, "UTC", nil)
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times after the tick, want once", n)
+		}
+		if n := l.count(`SELECT COUNT(*) FROM user_visited_cities WHERE user_id = $1 AND city_id = $2`, l.user, l.city); n != 1 {
+			t.Fatalf("the globe row did not learn its city from the tick")
 		}
 	})
 

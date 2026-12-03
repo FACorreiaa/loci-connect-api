@@ -655,17 +655,28 @@ func TestRecordVisitAfterMarkStop(t *testing.T) {
 			// The older app's mark had no fix, so the check-off was a plain
 			// trip visit. Its RecordVisit says it was made on the spot, and
 			// that must survive being recognised as the same visit.
-			var source string
-			if err := l.pool.QueryRow(context.Background(),
-				`SELECT source FROM user_visited_pois WHERE user_id = $1 AND trip_stop_id = $2`, l.user, stop).Scan(&source); err != nil {
+			// It becomes the app's own visit: at the time the phone gave, and
+			// no longer the stop's to take back.
+			var (
+				source string
+				at     time.Time
+				linked bool
+			)
+			if err := l.pool.QueryRow(context.Background(), `
+				SELECT source, visited_at, trip_stop_id IS NOT NULL FROM user_visited_pois
+				WHERE user_id = $1 AND poi_id = $2 AND trip_id = $3 ORDER BY visited_at LIMIT 1`, l.user, poi, l.trip).Scan(&source, &at, &linked); err != nil {
 				t.Fatal(err)
 			}
-			wantSource := "visit_event"
+			wantSource, wantAt, wantLinked := "visit_event", l.now.Add(tt.later), false
 			if tt.wantAdded {
-				wantSource = "trip"
+				wantSource, wantAt, wantLinked = "trip", l.now, true
 			}
-			if source != wantSource {
-				t.Fatalf("the stop's visit has source %q, want %q", source, wantSource)
+			if tt.wantAdded && tt.later < 0 {
+				// The app's visit is the earlier of the two rows.
+				wantSource, wantAt, wantLinked = "visit_event", l.now.Add(tt.later), false
+			}
+			if source != wantSource || !at.Equal(wantAt) || linked != wantLinked {
+				t.Fatalf("first visit: %q at %v, filed under a stop = %v; want %q at %v, %v", source, at.UTC(), linked, wantSource, wantAt, wantLinked)
 			}
 			if got := l.cityCount(l.cityName()); (got > cityBefore) != tt.wantAdded {
 				t.Fatalf("city visit_count %d → %d, want counted = %v", cityBefore, got, tt.wantAdded)
@@ -738,5 +749,121 @@ func TestMarkStopSamePlaceOnAnotherDay(t *testing.T) {
 	l.mark(l.trip, a, StopOpen, "UTC", nil)
 	if l.visits(poi) != 1 || l.linked(f) != 1 || l.linked(a) != 0 {
 		t.Fatalf("%d visits, %d under the second stop; want its own and no other", l.visits(poi), l.linked(f))
+	}
+}
+
+// backdate sets when the stop was marked, which the server stamps with the
+// database's clock and these tests run on their own.
+func (l *live) backdate(stop uuid.UUID, at time.Time) {
+	l.t.Helper()
+	if _, err := l.pool.Exec(context.Background(), `UPDATE trip_stop_marks SET marked_at = $2 WHERE stop_id = $1`, stop, at); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// arrive records the app's own visit to a place on the trip, made on the spot.
+func (l *live) arrive(poi string, at time.Time) *uuid.UUID {
+	l.t.Helper()
+	trip := l.trip
+	_, id, err := l.history.RecordVisit(context.Background(), l.user, travelhistory.VisitInput{
+		CityID: &l.city, CityName: l.cityName(), Latitude: 41.1473, Longitude: -8.6067,
+		POIID: poi, TripID: &trip, Source: travelhistory.SourceVisitEvent, VisitedAt: at,
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return id
+}
+
+// What reopening a stop leaves behind does not depend on which arrived
+// first, the tick or the app's own record of the visit. The app's visit is
+// the traveller's; the tick only ever takes back what it alone put there.
+func TestReopenIsIndependentOfCallOrder(t *testing.T) {
+	for _, tickFirst := range []bool{true, false} {
+		name := "the app's visit, then the tick"
+		if tickFirst {
+			name = "the tick, then the app's visit"
+		}
+		t.Run(name, func(t *testing.T) {
+			l := newLive(t, true)
+			poi := seedPOI(t, l.pool, l.city, "Café Majestic", 41.1473, -8.6067)
+			stop := l.stop(l.day, "Coffee", poi, nil)
+			arrival := l.now.Add(time.Minute)
+			if tickFirst {
+				l.mark(l.trip, stop, StopDone, "UTC", nil)
+				l.arrive(poi, arrival)
+			} else {
+				l.arrive(poi, arrival)
+				l.mark(l.trip, stop, StopDone, "UTC", nil)
+			}
+			if l.visits(poi) != 1 {
+				t.Fatalf("%d visits, want 1", l.visits(poi))
+			}
+			// The app sends the same visit again (a retry).
+			if id := l.arrive(poi, arrival); id != nil {
+				t.Fatal("a replayed visit was added again")
+			}
+			if l.visits(poi) != 1 || l.cityCount(l.cityName()) != 1 {
+				t.Fatalf("after a replay: %d visits, city count %d; want 1 and 1", l.visits(poi), l.cityCount(l.cityName()))
+			}
+
+			l.mark(l.trip, stop, StopOpen, "UTC", nil)
+			if l.visits(poi) != 1 {
+				t.Fatalf("%d visits after reopening: the app's own visit was taken back with the tick", l.visits(poi))
+			}
+			if got := l.cityCount(l.cityName()); got != 1 {
+				t.Fatalf("city visit_count = %d after reopening, want 1", got)
+			}
+			var (
+				at          time.Time
+				source      string
+				first, last time.Time
+			)
+			if err := l.pool.QueryRow(context.Background(),
+				`SELECT visited_at, source FROM user_visited_pois WHERE user_id = $1 AND poi_id = $2`, l.user, poi).Scan(&at, &source); err != nil {
+				t.Fatal(err)
+			}
+			if !at.Equal(arrival) || source != "visit_event" {
+				t.Fatalf("the visit is %q at %v, want the app's own: visit_event at %v", source, at.UTC(), arrival)
+			}
+			if err := l.pool.QueryRow(context.Background(),
+				`SELECT first_visit_at, last_visit_at FROM user_visited_cities WHERE user_id = $1`, l.user).Scan(&first, &last); err != nil {
+				t.Fatal(err)
+			}
+			if !first.Equal(arrival) || !last.Equal(arrival) {
+				t.Fatalf("city dates %v to %v, want the one visit's time, %v", first.UTC(), last.UTC(), arrival)
+			}
+		})
+	}
+}
+
+// A café is stop A on day 1 and stop F on day 2. A is ticked by mistake. On
+// day 2 the app records the arrival and F's tick relies on that. Reopening A
+// takes the mistaken visit back: F has a visit of its day to stand on, and
+// was never leaning on A's.
+func TestReopenDoesNotKeepAMistakenVisit(t *testing.T) {
+	l := newLive(t, true)
+	poi := seedPOI(t, l.pool, l.city, "Café Majestic", 41.1473, -8.6067)
+	a := l.stop(l.day, "Coffee", poi, nil)
+	f := l.stop(l.day, "Coffee again", poi, nil)
+	day1 := l.now
+
+	l.mark(l.trip, a, StopDone, "UTC", nil)
+	l.backdate(a, day1)
+
+	l.now = day1.AddDate(0, 0, 1)
+	day2 := l.now
+	if id := l.arrive(poi, day2); id == nil {
+		t.Fatal("the day-2 arrival was not recorded")
+	}
+	l.mark(l.trip, f, StopDone, "UTC", nil)
+	l.backdate(f, day2.Add(time.Minute))
+	if l.visits(poi) != 2 || l.linked(a) != 1 || l.linked(f) != 0 {
+		t.Fatalf("%d visits, %d under A, %d under F; want 2, 1, 0", l.visits(poi), l.linked(a), l.linked(f))
+	}
+
+	l.mark(l.trip, a, StopOpen, "UTC", nil)
+	if l.visits(poi) != 1 || l.linked(f) != 0 {
+		t.Fatalf("%d visits, %d filed under F: the mistaken day-1 visit was kept", l.visits(poi), l.linked(f))
 	}
 }

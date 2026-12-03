@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	socialv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/social"
@@ -150,25 +151,33 @@ func (s *Service) weekScore(ctx context.Context, userID uuid.UUID) (int64, error
 }
 
 // firstCity awards the first walked stop or visit in a city.
-//
-// The award is keyed by the shared city. A visit on the spot is keyed that
-// way too once the traveller's globe row knows its city, but one made before
-// that was paid under the row's own id, and the same city must not be paid
-// again here under its other key.
 func (s *Service) firstCity(ctx context.Context, userID, cityID uuid.UUID, name string) int {
-	if paid, err := s.repo.CityPaidByRow(ctx, userID, cityID); err != nil {
-		s.log.WarnContext(ctx, "new city check failed", slog.Any("error", err))
-		return 0
-	} else if paid {
-		return 0
-	}
 	label := "New city"
 	if name != "" {
 		label = "New city: " + name
 	}
-	return s.AwardQuietly(ctx, Award{
+	return s.newCity(ctx, Award{
 		UserID: userID, Kind: KindNewCity, RefKey: "city:" + cityID.String(), Label: label, Name: name, CityID: &cityID,
 	})
+}
+
+// newCity pays the "new city" award a, unless the city was paid before.
+//
+// The award is keyed by the shared city when the traveller's globe row knows
+// it, and by the row itself when it does not, and a row learns its city
+// later. So the ledger's own key is not enough to keep it to once: a walked
+// stop and a visit on the spot can reach the same city under either key.
+// Both ask here first.
+func (s *Service) newCity(ctx context.Context, a Award) int {
+	paid, err := s.repo.CityPaid(ctx, a.UserID, strings.TrimPrefix(a.RefKey, "city:"))
+	if err != nil {
+		s.log.WarnContext(ctx, "new city check failed", slog.Any("error", err))
+		return 0
+	}
+	if paid {
+		return 0
+	}
+	return s.AwardQuietly(ctx, a)
 }
 
 // firstNeighborhood awards the first place reached in a neighborhood of a
