@@ -22,6 +22,7 @@ type fakeRepo struct {
 	events      []Event
 	totals      map[uuid.UUID]Totals
 	badges      map[uuid.UUID]map[string]time.Time
+	cityPaid    map[string]bool    // cities already paid under another key
 	hidden      map[uuid.UUID]bool // leaderboard_visible off
 	cityHidden  map[uuid.UUID]bool // city_board_visible off
 	trips       map[uuid.UUID]*fakeTrip
@@ -63,6 +64,12 @@ func (r *fakeRepo) Totals(_ context.Context, id uuid.UUID) (Totals, error) {
 		t.Timezone = "UTC"
 	}
 	return t, nil
+}
+
+func (r *fakeRepo) CityPaid(_ context.Context, _ uuid.UUID, key string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cityPaid[key], nil
 }
 
 func (r *fakeRepo) SetTimezone(_ context.Context, id uuid.UUID, tz string) error {
@@ -915,5 +922,28 @@ func TestFreshNewsReachesTheFeed(t *testing.T) {
 	want := []string{"city porto Porto", "trip " + trip.String()}
 	if strings.Join(feed.posts, "|") != strings.Join(want, "|") {
 		t.Fatalf("posts = %v; want %v", feed.posts, want)
+	}
+}
+
+// A city paid under one key (the shared city, or the traveller's globe row)
+// is not paid again under the other, by a visit or by a walked stop.
+func TestNewCityNotPaidAgainUnderItsOtherKey(t *testing.T) {
+	repo := newFakeRepo()
+	rome := uuid.New()
+	repo.cityPaid = map[string]bool{rome.String(): true}
+	s := newTestService(repo, nil, nil)
+	u := uuid.New()
+	near := &Fix{Latitude: 41.8990, Longitude: 12.4771, AccuracyM: 20, ObservedAt: noon.Add(-time.Minute)}
+	if got := s.ScoreVisit(context.Background(), Visit{
+		UserID: u, NewCityKey: rome.String(), NewCityID: &rome, CityName: "Rome", CityLat: 41.9028, CityLon: 12.4964, Fix: near,
+	}); got != 0 {
+		t.Errorf("a visit scored %d for a city already paid", got)
+	}
+	if got := s.firstCity(context.Background(), u, rome, "Rome"); got != 0 {
+		t.Errorf("a walked stop scored %d for a city already paid", got)
+	}
+	other := uuid.New()
+	if got := s.firstCity(context.Background(), u, other, "Naples"); got != Rules[KindNewCity].Points {
+		t.Errorf("a city never paid scored %d", got)
 	}
 }

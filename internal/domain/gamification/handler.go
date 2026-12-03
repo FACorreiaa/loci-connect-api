@@ -355,8 +355,17 @@ func (h *Handler) MarkStop(ctx context.Context, req *connect.Request[gamificatio
 		return nil, err
 	}
 	ctx, got := collectUnlocks(ctx)
+	var fix *Fix
+	if d := req.Msg.GetDeviceLocation(); d != nil {
+		fix = &Fix{
+			Latitude:   d.GetLatitude(),
+			Longitude:  d.GetLongitude(),
+			AccuracyM:  d.GetAccuracyM(),
+			ObservedAt: d.GetObservedAt().AsTime(),
+		}
+	}
 	res, err := h.svc.MarkStop(ctx, uid, req.Msg.GetTripId(), req.Msg.GetStopId(),
-		StopStatus(req.Msg.GetStatus()), req.Msg.GetTimezone())
+		StopStatus(req.Msg.GetStatus()), req.Msg.GetTimezone(), fix)
 	if err != nil {
 		return nil, h.connectErr(err)
 	}
@@ -367,6 +376,7 @@ func (h *Handler) MarkStop(ctx context.Context, req *connect.Request[gamificatio
 		TripFinished:  res.TripFinished,
 		WeekScore:     res.WeekScore,
 		Unlocked:      got.list(),
+		VisitRecorded: res.VisitRecorded,
 	}), nil
 }
 

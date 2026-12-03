@@ -66,6 +66,7 @@ type Service struct {
 	plans        PlanChecker
 	achiever     Achiever
 	feed         Feed
+	visits       StopVisits
 }
 
 // NewService builds the service. With enabled false every award is a no-op
@@ -349,7 +350,7 @@ func (s *Service) ScoreVisit(ctx context.Context, v Visit) int {
 		}
 	}
 	if v.NewCityKey != "" && DistanceM(v.Fix.Latitude, v.Fix.Longitude, v.CityLat, v.CityLon) <= MaxCityDistanceKm*1000 {
-		total += s.AwardQuietly(ctx, Award{
+		total += s.newCity(ctx, Award{
 			UserID: v.UserID, Kind: KindNewCity,
 			RefKey: "city:" + v.NewCityKey, Label: "New city: " + v.CityName,
 			Name: v.CityName, CityID: v.NewCityID,

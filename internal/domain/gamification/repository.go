@@ -16,6 +16,16 @@ import (
 type Repository interface {
 	// Totals is the user's progress row; zero values when they have none.
 	Totals(ctx context.Context, userID uuid.UUID) (Totals, error)
+	// CityPaid reports whether the user already has the "new city" award
+	// for a city. key is what the award would be keyed by: the shared
+	// city's id, or the id of the user's globe row when that row does not
+	// know its city. One city can have been paid under either, so both are
+	// looked for: the key itself, the user's globe rows for that shared
+	// city, and the shared city of that globe row. A globe row with no city
+	// id is the shared city of the same name, where their countries do not
+	// disagree and the row lies within 200 km of the city (when the city
+	// has a position on file).
+	CityPaid(ctx context.Context, userID uuid.UUID, key string) (bool, error)
 	// SetTimezone records the zone the device reported.
 	SetTimezone(ctx context.Context, userID uuid.UUID, tz string) error
 	// Insert writes one ledger row and the totals it implies, in one
@@ -119,15 +129,20 @@ type TripState struct {
 	Title    string
 	CityID   *uuid.UUID
 	CityName string
-	Days     []DayState
+	// TypedCity is the city's name as the trip stores it (trips.city_name),
+	// which CityName replaces with the city row's own when one is found.
+	TypedCity string
+	Days      []DayState
 }
 
 // DayState is one day of a trip.
 type DayState struct {
-	ID          uuid.UUID
-	Number      int
-	CityID      *uuid.UUID
-	CityName    string
+	ID       uuid.UUID
+	Number   int
+	CityID   *uuid.UUID
+	CityName string
+	// TypedCity is the day's city as the trip stores it (trip_days.city_name).
+	TypedCity   string
 	CompletedAt *time.Time
 	Stops       []StopState
 }
@@ -138,6 +153,9 @@ type StopState struct {
 	POIID  string
 	Name   string
 	Status StopStatus
+	// The stop's own pin, when it has one (trip_stops.lat/lon). Set together
+	// or not at all.
+	Lat, Lon *float64
 }
 
 // Marked reports whether any stop of the day has been marked.
@@ -265,6 +283,38 @@ func (r *pgRepository) Totals(ctx context.Context, userID uuid.UUID) (Totals, er
 		return t, fmt.Errorf("read progress: %w", err)
 	}
 	return t, nil
+}
+
+func (r *pgRepository) CityPaid(ctx context.Context, userID uuid.UUID, key string) (bool, error) {
+	// same is whether globe row g is shared city c: by id, or for a row that
+	// has none by name, country and position. A globe row may be gone (a
+	// reopened stop takes its row with it); the award is what stays, which is
+	// why the awards are read here and not the rows alone.
+	const same = `(g.city_id = c.id OR (g.city_id IS NULL
+		AND LOWER(BTRIM(g.city_name)) = LOWER(BTRIM(c.name))
+		AND (BTRIM(g.country) = '' OR BTRIM(c.country) = '' OR LOWER(BTRIM(g.country)) = LOWER(BTRIM(c.country)))
+		AND (c.center_location IS NULL OR ST_DWithin(
+			c.center_location::geography,
+			ST_SetSRID(ST_MakePoint(g.longitude, g.latitude), 4326)::geography, 200000))))`
+	var paid bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM points_events e
+			WHERE e.user_id = $1 AND e.kind = $3
+			  AND (e.ref_key = 'city:' || $2
+			    OR e.ref_key IN (
+			      SELECT 'city:' || g.id::text
+			      FROM cities c JOIN user_visited_cities g ON g.user_id = $1 AND `+same+`
+			      WHERE c.id::text = $2)
+			    OR e.ref_key IN (
+			      SELECT 'city:' || c.id::text
+			      FROM user_visited_cities g JOIN cities c ON `+same+`
+			      WHERE g.user_id = $1 AND g.id::text = $2)))`,
+		userID, key, int(KindNewCity)).Scan(&paid)
+	if err != nil {
+		return false, fmt.Errorf("check city award: %w", err)
+	}
+	return paid, nil
 }
 
 func (r *pgRepository) SetTimezone(ctx context.Context, userID uuid.UUID, tz string) error {
@@ -591,10 +641,10 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	// missing or points nowhere; without it nothing walked there counts on
 	// the city's board.
 	err := r.db.QueryRow(ctx, `
-		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name)
+		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name), COALESCE(t.city_name, '')
 		FROM trips t
 		LEFT JOIN LATERAL (`+cityRowFor("t.city_id", "t.city_name")+`) c ON TRUE
-		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName)
+		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName, &t.TypedCity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -603,7 +653,8 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	}
 	rows, err := r.db.Query(ctx, `
 		SELECT d.id, d.day_number, dc.id, COALESCE(NULLIF(dc.name, ''), d.city_name, ''), d.completed_at,
-		       s.id, COALESCE(s.poi_id, ''), COALESCE(s.name, ''), COALESCE(m.status, 1::smallint)
+		       s.id, COALESCE(s.poi_id, ''), COALESCE(s.name, ''), COALESCE(m.status, 1::smallint),
+		       s.lat, s.lon, COALESCE(d.city_name, '')
 		FROM trip_days d
 		LEFT JOIN LATERAL (`+cityRowFor("d.city_id", "d.city_name")+`) dc ON TRUE
 		LEFT JOIN trip_stops s ON s.day_id = d.id
@@ -621,7 +672,7 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 			s      StopState
 		)
 		if err := rows.Scan(&d.ID, &d.Number, &d.CityID, &d.CityName, &d.CompletedAt,
-			&stopID, &s.POIID, &s.Name, &s.Status); err != nil {
+			&stopID, &s.POIID, &s.Name, &s.Status, &s.Lat, &s.Lon, &d.TypedCity); err != nil {
 			return nil, fmt.Errorf("scan trip day: %w", err)
 		}
 		if n := len(t.Days); n == 0 || t.Days[n-1].ID != d.ID {

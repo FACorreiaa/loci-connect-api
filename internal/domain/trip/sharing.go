@@ -379,6 +379,13 @@ func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.Pub
 	}
 	p.SourceSessionId = nil
 	p.Owner = owner
+	// A lock is how the owner is arranging their own day. It is not part of
+	// the trip a viewer is shown, whatever the owner chose to share.
+	for _, d := range p.GetDays() {
+		for _, s := range d.GetStops() {
+			s.Locked = false
+		}
+	}
 	if !shareDetails {
 		for _, d := range p.GetDays() {
 			for _, s := range d.GetStops() {
@@ -627,8 +634,11 @@ func copyOf(src *Trip, newOwner uuid.UUID) *Trip {
 			ns.ID = uuid.Nil
 			ns.RecommendationTrace = nil
 			if src.UserID != newOwner {
-				// A user note is private to the trip's owner, whatever the share settings.
+				// A user note is private to the trip's owner, whatever the share
+				// settings, and a lock is the owner's own arrangement of the
+				// day: the copy starts with neither.
 				ns.UserNote = ""
+				ns.Locked = false
 			}
 			if !keepDetails {
 				ns.Notes = ""

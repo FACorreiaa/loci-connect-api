@@ -150,9 +150,15 @@ var counterSQL = []struct {
 // nightVisitsSQL counts visits made on the spot between midnight and 4 a.m.
 // in the user's zone. It runs on its own: a zone Postgres does not know fails
 // the statement, and that should cost only this one secret.
+//
+// A visit filed under a trip stop (trip_stop_id) with source 'trip' is a stop
+// checked off with no device fix to say where the traveller was. Its time is
+// when they ticked it, which may be in bed at the end of the day, so it does
+// not count; one checked off on the spot is a 'visit_event' and does.
 const nightVisitsSQL = `
 	SELECT COUNT(*) FROM user_visited_pois
-	WHERE user_id = $1 AND source IN ('trip', 'visit_event')
+	WHERE user_id = $1
+	  AND (source = 'visit_event' OR (source = 'trip' AND trip_stop_id IS NULL))
 	  AND EXTRACT(HOUR FROM visited_at AT TIME ZONE $2) < 4`
 
 func counterQuery() string {

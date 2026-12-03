@@ -25,6 +25,53 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type AssistantCapability int32
+
+const (
+	AssistantCapability_ASSISTANT_CAPABILITY_UNSPECIFIED AssistantCapability = 0
+	// Renders trip_edited events.
+	AssistantCapability_ASSISTANT_CAPABILITY_TRIP_EDIT AssistantCapability = 1
+)
+
+// Enum value maps for AssistantCapability.
+var (
+	AssistantCapability_name = map[int32]string{
+		0: "ASSISTANT_CAPABILITY_UNSPECIFIED",
+		1: "ASSISTANT_CAPABILITY_TRIP_EDIT",
+	}
+	AssistantCapability_value = map[string]int32{
+		"ASSISTANT_CAPABILITY_UNSPECIFIED": 0,
+		"ASSISTANT_CAPABILITY_TRIP_EDIT":   1,
+	}
+)
+
+func (x AssistantCapability) Enum() *AssistantCapability {
+	p := new(AssistantCapability)
+	*p = x
+	return p
+}
+
+func (x AssistantCapability) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AssistantCapability) Descriptor() protoreflect.EnumDescriptor {
+	return file_loci_assistant_assistant_proto_enumTypes[0].Descriptor()
+}
+
+func (AssistantCapability) Type() protoreflect.EnumType {
+	return &file_loci_assistant_assistant_proto_enumTypes[0]
+}
+
+func (x AssistantCapability) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AssistantCapability.Descriptor instead.
+func (AssistantCapability) EnumDescriptor() ([]byte, []int) {
+	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{0}
+}
+
 type InputMode int32
 
 const (
@@ -60,11 +107,11 @@ func (x InputMode) String() string {
 }
 
 func (InputMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_loci_assistant_assistant_proto_enumTypes[0].Descriptor()
+	return file_loci_assistant_assistant_proto_enumTypes[1].Descriptor()
 }
 
 func (InputMode) Type() protoreflect.EnumType {
-	return &file_loci_assistant_assistant_proto_enumTypes[0]
+	return &file_loci_assistant_assistant_proto_enumTypes[1]
 }
 
 func (x InputMode) Number() protoreflect.EnumNumber {
@@ -73,7 +120,7 @@ func (x InputMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use InputMode.Descriptor instead.
 func (InputMode) EnumDescriptor() ([]byte, []int) {
-	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{0}
+	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{1}
 }
 
 type Surface int32
@@ -109,11 +156,11 @@ func (x Surface) String() string {
 }
 
 func (Surface) Descriptor() protoreflect.EnumDescriptor {
-	return file_loci_assistant_assistant_proto_enumTypes[1].Descriptor()
+	return file_loci_assistant_assistant_proto_enumTypes[2].Descriptor()
 }
 
 func (Surface) Type() protoreflect.EnumType {
-	return &file_loci_assistant_assistant_proto_enumTypes[1]
+	return &file_loci_assistant_assistant_proto_enumTypes[2]
 }
 
 func (x Surface) Number() protoreflect.EnumNumber {
@@ -122,7 +169,7 @@ func (x Surface) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Surface.Descriptor instead.
 func (Surface) EnumDescriptor() ([]byte, []int) {
-	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{1}
+	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{2}
 }
 
 type ContextEntityType int32
@@ -167,11 +214,11 @@ func (x ContextEntityType) String() string {
 }
 
 func (ContextEntityType) Descriptor() protoreflect.EnumDescriptor {
-	return file_loci_assistant_assistant_proto_enumTypes[2].Descriptor()
+	return file_loci_assistant_assistant_proto_enumTypes[3].Descriptor()
 }
 
 func (ContextEntityType) Type() protoreflect.EnumType {
-	return &file_loci_assistant_assistant_proto_enumTypes[2]
+	return &file_loci_assistant_assistant_proto_enumTypes[3]
 }
 
 func (x ContextEntityType) Number() protoreflect.EnumNumber {
@@ -180,7 +227,7 @@ func (x ContextEntityType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ContextEntityType.Descriptor instead.
 func (ContextEntityType) EnumDescriptor() ([]byte, []int) {
-	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{2}
+	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{3}
 }
 
 type PlaceActionKind int32
@@ -216,11 +263,11 @@ func (x PlaceActionKind) String() string {
 }
 
 func (PlaceActionKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_loci_assistant_assistant_proto_enumTypes[3].Descriptor()
+	return file_loci_assistant_assistant_proto_enumTypes[4].Descriptor()
 }
 
 func (PlaceActionKind) Type() protoreflect.EnumType {
-	return &file_loci_assistant_assistant_proto_enumTypes[3]
+	return &file_loci_assistant_assistant_proto_enumTypes[4]
 }
 
 func (x PlaceActionKind) Number() protoreflect.EnumNumber {
@@ -229,7 +276,7 @@ func (x PlaceActionKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PlaceActionKind.Descriptor instead.
 func (PlaceActionKind) EnumDescriptor() ([]byte, []int) {
-	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{3}
+	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{4}
 }
 
 type DoneReason int32
@@ -278,11 +325,11 @@ func (x DoneReason) String() string {
 }
 
 func (DoneReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_loci_assistant_assistant_proto_enumTypes[4].Descriptor()
+	return file_loci_assistant_assistant_proto_enumTypes[5].Descriptor()
 }
 
 func (DoneReason) Type() protoreflect.EnumType {
-	return &file_loci_assistant_assistant_proto_enumTypes[4]
+	return &file_loci_assistant_assistant_proto_enumTypes[5]
 }
 
 func (x DoneReason) Number() protoreflect.EnumNumber {
@@ -291,7 +338,7 @@ func (x DoneReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DoneReason.Descriptor instead.
 func (DoneReason) EnumDescriptor() ([]byte, []int) {
-	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{4}
+	return file_loci_assistant_assistant_proto_rawDescGZIP(), []int{5}
 }
 
 type AskAssistantRequest struct {
@@ -302,8 +349,10 @@ type AskAssistantRequest struct {
 	Text           string         `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
 	InputMode      InputMode      `protobuf:"varint,3,opt,name=input_mode,json=inputMode,proto3,enum=loci.assistant.InputMode" json:"input_mode,omitempty"`
 	Context        *ClientContext `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// What this client can render beyond the original events.
+	Capabilities  []AssistantCapability `protobuf:"varint,5,rep,packed,name=capabilities,proto3,enum=loci.assistant.AssistantCapability" json:"capabilities,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AskAssistantRequest) Reset() {
@@ -360,6 +409,13 @@ func (x *AskAssistantRequest) GetInputMode() InputMode {
 func (x *AskAssistantRequest) GetContext() *ClientContext {
 	if x != nil {
 		return x.Context
+	}
+	return nil
+}
+
+func (x *AskAssistantRequest) GetCapabilities() []AssistantCapability {
+	if x != nil {
+		return x.Capabilities
 	}
 	return nil
 }
@@ -536,6 +592,7 @@ type AssistantEvent struct {
 	//	*AssistantEvent_Handoff
 	//	*AssistantEvent_Done
 	//	*AssistantEvent_HotelReport
+	//	*AssistantEvent_TripEdited
 	Event         isAssistantEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -632,6 +689,15 @@ func (x *AssistantEvent) GetHotelReport() *chat.HotelComparisonReport {
 	return nil
 }
 
+func (x *AssistantEvent) GetTripEdited() *chat.TripEditPayload {
+	if x != nil {
+		if x, ok := x.Event.(*AssistantEvent_TripEdited); ok {
+			return x.TripEdited
+		}
+	}
+	return nil
+}
+
 type isAssistantEvent_Event interface {
 	isAssistantEvent_Event()
 }
@@ -663,6 +729,12 @@ type AssistantEvent_HotelReport struct {
 	HotelReport *chat.HotelComparisonReport `protobuf:"bytes,6,opt,name=hotel_report,json=hotelReport,proto3,oneof"`
 }
 
+type AssistantEvent_TripEdited struct {
+	// A trip edit the assistant applied. Only sent to a client that listed
+	// ASSISTANT_CAPABILITY_TRIP_EDIT.
+	TripEdited *chat.TripEditPayload `protobuf:"bytes,7,opt,name=trip_edited,json=tripEdited,proto3,oneof"`
+}
+
 func (*AssistantEvent_TextDelta) isAssistantEvent_Event() {}
 
 func (*AssistantEvent_ToolStatus) isAssistantEvent_Event() {}
@@ -674,6 +746,8 @@ func (*AssistantEvent_Handoff) isAssistantEvent_Event() {}
 func (*AssistantEvent_Done) isAssistantEvent_Event() {}
 
 func (*AssistantEvent_HotelReport) isAssistantEvent_Event() {}
+
+func (*AssistantEvent_TripEdited) isAssistantEvent_Event() {}
 
 // TextDelta is the next piece of the answer. Plain text: clients render it as
 // text, with no links or images, because tool results can carry words written
@@ -1275,14 +1349,15 @@ var File_loci_assistant_assistant_proto protoreflect.FileDescriptor
 
 const file_loci_assistant_assistant_proto_rawDesc = "" +
 	"\n" +
-	"\x1eloci/assistant/assistant.proto\x12\x0eloci.assistant\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x14loci/chat/chat.proto\x1a\x1cloci/chat/hotel_report.proto\x1a\x14loci/trip/trip.proto\"\xf4\x01\n" +
+	"\x1eloci/assistant/assistant.proto\x12\x0eloci.assistant\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x14loci/chat/chat.proto\x1a\x1cloci/chat/hotel_report.proto\x1a\x14loci/trip/trip.proto\"\xce\x02\n" +
 	"\x13AskAssistantRequest\x126\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\x0econversationId\x88\x01\x01\x12\x1e\n" +
 	"\x04text\x18\x02 \x01(\tB\n" +
 	"\xbaH\ar\x05\x10\x01\x18\xa0\x1fR\x04text\x128\n" +
 	"\n" +
 	"input_mode\x18\x03 \x01(\x0e2\x19.loci.assistant.InputModeR\tinputMode\x127\n" +
-	"\acontext\x18\x04 \x01(\v2\x1d.loci.assistant.ClientContextR\acontextB\x12\n" +
+	"\acontext\x18\x04 \x01(\v2\x1d.loci.assistant.ClientContextR\acontext\x12X\n" +
+	"\fcapabilities\x18\x05 \x03(\x0e2#.loci.assistant.AssistantCapabilityB\x0f\xbaH\f\x92\x01\t\x10\x10\"\x05\x82\x01\x02\x10\x01R\fcapabilitiesB\x12\n" +
 	"\x10_conversation_id\"\xab\x03\n" +
 	"\rClientContext\x121\n" +
 	"\asurface\x18\x01 \x01(\x0e2\x17.loci.assistant.SurfaceR\asurface\x12\x1f\n" +
@@ -1300,7 +1375,7 @@ const file_loci_assistant_assistant_proto_rawDesc = "" +
 	"_longitude\"k\n" +
 	"\rContextEntity\x12?\n" +
 	"\x04type\x18\x01 \x01(\x0e2!.loci.assistant.ContextEntityTypeB\b\xbaH\x05\x82\x01\x02\x10\x01R\x04type\x12\x19\n" +
-	"\x02id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x02id\"\xf4\x02\n" +
+	"\x02id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x02id\"\xb3\x03\n" +
 	"\x0eAssistantEvent\x12:\n" +
 	"\n" +
 	"text_delta\x18\x01 \x01(\v2\x19.loci.assistant.TextDeltaH\x00R\ttextDelta\x12=\n" +
@@ -1309,7 +1384,9 @@ const file_loci_assistant_assistant_proto_rawDesc = "" +
 	"\bproposal\x18\x03 \x01(\v2\x18.loci.assistant.ProposalH\x00R\bproposal\x123\n" +
 	"\ahandoff\x18\x04 \x01(\v2\x17.loci.assistant.HandoffH\x00R\ahandoff\x12*\n" +
 	"\x04done\x18\x05 \x01(\v2\x14.loci.assistant.DoneH\x00R\x04done\x12E\n" +
-	"\fhotel_report\x18\x06 \x01(\v2 .loci.chat.HotelComparisonReportH\x00R\vhotelReportB\a\n" +
+	"\fhotel_report\x18\x06 \x01(\v2 .loci.chat.HotelComparisonReportH\x00R\vhotelReport\x12=\n" +
+	"\vtrip_edited\x18\a \x01(\v2\x1a.loci.chat.TripEditPayloadH\x00R\n" +
+	"tripEditedB\a\n" +
 	"\x05event\"\x1f\n" +
 	"\tTextDelta\x12\x12\n" +
 	"\x04text\x18\x01 \x01(\tR\x04text\"\"\n" +
@@ -1355,7 +1432,10 @@ const file_loci_assistant_assistant_proto_rawDesc = "" +
 	"\x14DismissActionRequest\x12)\n" +
 	"\vproposal_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
 	"proposalId\"\x17\n" +
-	"\x15DismissActionResponse*S\n" +
+	"\x15DismissActionResponse*_\n" +
+	"\x13AssistantCapability\x12$\n" +
+	" ASSISTANT_CAPABILITY_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eASSISTANT_CAPABILITY_TRIP_EDIT\x10\x01*S\n" +
 	"\tInputMode\x12\x1a\n" +
 	"\x16INPUT_MODE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10INPUT_MODE_TYPED\x10\x01\x12\x14\n" +
@@ -1400,62 +1480,66 @@ func file_loci_assistant_assistant_proto_rawDescGZIP() []byte {
 	return file_loci_assistant_assistant_proto_rawDescData
 }
 
-var file_loci_assistant_assistant_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_loci_assistant_assistant_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
 var file_loci_assistant_assistant_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_loci_assistant_assistant_proto_goTypes = []any{
-	(InputMode)(0),                     // 0: loci.assistant.InputMode
-	(Surface)(0),                       // 1: loci.assistant.Surface
-	(ContextEntityType)(0),             // 2: loci.assistant.ContextEntityType
-	(PlaceActionKind)(0),               // 3: loci.assistant.PlaceActionKind
-	(DoneReason)(0),                    // 4: loci.assistant.DoneReason
-	(*AskAssistantRequest)(nil),        // 5: loci.assistant.AskAssistantRequest
-	(*ClientContext)(nil),              // 6: loci.assistant.ClientContext
-	(*ContextEntity)(nil),              // 7: loci.assistant.ContextEntity
-	(*AssistantEvent)(nil),             // 8: loci.assistant.AssistantEvent
-	(*TextDelta)(nil),                  // 9: loci.assistant.TextDelta
-	(*ToolStatus)(nil),                 // 10: loci.assistant.ToolStatus
-	(*Proposal)(nil),                   // 11: loci.assistant.Proposal
-	(*PlaceAction)(nil),                // 12: loci.assistant.PlaceAction
-	(*Handoff)(nil),                    // 13: loci.assistant.Handoff
-	(*Done)(nil),                       // 14: loci.assistant.Done
-	(*ConfirmActionRequest)(nil),       // 15: loci.assistant.ConfirmActionRequest
-	(*ConfirmActionResponse)(nil),      // 16: loci.assistant.ConfirmActionResponse
-	(*DismissActionRequest)(nil),       // 17: loci.assistant.DismissActionRequest
-	(*DismissActionResponse)(nil),      // 18: loci.assistant.DismissActionResponse
-	(*chat.HotelComparisonReport)(nil), // 19: loci.chat.HotelComparisonReport
-	(*chat.ActionProposal)(nil),        // 20: loci.chat.ActionProposal
-	(*timestamppb.Timestamp)(nil),      // 21: google.protobuf.Timestamp
-	(*trip.TripDraft)(nil),             // 22: loci.trip.TripDraft
+	(AssistantCapability)(0),           // 0: loci.assistant.AssistantCapability
+	(InputMode)(0),                     // 1: loci.assistant.InputMode
+	(Surface)(0),                       // 2: loci.assistant.Surface
+	(ContextEntityType)(0),             // 3: loci.assistant.ContextEntityType
+	(PlaceActionKind)(0),               // 4: loci.assistant.PlaceActionKind
+	(DoneReason)(0),                    // 5: loci.assistant.DoneReason
+	(*AskAssistantRequest)(nil),        // 6: loci.assistant.AskAssistantRequest
+	(*ClientContext)(nil),              // 7: loci.assistant.ClientContext
+	(*ContextEntity)(nil),              // 8: loci.assistant.ContextEntity
+	(*AssistantEvent)(nil),             // 9: loci.assistant.AssistantEvent
+	(*TextDelta)(nil),                  // 10: loci.assistant.TextDelta
+	(*ToolStatus)(nil),                 // 11: loci.assistant.ToolStatus
+	(*Proposal)(nil),                   // 12: loci.assistant.Proposal
+	(*PlaceAction)(nil),                // 13: loci.assistant.PlaceAction
+	(*Handoff)(nil),                    // 14: loci.assistant.Handoff
+	(*Done)(nil),                       // 15: loci.assistant.Done
+	(*ConfirmActionRequest)(nil),       // 16: loci.assistant.ConfirmActionRequest
+	(*ConfirmActionResponse)(nil),      // 17: loci.assistant.ConfirmActionResponse
+	(*DismissActionRequest)(nil),       // 18: loci.assistant.DismissActionRequest
+	(*DismissActionResponse)(nil),      // 19: loci.assistant.DismissActionResponse
+	(*chat.HotelComparisonReport)(nil), // 20: loci.chat.HotelComparisonReport
+	(*chat.TripEditPayload)(nil),       // 21: loci.chat.TripEditPayload
+	(*chat.ActionProposal)(nil),        // 22: loci.chat.ActionProposal
+	(*timestamppb.Timestamp)(nil),      // 23: google.protobuf.Timestamp
+	(*trip.TripDraft)(nil),             // 24: loci.trip.TripDraft
 }
 var file_loci_assistant_assistant_proto_depIdxs = []int32{
-	0,  // 0: loci.assistant.AskAssistantRequest.input_mode:type_name -> loci.assistant.InputMode
-	6,  // 1: loci.assistant.AskAssistantRequest.context:type_name -> loci.assistant.ClientContext
-	1,  // 2: loci.assistant.ClientContext.surface:type_name -> loci.assistant.Surface
-	7,  // 3: loci.assistant.ClientContext.entities:type_name -> loci.assistant.ContextEntity
-	2,  // 4: loci.assistant.ContextEntity.type:type_name -> loci.assistant.ContextEntityType
-	9,  // 5: loci.assistant.AssistantEvent.text_delta:type_name -> loci.assistant.TextDelta
-	10, // 6: loci.assistant.AssistantEvent.tool_status:type_name -> loci.assistant.ToolStatus
-	11, // 7: loci.assistant.AssistantEvent.proposal:type_name -> loci.assistant.Proposal
-	13, // 8: loci.assistant.AssistantEvent.handoff:type_name -> loci.assistant.Handoff
-	14, // 9: loci.assistant.AssistantEvent.done:type_name -> loci.assistant.Done
-	19, // 10: loci.assistant.AssistantEvent.hotel_report:type_name -> loci.chat.HotelComparisonReport
-	20, // 11: loci.assistant.Proposal.trip:type_name -> loci.chat.ActionProposal
-	12, // 12: loci.assistant.Proposal.place:type_name -> loci.assistant.PlaceAction
-	3,  // 13: loci.assistant.PlaceAction.kind:type_name -> loci.assistant.PlaceActionKind
-	21, // 14: loci.assistant.PlaceAction.expires_at:type_name -> google.protobuf.Timestamp
-	4,  // 15: loci.assistant.Done.reason:type_name -> loci.assistant.DoneReason
-	22, // 16: loci.assistant.ConfirmActionResponse.trip:type_name -> loci.trip.TripDraft
-	5,  // 17: loci.assistant.AssistantService.AskAssistant:input_type -> loci.assistant.AskAssistantRequest
-	15, // 18: loci.assistant.AssistantService.ConfirmAction:input_type -> loci.assistant.ConfirmActionRequest
-	17, // 19: loci.assistant.AssistantService.DismissAction:input_type -> loci.assistant.DismissActionRequest
-	8,  // 20: loci.assistant.AssistantService.AskAssistant:output_type -> loci.assistant.AssistantEvent
-	16, // 21: loci.assistant.AssistantService.ConfirmAction:output_type -> loci.assistant.ConfirmActionResponse
-	18, // 22: loci.assistant.AssistantService.DismissAction:output_type -> loci.assistant.DismissActionResponse
-	20, // [20:23] is the sub-list for method output_type
-	17, // [17:20] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	1,  // 0: loci.assistant.AskAssistantRequest.input_mode:type_name -> loci.assistant.InputMode
+	7,  // 1: loci.assistant.AskAssistantRequest.context:type_name -> loci.assistant.ClientContext
+	0,  // 2: loci.assistant.AskAssistantRequest.capabilities:type_name -> loci.assistant.AssistantCapability
+	2,  // 3: loci.assistant.ClientContext.surface:type_name -> loci.assistant.Surface
+	8,  // 4: loci.assistant.ClientContext.entities:type_name -> loci.assistant.ContextEntity
+	3,  // 5: loci.assistant.ContextEntity.type:type_name -> loci.assistant.ContextEntityType
+	10, // 6: loci.assistant.AssistantEvent.text_delta:type_name -> loci.assistant.TextDelta
+	11, // 7: loci.assistant.AssistantEvent.tool_status:type_name -> loci.assistant.ToolStatus
+	12, // 8: loci.assistant.AssistantEvent.proposal:type_name -> loci.assistant.Proposal
+	14, // 9: loci.assistant.AssistantEvent.handoff:type_name -> loci.assistant.Handoff
+	15, // 10: loci.assistant.AssistantEvent.done:type_name -> loci.assistant.Done
+	20, // 11: loci.assistant.AssistantEvent.hotel_report:type_name -> loci.chat.HotelComparisonReport
+	21, // 12: loci.assistant.AssistantEvent.trip_edited:type_name -> loci.chat.TripEditPayload
+	22, // 13: loci.assistant.Proposal.trip:type_name -> loci.chat.ActionProposal
+	13, // 14: loci.assistant.Proposal.place:type_name -> loci.assistant.PlaceAction
+	4,  // 15: loci.assistant.PlaceAction.kind:type_name -> loci.assistant.PlaceActionKind
+	23, // 16: loci.assistant.PlaceAction.expires_at:type_name -> google.protobuf.Timestamp
+	5,  // 17: loci.assistant.Done.reason:type_name -> loci.assistant.DoneReason
+	24, // 18: loci.assistant.ConfirmActionResponse.trip:type_name -> loci.trip.TripDraft
+	6,  // 19: loci.assistant.AssistantService.AskAssistant:input_type -> loci.assistant.AskAssistantRequest
+	16, // 20: loci.assistant.AssistantService.ConfirmAction:input_type -> loci.assistant.ConfirmActionRequest
+	18, // 21: loci.assistant.AssistantService.DismissAction:input_type -> loci.assistant.DismissActionRequest
+	9,  // 22: loci.assistant.AssistantService.AskAssistant:output_type -> loci.assistant.AssistantEvent
+	17, // 23: loci.assistant.AssistantService.ConfirmAction:output_type -> loci.assistant.ConfirmActionResponse
+	19, // 24: loci.assistant.AssistantService.DismissAction:output_type -> loci.assistant.DismissActionResponse
+	22, // [22:25] is the sub-list for method output_type
+	19, // [19:22] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_loci_assistant_assistant_proto_init() }
@@ -1472,6 +1556,7 @@ func file_loci_assistant_assistant_proto_init() {
 		(*AssistantEvent_Handoff)(nil),
 		(*AssistantEvent_Done)(nil),
 		(*AssistantEvent_HotelReport)(nil),
+		(*AssistantEvent_TripEdited)(nil),
 	}
 	file_loci_assistant_assistant_proto_msgTypes[6].OneofWrappers = []any{
 		(*Proposal_Trip)(nil),
@@ -1486,7 +1571,7 @@ func file_loci_assistant_assistant_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_loci_assistant_assistant_proto_rawDesc), len(file_loci_assistant_assistant_proto_rawDesc)),
-			NumEnums:      5,
+			NumEnums:      6,
 			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,

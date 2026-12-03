@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	socialv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/social"
@@ -27,13 +28,23 @@ type StopResult struct {
 	DayFinished  bool
 	TripFinished bool
 	WeekScore    int64
+	// VisitRecorded reports whether the traveller's history holds the visit
+	// to the stop's place, so the client need not record it as well.
+	VisitRecorded bool
 }
 
 // MarkStop marks a stop of the caller's own trip done, skipped or open. A
 // done stop pays once, ever; reopening it keeps what it paid. A day is
 // finished when every stop is done or skipped and at least one is done, and
 // finishing the last day finishes the trip.
-func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string) (StopResult, error) {
+//
+// A done stop is also a visit to its place, recorded in the traveller's
+// history whether or not points are on (see logVisit); fix, when the device
+// sent one, decides whether it counts as made on the spot, and dates the
+// visit when the stop is ticked after the fact (visitTime). Reopening or
+// skipping the stop takes that visit back. The visit earns nothing of its
+// own.
+func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix) (StopResult, error) {
 	if status != StopOpen && status != StopDone && status != StopSkipped {
 		return StopResult{}, fmt.Errorf("%w: unknown stop status %d", ErrInvalid, status)
 	}
@@ -69,6 +80,23 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	stop := &day.Stops[si]
 	stop.Status = status
 	out := StopResult{Status: status}
+
+	// The stop's place, read once for the visit and for the neighborhood.
+	var (
+		place   Place
+		placeOK bool
+	)
+	if status == StopDone && stop.POIID != "" {
+		p, err := s.repo.Place(ctx, stop.POIID)
+		if err != nil {
+			s.log.Debug("place lookup skipped", slog.Any("error", err))
+		} else {
+			place, placeOK = p, true
+		}
+	}
+	// Before the kill switch, because history is not points, and before the
+	// award, so the achievements judged after it see the place.
+	out.VisitRecorded = s.logVisit(ctx, userID, trip, day, stop, status, place, fix)
 	if !s.enabled {
 		return out, nil
 	}
@@ -86,13 +114,8 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 		if cityID != nil {
 			out.Points += s.firstCity(ctx, userID, *cityID, cityName)
 		}
-		if stop.POIID != "" {
-			place, err := s.repo.Place(ctx, stop.POIID)
-			if err != nil {
-				s.log.Debug("neighborhood skipped", slog.Any("error", err))
-			} else {
-				out.Points += s.firstNeighborhood(ctx, userID, stop.POIID, place)
-			}
+		if placeOK {
+			out.Points += s.firstNeighborhood(ctx, userID, stop.POIID, place)
 		}
 	}
 
@@ -133,9 +156,28 @@ func (s *Service) firstCity(ctx context.Context, userID, cityID uuid.UUID, name 
 	if name != "" {
 		label = "New city: " + name
 	}
-	return s.AwardQuietly(ctx, Award{
+	return s.newCity(ctx, Award{
 		UserID: userID, Kind: KindNewCity, RefKey: "city:" + cityID.String(), Label: label, Name: name, CityID: &cityID,
 	})
+}
+
+// newCity pays the "new city" award a, unless the city was paid before.
+//
+// The award is keyed by the shared city when the traveller's globe row knows
+// it, and by the row itself when it does not, and a row learns its city
+// later. So the ledger's own key is not enough to keep it to once: a walked
+// stop and a visit on the spot can reach the same city under either key.
+// Both ask here first.
+func (s *Service) newCity(ctx context.Context, a Award) int {
+	paid, err := s.repo.CityPaid(ctx, a.UserID, strings.TrimPrefix(a.RefKey, "city:"))
+	if err != nil {
+		s.log.WarnContext(ctx, "new city check failed", slog.Any("error", err))
+		return 0
+	}
+	if paid {
+		return 0
+	}
+	return s.AwardQuietly(ctx, a)
 }
 
 // firstNeighborhood awards the first place reached in a neighborhood of a

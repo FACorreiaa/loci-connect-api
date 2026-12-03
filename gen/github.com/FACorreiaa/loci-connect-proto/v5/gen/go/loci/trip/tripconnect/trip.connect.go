@@ -57,6 +57,12 @@ const (
 	TripServiceRemoveDayProcedure = "/loci.trip.TripService/RemoveDay"
 	// TripServiceSetStopNoteProcedure is the fully-qualified name of the TripService's SetStopNote RPC.
 	TripServiceSetStopNoteProcedure = "/loci.trip.TripService/SetStopNote"
+	// TripServiceSetStopLockedProcedure is the fully-qualified name of the TripService's SetStopLocked
+	// RPC.
+	TripServiceSetStopLockedProcedure = "/loci.trip.TripService/SetStopLocked"
+	// TripServiceSuggestStopOrderProcedure is the fully-qualified name of the TripService's
+	// SuggestStopOrder RPC.
+	TripServiceSuggestStopOrderProcedure = "/loci.trip.TripService/SuggestStopOrder"
 	// TripServiceListTripVersionsProcedure is the fully-qualified name of the TripService's
 	// ListTripVersions RPC.
 	TripServiceListTripVersionsProcedure = "/loci.trip.TripService/ListTripVersions"
@@ -200,6 +206,8 @@ var (
 	tripServiceAddDayMethodDescriptor                   = tripServiceServiceDescriptor.Methods().ByName("AddDay")
 	tripServiceRemoveDayMethodDescriptor                = tripServiceServiceDescriptor.Methods().ByName("RemoveDay")
 	tripServiceSetStopNoteMethodDescriptor              = tripServiceServiceDescriptor.Methods().ByName("SetStopNote")
+	tripServiceSetStopLockedMethodDescriptor            = tripServiceServiceDescriptor.Methods().ByName("SetStopLocked")
+	tripServiceSuggestStopOrderMethodDescriptor         = tripServiceServiceDescriptor.Methods().ByName("SuggestStopOrder")
 	tripServiceListTripVersionsMethodDescriptor         = tripServiceServiceDescriptor.Methods().ByName("ListTripVersions")
 	tripServiceGetTripVersionMethodDescriptor           = tripServiceServiceDescriptor.Methods().ByName("GetTripVersion")
 	tripServiceRestoreTripVersionMethodDescriptor       = tripServiceServiceDescriptor.Methods().ByName("RestoreTripVersion")
@@ -273,6 +281,12 @@ type TripServiceClient interface {
 	RemoveDay(context.Context, *connect.Request[trip.RemoveDayRequest]) (*connect.Response[trip.TripDraft], error)
 	// SetStopNote sets the traveller's own note on a stop (TripStop.user_note).
 	SetStopNote(context.Context, *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error)
+	// SetStopLocked sets whether a stop keeps its place when an order is
+	// suggested (TripStop.locked).
+	SetStopLocked(context.Context, *connect.Request[trip.SetStopLockedRequest]) (*connect.Response[trip.TripDraft], error)
+	// SuggestStopOrder finds a shorter order for a day's stops. It only answers:
+	// nothing is read from or written to a trip. Accept it with ReorderStops.
+	SuggestStopOrder(context.Context, *connect.Request[trip.SuggestStopOrderRequest]) (*connect.Response[trip.SuggestStopOrderResponse], error)
 	// Version history of a trip.
 	ListTripVersions(context.Context, *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error)
 	GetTripVersion(context.Context, *connect.Request[trip.GetTripVersionRequest]) (*connect.Response[trip.TripDraft], error)
@@ -451,6 +465,18 @@ func NewTripServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			httpClient,
 			baseURL+TripServiceSetStopNoteProcedure,
 			connect.WithSchema(tripServiceSetStopNoteMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		setStopLocked: connect.NewClient[trip.SetStopLockedRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceSetStopLockedProcedure,
+			connect.WithSchema(tripServiceSetStopLockedMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		suggestStopOrder: connect.NewClient[trip.SuggestStopOrderRequest, trip.SuggestStopOrderResponse](
+			httpClient,
+			baseURL+TripServiceSuggestStopOrderProcedure,
+			connect.WithSchema(tripServiceSuggestStopOrderMethodDescriptor),
 			connect.WithClientOptions(opts...),
 		),
 		listTripVersions: connect.NewClient[trip.ListTripVersionsRequest, trip.ListTripVersionsResponse](
@@ -745,6 +771,8 @@ type tripServiceClient struct {
 	addDay                   *connect.Client[trip.AddDayRequest, trip.TripDraft]
 	removeDay                *connect.Client[trip.RemoveDayRequest, trip.TripDraft]
 	setStopNote              *connect.Client[trip.SetStopNoteRequest, trip.TripDraft]
+	setStopLocked            *connect.Client[trip.SetStopLockedRequest, trip.TripDraft]
+	suggestStopOrder         *connect.Client[trip.SuggestStopOrderRequest, trip.SuggestStopOrderResponse]
 	listTripVersions         *connect.Client[trip.ListTripVersionsRequest, trip.ListTripVersionsResponse]
 	getTripVersion           *connect.Client[trip.GetTripVersionRequest, trip.TripDraft]
 	restoreTripVersion       *connect.Client[trip.RestoreTripVersionRequest, trip.TripDraft]
@@ -846,6 +874,16 @@ func (c *tripServiceClient) RemoveDay(ctx context.Context, req *connect.Request[
 // SetStopNote calls loci.trip.TripService.SetStopNote.
 func (c *tripServiceClient) SetStopNote(ctx context.Context, req *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error) {
 	return c.setStopNote.CallUnary(ctx, req)
+}
+
+// SetStopLocked calls loci.trip.TripService.SetStopLocked.
+func (c *tripServiceClient) SetStopLocked(ctx context.Context, req *connect.Request[trip.SetStopLockedRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.setStopLocked.CallUnary(ctx, req)
+}
+
+// SuggestStopOrder calls loci.trip.TripService.SuggestStopOrder.
+func (c *tripServiceClient) SuggestStopOrder(ctx context.Context, req *connect.Request[trip.SuggestStopOrderRequest]) (*connect.Response[trip.SuggestStopOrderResponse], error) {
+	return c.suggestStopOrder.CallUnary(ctx, req)
 }
 
 // ListTripVersions calls loci.trip.TripService.ListTripVersions.
@@ -1105,6 +1143,12 @@ type TripServiceHandler interface {
 	RemoveDay(context.Context, *connect.Request[trip.RemoveDayRequest]) (*connect.Response[trip.TripDraft], error)
 	// SetStopNote sets the traveller's own note on a stop (TripStop.user_note).
 	SetStopNote(context.Context, *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error)
+	// SetStopLocked sets whether a stop keeps its place when an order is
+	// suggested (TripStop.locked).
+	SetStopLocked(context.Context, *connect.Request[trip.SetStopLockedRequest]) (*connect.Response[trip.TripDraft], error)
+	// SuggestStopOrder finds a shorter order for a day's stops. It only answers:
+	// nothing is read from or written to a trip. Accept it with ReorderStops.
+	SuggestStopOrder(context.Context, *connect.Request[trip.SuggestStopOrderRequest]) (*connect.Response[trip.SuggestStopOrderResponse], error)
 	// Version history of a trip.
 	ListTripVersions(context.Context, *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error)
 	GetTripVersion(context.Context, *connect.Request[trip.GetTripVersionRequest]) (*connect.Response[trip.TripDraft], error)
@@ -1279,6 +1323,18 @@ func NewTripServiceHandler(svc TripServiceHandler, opts ...connect.HandlerOption
 		TripServiceSetStopNoteProcedure,
 		svc.SetStopNote,
 		connect.WithSchema(tripServiceSetStopNoteMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceSetStopLockedHandler := connect.NewUnaryHandler(
+		TripServiceSetStopLockedProcedure,
+		svc.SetStopLocked,
+		connect.WithSchema(tripServiceSetStopLockedMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceSuggestStopOrderHandler := connect.NewUnaryHandler(
+		TripServiceSuggestStopOrderProcedure,
+		svc.SuggestStopOrder,
+		connect.WithSchema(tripServiceSuggestStopOrderMethodDescriptor),
 		connect.WithHandlerOptions(opts...),
 	)
 	tripServiceListTripVersionsHandler := connect.NewUnaryHandler(
@@ -1581,6 +1637,10 @@ func NewTripServiceHandler(svc TripServiceHandler, opts ...connect.HandlerOption
 			tripServiceRemoveDayHandler.ServeHTTP(w, r)
 		case TripServiceSetStopNoteProcedure:
 			tripServiceSetStopNoteHandler.ServeHTTP(w, r)
+		case TripServiceSetStopLockedProcedure:
+			tripServiceSetStopLockedHandler.ServeHTTP(w, r)
+		case TripServiceSuggestStopOrderProcedure:
+			tripServiceSuggestStopOrderHandler.ServeHTTP(w, r)
 		case TripServiceListTripVersionsProcedure:
 			tripServiceListTripVersionsHandler.ServeHTTP(w, r)
 		case TripServiceGetTripVersionProcedure:
@@ -1724,6 +1784,14 @@ func (UnimplementedTripServiceHandler) RemoveDay(context.Context, *connect.Reque
 
 func (UnimplementedTripServiceHandler) SetStopNote(context.Context, *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.SetStopNote is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) SetStopLocked(context.Context, *connect.Request[trip.SetStopLockedRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.SetStopLocked is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) SuggestStopOrder(context.Context, *connect.Request[trip.SuggestStopOrderRequest]) (*connect.Response[trip.SuggestStopOrderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.SuggestStopOrder is not implemented"))
 }
 
 func (UnimplementedTripServiceHandler) ListTripVersions(context.Context, *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error) {

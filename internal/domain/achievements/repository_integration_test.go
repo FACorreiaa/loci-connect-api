@@ -197,3 +197,60 @@ func TestEvaluateBackfillThenLive(t *testing.T) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, r.Holders[Unit{ID: "first-pin"}], 2)
 }
+
+// A stop checked off is a visit as well as a mark. The counters that read
+// visits must take it as one place, and the night secret only when the phone
+// said the traveller was there.
+func TestCountersWithCheckedOffStops(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	u := newUser(t, pool)
+	run(t, pool, `INSERT INTO user_progress (user_id, timezone) VALUES ($1, 'Europe/Lisbon')`, u)
+	trip, _ := tripWithStops(t, pool, u, 0, false)
+
+	// All at 01:30 in Lisbon (00:30 UTC in October).
+	tests := []struct {
+		name      string
+		source    string
+		stop      bool // filed under a trip stop
+		wantNight int64
+	}{
+		{"checked off in bed, with no fix", "trip", true, 0},
+		{"checked off on the spot", "visit_event", true, 1},
+		{"a visit on the spot from an older app", "visit_event", false, 1},
+		{"a trip visit not filed under a stop", "trip", false, 1},
+		{"a manual visit", "manual", false, 0},
+	}
+	places := int64(0)
+	night := int64(0)
+	for i, tt := range tests {
+		var stop *uuid.UUID
+		if tt.stop {
+			id := uuid.New()
+			stop = &id
+		}
+		run(t, pool, `
+			INSERT INTO user_visited_pois (user_id, poi_id, city_name, trip_id, source, visited_at, trip_stop_id)
+			VALUES ($1, $2, 'Lisbon', $3, $4, $5, $6)`,
+			u, fmt.Sprintf("poi-%d", i), trip, tt.source, time.Date(2026, 10, 10+i, 0, 30, 0, 0, time.UTC), stop)
+		places++
+		night += tt.wantNight
+		got, err := repo.Counters(ctx, u, 600)
+		require.NoError(t, err)
+		assert.Equal(t, night, got[CountNightVisits], "night visits after: %s", tt.name)
+		assert.Equal(t, places, got[CountPlaces], "places after: %s", tt.name)
+	}
+
+	// The same place checked off on two stops, or checked off and logged by an
+	// older app as well, is still one place.
+	again := uuid.New()
+	run(t, pool, `
+		INSERT INTO user_visited_pois (user_id, poi_id, city_name, trip_id, source, visited_at, trip_stop_id)
+		VALUES ($1, 'poi-0', 'Lisbon', $2, 'trip', '2026-10-20 12:00Z', $3),
+		       ($1, 'poi-0', 'Lisbon', $2, 'visit_event', '2026-10-20 12:05Z', NULL)`, u, trip, again)
+	got, err := repo.Counters(ctx, u, 600)
+	require.NoError(t, err)
+	assert.Equal(t, places, got[CountPlaces])
+	assert.Equal(t, night, got[CountNightVisits])
+}

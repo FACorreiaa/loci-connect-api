@@ -221,7 +221,7 @@ func (h *Handler) RecordVisit(
 	if err != nil {
 		return nil, toConnectErr(err)
 	}
-	h.learnFromVisit(ctx, uid, in, visitID)
+	learnFromVisit(ctx, h.taste, h.kicker, uid, in, visitID)
 	var points int
 	if h.scorer != nil && req.Msg.DeviceLocation != nil {
 		fix := req.Msg.GetDeviceLocation()
@@ -234,7 +234,10 @@ func (h *Handler) RecordVisit(
 				ObservedAt: fix.GetObservedAt().AsTime(),
 			},
 		}
-		if city != nil && city.VisitCount == 1 {
+		// The first visit apart from stops checked off: a check-off puts
+		// the city on the globe first and pays nothing for it here. Paying
+		// again is the award's business (it is keyed by the city).
+		if city != nil && (city.VisitCount == 1 || city.NewToTraveller) {
 			v.NewCity = city
 		}
 		points = h.scorer.ScoreOnTheSpot(ctx, uid, v)
@@ -243,29 +246,6 @@ func (h *Handler) RecordVisit(
 		City:          visitedCityToProto(city),
 		PointsAwarded: int32(points),
 	}), nil
-}
-
-// visitKey is the preference_feedback metadata key a visit's signal is filed under.
-const visitKey = "visit_id"
-
-// learnFromVisit records a newly inserted place visit as a taste signal. The
-// visit id rides in the metadata so deleting the visit can remove the signal.
-func (h *Handler) learnFromVisit(ctx context.Context, uid uuid.UUID, in VisitInput, visitID *uuid.UUID) {
-	if h.taste == nil || visitID == nil || in.POIID == "" {
-		return
-	}
-	h.taste.Record(ctx, uid, preference.EventVisited, preference.RecordOpts{
-		POIID:  in.POIID,
-		TripID: in.TripID,
-		Weight: 1,
-		Metadata: map[string]any{
-			visitKey: visitID.String(),
-			"source": string(in.Source),
-		},
-	})
-	if h.kicker != nil {
-		h.kicker.Kick(uid)
-	}
 }
 
 func (h *Handler) DeleteVisit(
@@ -303,11 +283,8 @@ func (h *Handler) DeleteVisitedPOI(
 	if err != nil {
 		return nil, toConnectErr(err)
 	}
-	if gone.Deleted && h.taste != nil {
-		h.taste.Forget(ctx, uid, visitKey, id.String())
-		if h.kicker != nil {
-			h.kicker.Kick(uid)
-		}
+	if gone.Deleted {
+		forgetVisit(ctx, h.taste, h.kicker, uid, id)
 	}
 	if gone.LastOfPOI && h.rankings != nil {
 		// Best-effort, like the taste signal: the visit is already gone.

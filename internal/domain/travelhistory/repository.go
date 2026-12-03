@@ -27,6 +27,12 @@ type Repository interface {
 	// DeleteVisitedPOI removes one place visit (user_visited_pois.id) the user
 	// owns. It never touches the city row. False means no such visit for them.
 	DeleteVisitedPOI(ctx context.Context, userID, id uuid.UUID) (DeletedVisit, error)
+	// RecordStopVisit records the visit a checked-off trip stop stands for,
+	// unless history already holds it.
+	RecordStopVisit(ctx context.Context, userID uuid.UUID, v StopVisit) (StopVisitResult, error)
+	// DeleteStopVisit removes the visit filed under a trip stop, and only
+	// that one, and takes back what it counted towards its city.
+	DeleteStopVisit(ctx context.Context, userID, stopID uuid.UUID) (DeletedVisit, error)
 	// EnsureBackfilled runs the one-time pass over pre-existing signals for this
 	// user, if it has not run already. Reports whether history is now populated.
 	EnsureBackfilled(ctx context.Context, userID uuid.UUID) (bool, error)
@@ -312,6 +318,13 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// One writer of the traveller's visits at a time: a stop being marked
+	// while this runs would otherwise be missed by the check below, or find
+	// this visit half written.
+	if err := lockTraveller(ctx, tx, userID); err != nil {
+		return nil, nil, err
+	}
+
 	if serverStamped && in.POIID != "" {
 		var known bool
 		if err := tx.QueryRow(ctx, `
@@ -324,32 +337,75 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 		}
 	}
 
+	// An app that predates check-off visits marks the stop done and then
+	// sends this as well, with the phone's own timestamp. The mark already
+	// recorded the visit (RecordStopVisit), so this is the same one: same
+	// place, same trip, same day where the traveller is.
+	if in.POIID != "" && in.TripID != nil {
+		held, err := stopVisitHeld(ctx, tx, userID, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		if held != nil {
+			// Nothing new to record. The city the visit counted towards is
+			// returned as it stands: this is the app's first word of it.
+			// An adopted visit is the app's own now, so it is the one visit
+			// that makes the city new; one left with the stop is not.
+			own := 0
+			if held.Adopted {
+				own = 1
+			}
+			var city *VisitedCity
+			if held.CityRow != nil {
+				city, err = scanVisitedCity(tx.QueryRow(ctx, `
+					SELECT `+visitedCityColumns+` FROM user_visited_cities WHERE id = $1 AND user_id = $2`, *held.CityRow, userID))
+				switch {
+				case errors.Is(err, pgx.ErrNoRows):
+					city = nil
+				case err != nil:
+					return nil, nil, fmt.Errorf("read visited city: %w", err)
+				default:
+					if err := markNewToTraveller(ctx, tx, userID, city, own); err != nil {
+						return nil, nil, err
+					}
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, nil, fmt.Errorf("commit: %w", err)
+			}
+			return city, nil, nil
+		}
+	}
+
+	// The same visit sent again (the same place at the same instant: a
+	// retry) is already here, and must not count towards its city twice.
+	if in.POIID != "" && !serverStamped {
+		var replay bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM user_visited_pois WHERE user_id = $1 AND poi_id = $2 AND visited_at = $3)`,
+			userID, in.POIID, in.VisitedAt).Scan(&replay); err != nil {
+			return nil, nil, fmt.Errorf("check replayed visit: %w", err)
+		}
+		if replay {
+			return nil, nil, nil
+		}
+	}
+
 	city, err := upsertVisitedCity(ctx, tx, userID, in)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := markNewToTraveller(ctx, tx, userID, city, 1); err != nil {
 		return nil, nil, err
 	}
 
 	var visitID *uuid.UUID
 	if in.POIID != "" {
-		// ON CONFLICT DO NOTHING: replaying the same event (same instant, same
-		// POI) must not inflate the count. A genuine second visit has a
-		// different timestamp. A replay returns no row, so visitID stays nil.
-		var id uuid.UUID
-		err := tx.QueryRow(ctx, `
-			INSERT INTO user_visited_pois (
-				user_id, poi_id, poi_name, city_name, latitude, longitude,
-				trip_id, source, visited_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT (user_id, poi_id, visited_at) DO NOTHING
-			RETURNING id`,
-			userID, in.POIID, in.POIName, in.CityName,
-			in.Latitude, in.Longitude, in.TripID, string(in.Source), in.VisitedAt,
-		).Scan(&id)
-		switch {
-		case err == nil:
-			visitID = &id
-		case !errors.Is(err, pgx.ErrNoRows):
-			return nil, nil, fmt.Errorf("record visited poi: %w", err)
+		// A replay inserts nothing, so visitID stays nil.
+		visitID, err = insertVisitedPOI(ctx, tx, userID, in, nil)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -363,16 +419,83 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 // the first/last window and incrementing the count. Split out because the
 // backfill needs the same merge semantics inside its own transaction.
 func upsertVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (*VisitedCity, error) {
+	city, _, err := countVisitedCity(ctx, tx, userID, in)
+	return city, err
+}
+
+// cityDates are a visited-city row's first and last visit.
+type cityDates struct {
+	First, Last time.Time
+}
+
+// countVisitedCity counts one visit towards the traveller's row for in's
+// city, making the row when they have none. It also returns the row's dates
+// as they were before, nil when the row is new.
+//
+// A city reaches here named in two ways: with the shared city's id (a
+// check-off, the backfill) and with a name and a position only (the apps'
+// RecordVisit). The two partial unique indexes cannot see that those are one
+// city, so the row is looked for first (findVisitedCity) and only inserted
+// when there is none.
+func countVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (*VisitedCity, *cityDates, error) {
 	if in.Country == "" {
 		country, err := countryFromCities(ctx, tx, in)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		in.Country = country
 	}
 
+	if in.CityID == nil {
+		cityID, err := cityIDFromCities(ctx, tx, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		in.CityID = cityID
+	}
+
+	id, was, err := findVisitedCity(ctx, tx, userID, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	if id != nil {
+		// Only ever fill blanks. A later, less-informed write must not erase
+		// a country or trip we already resolved.
+		//
+		// city_id is filled only on a row that has none, and findVisitedCity
+		// prefers the row that already holds the id, so no second row can
+		// end up with it. A country is not filled in where that would make
+		// this row the twin of another unresolved one (uq_user_visited_cities_name).
+		row := tx.QueryRow(ctx, `
+			UPDATE user_visited_cities c SET
+				first_visit_at = LEAST(c.first_visit_at, $3),
+				last_visit_at  = GREATEST(c.last_visit_at, $3),
+				visit_count    = c.visit_count + 1,
+				country = CASE
+					WHEN BTRIM(c.country) <> '' OR $4 = '' THEN c.country
+					WHEN EXISTS (
+						SELECT 1 FROM user_visited_cities o
+						WHERE o.user_id = c.user_id AND o.id <> c.id AND o.city_id IS NULL
+						  AND LOWER(BTRIM(o.city_name)) = LOWER(BTRIM(c.city_name))
+						  AND LOWER(BTRIM(o.country)) = LOWER(BTRIM($4))) THEN c.country
+					ELSE $4 END,
+				country_code = COALESCE(c.country_code, $5),
+				city_id      = COALESCE(c.city_id, $6),
+				trip_id      = COALESCE(c.trip_id, $7),
+				updated_at   = NOW()
+			WHERE c.id = $1 AND c.user_id = $2
+			RETURNING `+visitedCityColumns,
+			*id, userID, in.VisitedAt, in.Country, in.CountryCode, in.CityID, in.TripID)
+		city, err := scanVisitedCity(row)
+		if err != nil {
+			return nil, nil, fmt.Errorf("count visited city: %w", err)
+		}
+		return city, was, nil
+	}
+
 	// Two partial unique indexes cover this table (resolved vs unresolved city),
-	// and ON CONFLICT can only name one. Resolve which one applies first.
+	// and ON CONFLICT can only name one. Resolve which one applies first. The
+	// conflict arm is for a row another request made since the look above.
 	conflict := `(user_id, LOWER(BTRIM(city_name)), LOWER(BTRIM(country))) WHERE city_id IS NULL`
 	if in.CityID != nil {
 		conflict = `(user_id, city_id) WHERE city_id IS NOT NULL`
@@ -387,8 +510,6 @@ func upsertVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Visi
 			first_visit_at = LEAST(user_visited_cities.first_visit_at, EXCLUDED.first_visit_at),
 			last_visit_at  = GREATEST(user_visited_cities.last_visit_at, EXCLUDED.last_visit_at),
 			visit_count    = user_visited_cities.visit_count + 1,
-			-- Only ever fill blanks. A later, less-informed write must not erase
-			-- a country or trip we already resolved.
 			country      = COALESCE(NULLIF(user_visited_cities.country, ''), EXCLUDED.country),
 			country_code = COALESCE(user_visited_cities.country_code, EXCLUDED.country_code),
 			city_id      = COALESCE(user_visited_cities.city_id, EXCLUDED.city_id),
@@ -401,9 +522,99 @@ func upsertVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Visi
 
 	city, err := scanVisitedCity(row)
 	if err != nil {
-		return nil, fmt.Errorf("upsert visited city: %w", err)
+		return nil, nil, fmt.Errorf("upsert visited city: %w", err)
 	}
-	return city, nil
+	return city, nil, nil
+}
+
+// cityIDFromCities finds which shared city a visit named only by name and
+// position is in, nil when it cannot tell.
+//
+// The apps send RecordVisit that way, and a check-off names the city by id.
+// A row that knows its city from the start is found by either, and "new
+// city" is then keyed by the city however the traveller first reached it;
+// a row left without an id is keyed by itself, which is how one city came to
+// be paid twice.
+//
+// Only the name decides, never the nearest city: a visit to Sintra is not
+// one to Lisbon. The city must be within sameCityRadiusM, its country must
+// not contradict the visit's, and a city with no position on file is taken
+// only when it is the one city of that name.
+func cityIDFromCities(ctx context.Context, tx pgx.Tx, in VisitInput) (*uuid.UUID, error) {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		WITH here AS (
+			SELECT ST_SetSRID(ST_MakePoint($3::float8, $4::float8), 4326)::geography AS pt
+		), named AS (
+			SELECT c.id, c.center_location
+			FROM cities c
+			WHERE LOWER(BTRIM(c.name)) = LOWER(BTRIM($1))
+			  AND (BTRIM($2) = '' OR BTRIM(c.country) = '' OR LOWER(BTRIM(c.country)) = LOWER(BTRIM($2)))
+		)
+		SELECT n.id
+		FROM named n, here
+		WHERE (n.center_location IS NOT NULL AND ST_DWithin(n.center_location::geography, here.pt, $5))
+		   OR (n.center_location IS NULL AND (SELECT COUNT(*) FROM named) = 1)
+		ORDER BY n.center_location::geography <-> here.pt NULLS LAST, n.id
+		LIMIT 1`, in.CityName, in.Country, in.Longitude, in.Latitude, sameCityRadiusM).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve visit city: %w", err)
+	}
+	return &id, nil
+}
+
+// sameCityRadiusM is how far apart two positions given for one city name may
+// be and still be the same city. It is the distance countryFromCities allows
+// between a visit and the city it is named for.
+const sameCityRadiusM = 200000
+
+// findVisitedCity finds the traveller's row for in's city and locks it: the
+// row with the city's id, else a row with the same name (trimmed, any case)
+// whose country agrees or is unknown on one side, placed within
+// sameCityRadiusM. A row that holds another city's id is another city. So
+// Paris in France and Paris in Texas stay two rows, and so do rows that were
+// already duplicates: the visit goes to the best of them and nothing is
+// merged.
+func findVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (*uuid.UUID, *cityDates, error) {
+	var (
+		id  uuid.UUID
+		was cityDates
+	)
+	err := tx.QueryRow(ctx, `
+		WITH here AS (
+			SELECT ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography AS pt
+		)
+		SELECT c.id, c.first_visit_at, c.last_visit_at
+		FROM user_visited_cities c, here
+		WHERE c.user_id = $1
+		  AND (
+		    ($2::uuid IS NOT NULL AND c.city_id = $2)
+		    OR (
+		      LOWER(BTRIM(c.city_name)) = LOWER(BTRIM($3))
+		      AND (c.city_id IS NULL OR $2::uuid IS NULL)
+		      AND (BTRIM(c.country) = '' OR BTRIM($4) = '' OR LOWER(BTRIM(c.country)) = LOWER(BTRIM($4)))
+		      AND ST_DWithin(ST_SetSRID(ST_MakePoint(c.longitude, c.latitude), 4326)::geography, here.pt, $7)
+		    )
+		  )
+		ORDER BY ($2::uuid IS NOT NULL AND c.city_id IS NOT DISTINCT FROM $2) DESC,
+		         (LOWER(BTRIM(c.country)) = LOWER(BTRIM($4))) DESC,
+		         (c.city_id IS NOT NULL) DESC,
+		         ST_SetSRID(ST_MakePoint(c.longitude, c.latitude), 4326)::geography <-> here.pt,
+		         c.first_visit_at, c.id
+		LIMIT 1
+		FOR UPDATE OF c`,
+		userID, in.CityID, in.CityName, in.Country, in.Latitude, in.Longitude, sameCityRadiusM,
+	).Scan(&id, &was.First, &was.Last)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("find visited city: %w", err)
+	}
+	return &id, &was, nil
 }
 
 // countryFromCities looks the country up when the caller could not attribute
@@ -441,24 +652,26 @@ func countryFromCities(ctx context.Context, tx pgx.Tx, in VisitInput) (string, e
 // DeletedVisit is what removing one place visit did.
 type DeletedVisit struct {
 	Deleted bool
-	POIID   string
+	// ID is the visit that was removed (user_visited_pois.id).
+	ID    uuid.UUID
+	POIID string
 	// LastOfPOI is set when no other visit to that place remains.
 	LastOfPOI bool
 }
 
 func (r *repository) DeleteVisitedPOI(ctx context.Context, userID, id uuid.UUID) (DeletedVisit, error) {
 	// The outer SELECT sees the rows as they were before the DELETE, hence
-	// the explicit v.id <> $1.
+	// the explicit v.id <> d.id.
 	var out DeletedVisit
 	err := r.db.QueryRow(ctx, `
 		WITH d AS (
-			DELETE FROM user_visited_pois WHERE id = $1 AND user_id = $2 RETURNING poi_id
+			DELETE FROM user_visited_pois WHERE id = $1 AND user_id = $2 RETURNING id, poi_id
 		)
-		SELECT d.poi_id, NOT EXISTS (
+		SELECT d.id, d.poi_id, NOT EXISTS (
 			SELECT 1 FROM user_visited_pois v
-			WHERE v.user_id = $2 AND v.poi_id = d.poi_id AND v.id <> $1
+			WHERE v.user_id = $2 AND v.poi_id = d.poi_id AND v.id <> d.id
 		)
-		FROM d`, id, userID).Scan(&out.POIID, &out.LastOfPOI)
+		FROM d`, id, userID).Scan(&out.ID, &out.POIID, &out.LastOfPOI)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DeletedVisit{}, nil
 	}

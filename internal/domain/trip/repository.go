@@ -73,6 +73,11 @@ type TripStop struct {
 	// UserNote is the traveller's own note on the stop. It is server-owned:
 	// a whole-trip save keeps the stored note unless ChangeSource is "note".
 	UserNote string
+
+	// Locked is the traveller's wish that the stop keep its place when an
+	// order is suggested. Server-owned like UserNote: a whole-trip save
+	// keeps the stored value unless ChangeSource is "lock".
+	Locked bool
 }
 
 // TripDay is one day of a trip.
@@ -204,8 +209,9 @@ type Trip struct {
 
 	// What this save is, for the snapshot it writes and for the kept flag.
 	// ChangeSource is one of "chat", "editor", "restore", "rename",
-	// "assistant" or "note"; empty means "save". Only "chat" leaves a trip a
-	// draft; only "note" may change a stop's stored user note.
+	// "assistant", "note" or "lock"; empty means "save". Only "chat" leaves a
+	// trip a draft; only "note" may change a stop's stored user note, and
+	// only "lock" a stop's stored lock.
 	ChangeSource  string     `json:"-"`
 	ChangeSummary string     `json:"-"`
 	ActorID       *uuid.UUID `json:"-"`
@@ -613,6 +619,9 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	if err := carryUserNotes(ctx, tx, t, owned); err != nil {
 		return err
 	}
+	if err := carryStopLocks(ctx, tx, t, owned); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM trip_days WHERE trip_id = $1`, t.ID); err != nil {
 		return fmt.Errorf("clear days: %w", err)
 	}
@@ -890,6 +899,44 @@ func carryUserNotes(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID
 	return nil
 }
 
+// carryStopLocks keeps a stop's stored lock across a save, as carryUserNotes
+// keeps its note. The lock is server-owned: a client that predates it sends
+// none, and a save built from a proto never carries one, so a whole-trip save
+// must neither clear a lock nor set one. Only a save with ChangeSource "lock"
+// may change it. A stop is matched by an id the trip owned; a stop the save
+// brings in under any other id (a version restore's own stops) keeps the
+// value it came with.
+func carryStopLocks(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID]bool) error {
+	if t.ID == uuid.Nil || t.ChangeSource == "lock" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT s.id
+		FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
+		WHERE d.trip_id = $1 AND s.locked`, t.ID)
+	if err != nil {
+		return fmt.Errorf("stored stop locks: %w", err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("stored stop locks: %w", err)
+	}
+	stored := make(map[uuid.UUID]bool, len(locked))
+	for _, id := range locked {
+		stored[id] = true
+	}
+	for di := range t.Days {
+		for si := range t.Days[di].Stops {
+			s := &t.Days[di].Stops[si]
+			if !owned[s.ID] {
+				continue
+			}
+			s.Locked = stored[s.ID]
+		}
+	}
+	return nil
+}
+
 // finishedDays is when each finished day of a trip was finished, read before
 // SaveTrip replaces the days.
 func finishedDays(ctx context.Context, tx pgx.Tx, tripID uuid.UUID) (map[uuid.UUID]time.Time, error) {
@@ -985,10 +1032,10 @@ func insertDays(ctx context.Context, tx pgx.Tx, t *Trip, owned map[uuid.UUID]boo
 				return fmt.Errorf("marshal recommendation trace: %w", err)
 			}
 			stops.Queue(`
-				INSERT INTO trip_stops (id, day_id, poi_id, order_index, name, start_minute, duration_minutes, notes, booking_url, recommendation_trace, lat, lon, address, user_note)
-				VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+				INSERT INTO trip_stops (id, day_id, poi_id, order_index, name, start_minute, duration_minutes, notes, booking_url, recommendation_trace, lat, lon, address, user_note, locked)
+				VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
 				keepID(s.ID, owned), day.ID, s.POIID, s.OrderIndex, s.Name, s.StartMinute, s.DurationMinutes, s.Notes, s.BookingURL, traceJSON,
-				s.Lat, s.Lon, s.Address, s.UserNote)
+				s.Lat, s.Lon, s.Address, s.UserNote, s.Locked)
 		}
 	}
 	if stops.Len() == 0 {
@@ -1158,7 +1205,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 	stopRows, err := r.db.Query(ctx, `
 		SELECT s.id, s.day_id, s.poi_id, s.order_index, s.name, s.start_minute,
 		       s.duration_minutes, s.notes, s.booking_url, s.recommendation_trace,
-		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address, s.user_note
+		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address, s.user_note, s.locked
 		FROM trip_stops s
 		JOIN trip_days d ON d.id = s.day_id
 		LEFT JOIN trip_stop_marks m ON m.stop_id = s.id
@@ -1177,7 +1224,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 		)
 		if err := stopRows.Scan(&s.ID, &dayID, &s.POIID, &s.OrderIndex, &s.Name,
 			&s.StartMinute, &s.DurationMinutes, &s.Notes, &s.BookingURL, &traceJSON,
-			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address, &s.UserNote); err != nil {
+			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address, &s.UserNote, &s.Locked); err != nil {
 			return fmt.Errorf("scan stop: %w", err)
 		}
 		if len(traceJSON) > 0 && string(traceJSON) != "null" {

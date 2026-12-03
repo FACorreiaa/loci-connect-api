@@ -419,6 +419,11 @@ func (p *pgRepository) loadYearTrips(ctx context.Context, f *YearFacts, s yearSc
 	return rows.Err()
 }
 
+// loadYearPlaces reads the year's places from visits and from stops marked
+// done. A stop whose mark recorded a visit (user_visited_pois.trip_stop_id) is
+// read from the visit alone: the two rows are one event, and they can name
+// the city differently (the visit keeps the name the day had when the stop
+// was checked off), which would tally one place under two cities.
 func (p *pgRepository) loadYearPlaces(ctx context.Context, f *YearFacts, s yearScope, agg *cityAgg) error {
 	wideFrom, wideTo := s.from.AddDate(0, 0, -1), s.to.AddDate(0, 0, 1)
 	rows, err := p.pool.Query(ctx, `
@@ -435,7 +440,8 @@ func (p *pgRepository) loadYearPlaces(ctx context.Context, f *YearFacts, s yearS
 		JOIN trip_days d ON d.id = s.day_id
 		JOIN trips t ON t.id = m.trip_id
 		LEFT JOIN `+poiOn("s.poi_id")+`
-		WHERE t.user_id = $1 AND t.deleted_at IS NULL AND m.status = 2 AND m.marked_at >= $2 AND m.marked_at < $3`,
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL AND m.status = 2 AND m.marked_at >= $2 AND m.marked_at < $3
+		  AND NOT EXISTS (SELECT 1 FROM user_visited_pois sv WHERE sv.user_id = $1 AND sv.trip_stop_id = s.id)`,
 		f.UserID, wideFrom, wideTo)
 	if err != nil {
 		return fmt.Errorf("year recap places: %w", err)
