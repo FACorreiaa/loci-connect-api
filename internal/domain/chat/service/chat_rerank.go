@@ -33,6 +33,43 @@ func (l *ServiceImpl) rerankPOIs(ctx context.Context, userID uuid.UUID, pois []l
 	return rerankPOIsWithDependencies(ctx, userID, pois, l.prefVectors, ranker, l.embeddingService, l.logger)
 }
 
+// rankListsByTaste puts the lists a traveller picks from in order of taste and
+// leaves the plan alone. The plan's order is the route: the model was asked for
+// a sensible walking order, and sorting those stops by taste sends the
+// traveller back and forth across the city.
+func rankListsByTaste(
+	domain locitypes.DomainType,
+	data *locitypes.AiCityResponse,
+	rank func([]locitypes.POIDetailedInfo) []locitypes.POIDetailedInfo,
+) {
+	// Which list is the plan is itineraryPOIs' rule: the itinerary's own stops,
+	// or the general list when the turn produced none.
+	hasPlan := !isListDomain(domain)
+	hasItinerary := len(data.AIItineraryResponse.PointsOfInterest) > 0
+
+	if !hasPlan || hasItinerary {
+		data.PointsOfInterest = rank(data.PointsOfInterest)
+	}
+	if !hasPlan {
+		data.AIItineraryResponse.PointsOfInterest = rank(data.AIItineraryResponse.PointsOfInterest)
+	}
+	data.AIItineraryResponse.Restaurants = rank(data.AIItineraryResponse.Restaurants)
+	data.AIItineraryResponse.Bars = rank(data.AIItineraryResponse.Bars)
+	data.Activities = rank(data.Activities)
+}
+
+// isListDomain reports whether a turn answers with a list to choose from
+// rather than a plan to follow.
+func isListDomain(domain locitypes.DomainType) bool {
+	switch domain {
+	case locitypes.DomainAccommodation, locitypes.DomainDining, locitypes.DomainActivities,
+		locitypes.DomainNearby, locitypes.DomainGastronomy:
+		return true
+	default:
+		return false
+	}
+}
+
 func rerankPOIsWithDependencies(
 	ctx context.Context,
 	userID uuid.UUID,

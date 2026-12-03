@@ -712,11 +712,9 @@ func (l *ServiceImpl) persistResults(
 			data.PointsOfInterest...),
 			data.AIItineraryResponse.PointsOfInterest...))
 
-		data.PointsOfInterest = l.rerankPOIs(storageCtx, cc.UserID, data.PointsOfInterest)
-		data.AIItineraryResponse.PointsOfInterest = l.rerankPOIs(storageCtx, cc.UserID, data.AIItineraryResponse.PointsOfInterest)
-		data.AIItineraryResponse.Restaurants = l.rerankPOIs(storageCtx, cc.UserID, data.AIItineraryResponse.Restaurants)
-		data.AIItineraryResponse.Bars = l.rerankPOIs(storageCtx, cc.UserID, data.AIItineraryResponse.Bars)
-		data.Activities = l.rerankPOIs(storageCtx, cc.UserID, data.Activities)
+		rankListsByTaste(cc.Domain, data, func(pois []locitypes.POIDetailedInfo) []locitypes.POIDetailedInfo {
+			return l.rerankPOIs(storageCtx, cc.UserID, pois)
+		})
 	}
 
 	// Send domain-specific event with pre-parsed data
