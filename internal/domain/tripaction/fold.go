@@ -10,9 +10,9 @@ import (
 )
 
 // FoldName is the one way two place names are compared: lower-cased,
-// accents removed, punctuation turned to spaces, a leading "the " dropped,
-// inner spaces collapsed. "The Belém Tower" and "belem  tower" fold alike;
-// "Belém" and "Belém Tower" do not.
+// accents and apostrophes removed, other punctuation turned to spaces, a
+// leading "the " dropped, inner spaces collapsed. "The Belém Tower" and
+// "belem  tower" fold alike; "Belém" and "Belém Tower" do not.
 func FoldName(s string) string {
 	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
 	folded, _, err := transform.String(t, s)
@@ -20,10 +20,14 @@ func FoldName(s string) string {
 		// Only malformed input fails; the unfolded name is a stricter key.
 		folded = s
 	}
-	// Punctuation and symbols separate words: "Time Out Market, Lisboa"
-	// holds "time out market".
+	// An apostrophe is dropped ("Hell's" is "Hells"), so it never leaves a
+	// stray word behind ("Joe" is not in "Joe's Bar"). Other punctuation and
+	// symbols separate words: "Time Out Market, Lisboa" holds "time out market".
 	folded = strings.Map(func(r rune) rune {
-		if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		switch {
+		case r == '\'' || r == '\u2019' || r == '\u02bc':
+			return -1
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
 			return ' '
 		}
 		return r

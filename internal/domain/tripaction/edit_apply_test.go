@@ -515,3 +515,89 @@ func TestPlaceDayPrefersNonTravelDays(t *testing.T) {
 	require.Equal(t, travel, placeDay(tr, "", map[uuid.UUID]int{}).ID, "only travel days: the lightest of them")
 	require.Nil(t, placeDay(&trip.Trip{}, "", nil))
 }
+
+func moveReply(day int, name string, to int) string {
+	b, _ := json.Marshal(map[string]any{"actions": []map[string]any{{"kind": "move_stop", "day": day, "stop_name": name, "to_day": to}}})
+	return string(b)
+}
+
+// Several matches on the named day are a card: the rest of the trip is
+// consulted only when the named day has none, so a lone exact match on
+// another day never wins silently.
+func TestAmbiguousNamedDayNeverLooksTripWide(t *testing.T) {
+	for kind, reply := range map[string]string{
+		"remove": removeReply(1, "museum"),
+		"move":   moveReply(1, "museum", 3),
+	} {
+		t.Run(kind, func(t *testing.T) {
+			a := newApplyFixture(t, reply, []string{"National Tile Museum", "Museum of Art"}, []string{"Museum"}, nil)
+			res := a.edit(t)
+			require.Empty(t, a.plans.edits, "nothing written without a confirm")
+			require.Len(t, res.Proposals, 1)
+			require.Equal(t, a.plans.trips.t.Days[0].Stops[0].ID.String(), res.Proposals[0].Action.StopID,
+				"the card is about the named day")
+		})
+	}
+}
+
+// A stop on the named day that only holds the name is not sure when another
+// day has a stop of exactly that name: the card names the exact one.
+func TestHoldingMatchOnTheDayYieldsToAnExactOneElsewhere(t *testing.T) {
+	a := newApplyFixture(t, removeReply(1, "Museum"), []string{"National Tile Museum"}, []string{"Museum"})
+	res := a.edit(t)
+	require.Empty(t, a.plans.edits)
+	require.Len(t, res.Proposals, 1)
+	require.Equal(t, a.plans.trips.t.Days[1].Stops[0].ID.String(), res.Proposals[0].Action.StopID)
+}
+
+func TestApostropheMakesNoStrayWord(t *testing.T) {
+	a := newApplyFixture(t, removeReply(1, "Joe"), []string{"Joe's Bar"})
+	a.edit(t)
+	require.Empty(t, a.plans.edits, `"Joe" is not "Joe's Bar"`)
+}
+
+// A replace that is skipped (its place is already on the trip) leaves its
+// stop where it was, so a later add of that stop is skipped too.
+func TestSkippedReplaceKeepsItsStopOnTheTrip(t *testing.T) {
+	reply := `{"actions":[
+		{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"Belém Tower","named":true},
+		{"kind":"add_stop","day":2,"place":"Alfama","named":true}]}`
+	a := newApplyFixture(t, reply, []string{"Alfama"}, []string{"Belém Tower"})
+	a.finder.found["Belém Tower"] = places("Belém Tower")
+	a.finder.found["Alfama"] = places("Alfama")
+
+	res := a.edit(t)
+	require.Empty(t, a.plans.edits, "Alfama is written zero times")
+	require.ElementsMatch(t, []string{"Belém Tower", "Alfama"}, res.Skipped)
+}
+
+// An edit that becomes a card reserves neither its place nor its stop: a
+// sure edit of the same place or stop later in the batch still applies.
+func TestUnsureEditReservesNothing(t *testing.T) {
+	t.Run("its place", func(t *testing.T) {
+		reply := `{"actions":[
+			{"kind":"replace_stop","day":1,"stop_name":"Belém","place":"LX Factory","named":true},
+			{"kind":"add_stop","day":2,"place":"LX Factory","named":true}]}`
+		a := newApplyFixture(t, reply, []string{"Belém Tower", "Belém Tower Café"}, nil)
+		a.finder.found["LX Factory"] = places("LX Factory")
+
+		res := a.edit(t)
+		require.Len(t, a.plans.edits, 1)
+		require.Len(t, a.plans.edits[0].ops, 1)
+		require.Equal(t, trip.StopAdd, a.plans.edits[0].ops[0].Kind)
+		require.Len(t, res.Proposals, 1)
+		require.Equal(t, KindReplaceStop, res.Proposals[0].Action.Kind)
+	})
+	t.Run("its stop", func(t *testing.T) {
+		reply := `{"actions":[
+			{"kind":"remove_stop","day":1,"stop_name":"Belém"},
+			{"kind":"remove_stop","day":1,"stop_name":"Belem Tower"}]}`
+		a := newApplyFixture(t, reply, []string{"Belém Tower", "Belém Tower Café"})
+		tower := a.plans.trips.t.Days[0].Stops[0].ID
+
+		res := a.edit(t)
+		require.Len(t, a.plans.edits, 1)
+		require.Equal(t, tower, a.plans.edits[0].ops[0].StopID)
+		require.Len(t, res.Proposals, 1)
+	})
+}

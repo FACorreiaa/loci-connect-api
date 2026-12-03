@@ -17,6 +17,9 @@ func TestFoldName(t *testing.T) {
 	require.Equal(t, "", FoldName("  "))
 	require.Equal(t, "time out market lisboa", FoldName("Time Out Market, Lisboa"), "punctuation separates words")
 	require.Equal(t, FoldName("St. George's Castle"), FoldName("St George's Castle"))
+	for _, s := range []string{"Hell's Kitchen", "Hell’s Kitchen", "Hellʼs Kitchen"} {
+		require.Equal(t, FoldName("Hells Kitchen"), FoldName(s), "an apostrophe is dropped, not a word break: %s", s)
+	}
 }
 
 func TestPickNamed(t *testing.T) {
@@ -29,4 +32,6 @@ func TestPickNamed(t *testing.T) {
 	require.Equal(t, -1, pickNamed("", names), "no name names nothing")
 	require.Equal(t, -1, pickNamed("the", names))
 	require.Equal(t, 0, pickNamed("Time Out Market", []string{"Time Out Market, Lisboa"}))
+	require.Equal(t, -1, pickNamed("Joe", []string{"Joe's Bar"}), "no stray word from an apostrophe")
+	require.Equal(t, -1, pickNamed("Avenue", []string{"L'Avenue"}))
 }

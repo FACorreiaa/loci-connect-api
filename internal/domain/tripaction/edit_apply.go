@@ -206,31 +206,52 @@ func editTargets(t *trip.Trip, actions []Action) []editTarget {
 }
 
 // editStop is the stop an edit-mode remove, replace or move names, and
-// whether that is unsure, so not to be changed without a confirm. A stop matches when its
-// folded name is the asked name, or failing any such, holds it as whole
-// words. Exactly one match on the named day, else on the whole trip, is
-// sure. Several matches, or only stopNamed's looser match (the asked name
-// holding the stop's, say "Café A Brasileira" for a stop "Café"), give a stop
-// that is only offered as a card. No match at all gives nil.
+// whether that is unsure, so not to be changed without a confirm. A stop
+// matches when its folded name is the asked name (exact), or holds it as
+// whole words (holding).
+//
+// The named day decides when it has any match:
+//   - one exact match is sure;
+//   - one holding match is sure, unless another day has an exact match,
+//     which the card then names (as stopNamed would);
+//   - several matches are a card about the day's first, and the rest of
+//     the trip is never consulted.
+//
+// Only a named day with no match looks trip-wide: one match there (exact
+// first, else holding) is sure, several are a card. Failing all that,
+// stopNamed's looser match (the asked name holding the stop's, say "Café A
+// Brasileira" for a stop "Café") is a card. No match at all gives nil.
 func editStop(t *trip.Trip, day *trip.TripDay, name string) (*trip.TripStop, bool) {
 	want := FoldName(name)
 	if want == "" {
 		return nil, false
 	}
-	onDay := namedStops(stopsOf(day), want)
-	if len(onDay) == 1 {
-		return onDay[0], false
-	}
 	var all []*trip.TripStop
 	for i := range t.Days {
 		all = append(all, stopsOf(&t.Days[i])...)
 	}
-	switch m := namedStops(all, want); {
+	dayExact, dayHolding := matchStops(stopsOf(day), want)
+	tripExact, tripHolding := matchStops(all, want)
+	switch {
+	case len(dayExact) == 1:
+		return dayExact[0], false
+	case len(dayExact) > 1:
+		return dayExact[0], true
+	case len(dayHolding) == 1 && len(tripExact) > 0:
+		return tripExact[0], true
+	case len(dayHolding) == 1:
+		return dayHolding[0], false
+	case len(dayHolding) > 1:
+		return dayHolding[0], true
+	}
+	m := tripExact
+	if len(m) == 0 {
+		m = tripHolding
+	}
+	switch {
 	case len(m) == 1:
 		return m[0], false
-	case len(onDay) > 0:
-		return onDay[0], true
-	case len(m) > 0:
+	case len(m) > 1:
 		return m[0], true
 	}
 	if st := stopNamed(t, day, name); st != nil {
@@ -247,10 +268,9 @@ func stopsOf(d *trip.TripDay) []*trip.TripStop {
 	return out
 }
 
-// namedStops are the stops whose folded name is want, or, when none is, the
-// ones holding it as whole words.
-func namedStops(stops []*trip.TripStop, want string) []*trip.TripStop {
-	var exact, holding []*trip.TripStop
+// matchStops splits stops into those whose folded name is want and those
+// that only hold it as whole words.
+func matchStops(stops []*trip.TripStop, want string) (exact, holding []*trip.TripStop) {
 	for _, st := range stops {
 		got := FoldName(st.Name)
 		switch {
@@ -260,10 +280,7 @@ func namedStops(stops []*trip.TripStop, want string) []*trip.TripStop {
 			holding = append(holding, st)
 		}
 	}
-	if len(exact) > 0 {
-		return exact
-	}
-	return holding
+	return exact, holding
 }
 
 // findPlaces looks up every target's place, lookupParallel at a time. A
@@ -336,112 +353,150 @@ func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripS
 	return placeStop(found[i])
 }
 
-// placeEdits turns looked-up targets into edits, in order. A place already
-// on the trip is not added or swapped in, but named in skipped; the stops
-// this batch surely removes or replaces do not count as on the trip, so
-// "remove X, add X to day 3" moves X. A place the batch already writes is
-// dropped, a day-less add is placed, and a stop is edited at most once.
+// placeEdits turns looked-up targets into edits, kept in the order asked.
+// Removes, replaces and moves are decided first, then adds, so an add knows
+// which stops the batch really takes off the trip: "remove X, add X to day
+// 3" moves X, while a replace that is skipped leaves its stop on the trip. A
+// place already on the trip is not added or swapped in but named in
+// skipped; a place the batch already writes is dropped; a stop is changed at
+// most once. An unsure edit (a card) reserves neither its place nor its stop.
 func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
-	leaving, seen := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
-	for _, e := range targets {
-		if e.stop == nil || seen[e.stop.ID] {
+	b := &editBatch{
+		t: t, onTrip: newPlaceSet(), adding: newPlaceSet(), pending: map[uuid.UUID]int{},
+		touched: map[uuid.UUID]bool{}, carded: map[uuid.UUID]bool{},
+	}
+	decided := make([]*stopEdit, len(targets))
+	leaving := map[uuid.UUID]bool{}
+	b.onTripExcept(leaving)
+	for i, e := range targets {
+		if e.a.Kind == KindAddStop {
 			continue
 		}
-		seen[e.stop.ID] = true
-		if !e.unsure && (e.a.Kind == KindRemoveStop || (e.a.Kind == KindReplaceStop && e.place != nil)) {
-			leaving[e.stop.ID] = true
+		if decided[i] = b.change(e); decided[i] != nil && !decided[i].unsure && decided[i].op.Kind != trip.StopMoveOp {
+			leaving[decided[i].op.StopID] = true
 		}
 	}
-	onTrip, adding := newPlaceSet(), newPlaceSet()
-	for _, d := range t.Days {
+	b.onTripExcept(leaving)
+	for i, e := range targets {
+		if e.a.Kind == KindAddStop {
+			decided[i] = b.add(e)
+		}
+	}
+	edits := make([]stopEdit, 0, len(targets))
+	for _, e := range decided {
+		if e != nil {
+			edits = append(edits, *e)
+		}
+	}
+	return edits, b.skipped
+}
+
+// editBatch is placeEdits' state while it decides a batch.
+type editBatch struct {
+	t       *trip.Trip
+	onTrip  placeSet          // places on the trip, less what the batch takes off
+	adding  placeSet          // places the batch writes
+	pending map[uuid.UUID]int // adds placed per day
+	touched map[uuid.UUID]bool
+	carded  map[uuid.UUID]bool // stops an unsure edit already offers a card on
+	skipped []string
+}
+
+func (b *editBatch) onTripExcept(leaving map[uuid.UUID]bool) {
+	b.onTrip = newPlaceSet()
+	for _, d := range b.t.Days {
 		for i := range d.Stops {
 			if !leaving[d.Stops[i].ID] {
-				onTrip.add(&d.Stops[i])
+				b.onTrip.add(&d.Stops[i])
 			}
 		}
 	}
-	pending := map[uuid.UUID]int{}
-	touched := map[uuid.UUID]bool{}
-	var (
-		edits   []stopEdit
-		skipped []string
-	)
-	// fresh reports whether place may be written: not already written by the
-	// batch, and not on the trip (then it is named in skipped, once).
-	fresh := func(place *trip.TripStop) bool {
-		if place == nil || adding.holds(place) {
-			return false
-		}
-		if onTrip.holds(place) {
-			skipped = append(skipped, place.Name)
-			adding.add(place)
-			return false
-		}
-		return true
+}
+
+// fresh reports whether place may be written: not already written by the
+// batch, and not on the trip (then it is named in skipped, once).
+func (b *editBatch) fresh(place *trip.TripStop) bool {
+	if place == nil || b.adding.holds(place) {
+		return false
 	}
-	for _, e := range targets {
-		a := e.a
-		var (
-			op    trip.StopOp
-			onDay uuid.UUID
-		)
-		switch a.Kind {
-		case KindAddStop:
-			if !fresh(e.place) {
-				continue
-			}
-			day := e.day
-			if day == nil {
-				city := ""
-				if len(t.Cities) > 1 {
-					city = e.city
-				}
-				if day = placeDay(t, city, pending); day == nil {
-					continue
-				}
-			}
-			a.DayID, a.Stop = day.ID.String(), e.place
-			op, onDay = trip.StopOp{Kind: trip.StopAdd, DayID: day.ID, Stop: *e.place}, day.ID
-		default:
-			if touched[e.stop.ID] {
-				continue
-			}
-			a.StopID = e.stop.ID.String()
-			op = trip.StopOp{StopID: e.stop.ID}
-			switch a.Kind {
-			case KindRemoveStop:
-				op.Kind = trip.StopRemove
-			case KindReplaceStop:
-				if !fresh(e.place) {
-					continue
-				}
-				_, on := trip.FindStop(t, e.stop.ID)
-				a.Stop = e.place
-				op.Kind, op.Stop, onDay = trip.StopReplace, *e.place, on.ID
-			case KindMoveStop:
-				to := dayNumbered(t, a.ToDay)
-				if to == nil {
-					continue
-				}
-				a.ToDayID, a.ToIndex = to.ID.String(), len(to.Stops)
-				op.Kind, op.ToDayID, op.ToIndex = trip.StopMoveOp, to.ID, a.ToIndex
-			}
-		}
-		summary, err := checkStopEdit(a, t)
-		if err != nil {
-			continue
-		}
-		if op.Kind == trip.StopAdd {
-			pending[op.DayID]++
-		} else {
-			touched[op.StopID] = true
-		}
-		if op.Kind == trip.StopAdd || op.Kind == trip.StopReplace {
-			adding.add(e.place)
-		}
-		edits = append(edits, stopEdit{a: a, op: op, summary: summary, onDay: onDay, unsure: e.unsure})
+	if b.onTrip.holds(place) {
+		b.skipped = append(b.skipped, place.Name)
+		b.adding.add(place)
+		return false
 	}
-	return edits, skipped
+	return true
+}
+
+// change decides a remove, replace or move.
+func (b *editBatch) change(e editTarget) *stopEdit {
+	id := e.stop.ID
+	if b.touched[id] || (e.unsure && b.carded[id]) {
+		return nil
+	}
+	a := e.a
+	a.StopID = id.String()
+	op := trip.StopOp{StopID: id}
+	var onDay uuid.UUID
+	switch a.Kind {
+	case KindRemoveStop:
+		op.Kind = trip.StopRemove
+	case KindReplaceStop:
+		if !b.fresh(e.place) {
+			return nil
+		}
+		_, on := trip.FindStop(b.t, id)
+		a.Stop = e.place
+		op.Kind, op.Stop, onDay = trip.StopReplace, *e.place, on.ID
+	case KindMoveStop:
+		to := dayNumbered(b.t, a.ToDay)
+		if to == nil {
+			return nil
+		}
+		a.ToDayID, a.ToIndex = to.ID.String(), len(to.Stops)
+		op.Kind, op.ToDayID, op.ToIndex = trip.StopMoveOp, to.ID, a.ToIndex
+	default:
+		return nil
+	}
+	summary, err := checkStopEdit(a, b.t)
+	if err != nil {
+		return nil
+	}
+	if e.unsure {
+		b.carded[id] = true
+	} else {
+		b.touched[id] = true
+		if op.Kind == trip.StopReplace {
+			b.adding.add(e.place)
+		}
+	}
+	return &stopEdit{a: a, op: op, summary: summary, onDay: onDay, unsure: e.unsure}
+}
+
+// add decides an add, placing a day-less one.
+func (b *editBatch) add(e editTarget) *stopEdit {
+	if !b.fresh(e.place) {
+		return nil
+	}
+	day := e.day
+	if day == nil {
+		city := ""
+		if len(b.t.Cities) > 1 {
+			city = e.city
+		}
+		if day = placeDay(b.t, city, b.pending); day == nil {
+			return nil
+		}
+	}
+	a := e.a
+	a.DayID, a.Stop = day.ID.String(), e.place
+	summary, err := checkStopEdit(a, b.t)
+	if err != nil {
+		return nil
+	}
+	b.pending[day.ID]++
+	b.adding.add(e.place)
+	op := trip.StopOp{Kind: trip.StopAdd, DayID: day.ID, Stop: *e.place}
+	return &stopEdit{a: a, op: op, summary: summary, onDay: day.ID}
 }
 
 // placeDay is the day a day-less add goes on: the one with the fewest
