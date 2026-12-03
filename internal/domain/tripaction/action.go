@@ -238,6 +238,7 @@ const maxPassengers = 9
 // model's output is a suggestion, and the rules here are the same ones
 // trip.Service enforces when the traveller confirms.
 func normalize(a Action, cities []string) (Action, error) {
+	a.Named = false // only edit-mode add and replace carry it (normalizeStopEditIn)
 	switch a.Kind {
 	case KindSetDates:
 		start, err := time.Parse(time.DateOnly, a.StartDate)

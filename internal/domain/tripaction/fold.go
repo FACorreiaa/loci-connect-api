@@ -1,0 +1,51 @@
+package tripaction
+
+import (
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
+	"golang.org/x/text/unicode/norm"
+)
+
+// FoldName is the one way two place names are compared: lower-cased,
+// accents removed, a leading "the " dropped, inner spaces collapsed. "The
+// Belém Tower" and "belem  tower" fold alike; "Belém" and "Belém Tower" do
+// not.
+func FoldName(s string) string {
+	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+	folded, _, err := transform.String(t, s)
+	if err != nil {
+		// Only malformed input fails; the unfolded name is a stricter key.
+		folded = s
+	}
+	words := strings.Fields(strings.ToLower(folded))
+	if len(words) > 1 && words[0] == "the" {
+		words = words[1:]
+	}
+	return strings.Join(words, " ")
+}
+
+// pickNamed is pickSpot for a named place: exact, then contains, never
+// "first". A wrong place written silently is worse than none, so a result
+// only counts when its folded name is the query's, or holds the query as
+// whole words ("Time Out Market" in "Time Out Market Lisboa", never "Belem"
+// in "Belemville"). -1 when no result is the place.
+func pickNamed(query string, names []string) int {
+	want := FoldName(query)
+	if want == "" || want == "the" {
+		return -1
+	}
+	contains := -1
+	for i, name := range names {
+		got := FoldName(name)
+		if got == want {
+			return i
+		}
+		if contains < 0 && strings.Contains(" "+got+" ", " "+want+" ") {
+			contains = i
+		}
+	}
+	return contains
+}

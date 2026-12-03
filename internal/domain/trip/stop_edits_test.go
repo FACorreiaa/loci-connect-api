@@ -270,3 +270,20 @@ func TestEditStopsLaterOpsSeeEarlierOnes(t *testing.T) {
 	require.NotNil(t, got.ActorID)
 	require.Equal(t, actor, *got.ActorID)
 }
+
+// A nil stop id names no stop the trip has, but it does name a stop added
+// earlier in the same batch, whose id is nil until it is saved.
+func TestEditStopsRefusesANilStopID(t *testing.T) {
+	for _, kind := range []StopOpKind{StopRemove, StopReplace, StopMoveOp} {
+		svc, mem, uid, tid := newServiceFixture()
+		day1 := uuid.New()
+		mem.trip.Days = []TripDay{{ID: day1, DayNumber: 1}}
+		ops := []StopOp{
+			{Kind: StopAdd, DayID: day1, Stop: TripStop{Name: "B"}},
+			{Kind: kind, Stop: TripStop{Name: "C"}, ToDayID: day1},
+		}
+		_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: "ai_edit"}, ops)
+		require.ErrorIs(t, err, ErrInvalidEdit, "kind %d", kind)
+		require.Zero(t, mem.saves)
+	}
+}

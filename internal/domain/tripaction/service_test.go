@@ -65,6 +65,7 @@ func (f *fakeTrips) GetTrip(_ context.Context, id, userID uuid.UUID) (*trip.Trip
 type fakePlans struct {
 	trips   *fakeTrips
 	applied []string
+	edits   []editCall
 	fail    error
 }
 
@@ -113,7 +114,81 @@ func (f *fakePlans) MoveStop(_ context.Context, _, _ uuid.UUID, base int64, _, _
 	return f.bump(base, fmt.Sprintf("move_stop:%d", to))
 }
 
+// editCall is one EditStops the fake saw.
+type editCall struct {
+	base int64
+	meta trip.EditMeta
+	ops  []trip.StopOp
+}
+
+// EditStops applies ops to a copy of the trip's days, minting a new id for
+// every stop it adds or swaps in, as the repository does on save: an id the
+// caller put on an op's stop never comes back.
 func (f *fakePlans) EditStops(_ context.Context, _, _ uuid.UUID, base int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error) {
+	f.edits = append(f.edits, editCall{base: base, meta: meta, ops: ops})
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	if f.trips.t.Version != base {
+		return nil, trip.ErrVersionConflict
+	}
+	days := make([]trip.TripDay, len(f.trips.t.Days))
+	for i, d := range f.trips.t.Days {
+		d.Stops = append([]trip.TripStop(nil), d.Stops...)
+		days[i] = d
+	}
+	dayAt := func(id uuid.UUID) int {
+		for i := range days {
+			if days[i].ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	stopAt := func(id uuid.UUID) (int, int) {
+		for di := range days {
+			for si := range days[di].Stops {
+				if days[di].Stops[si].ID == id {
+					return di, si
+				}
+			}
+		}
+		return -1, -1
+	}
+	for _, op := range ops {
+		switch op.Kind {
+		case trip.StopAdd:
+			di := dayAt(op.DayID)
+			if di < 0 {
+				return nil, trip.ErrDayNotFound
+			}
+			st := op.Stop
+			st.ID = uuid.New()
+			days[di].Stops = append(days[di].Stops, st)
+		case trip.StopRemove, trip.StopReplace, trip.StopMoveOp:
+			di, si := stopAt(op.StopID)
+			if di < 0 {
+				return nil, trip.ErrStopNotFound
+			}
+			switch op.Kind {
+			case trip.StopReplace:
+				st := op.Stop
+				st.ID = uuid.New()
+				days[di].Stops[si] = st
+			default:
+				moved := days[di].Stops[si]
+				days[di].Stops = append(days[di].Stops[:si], days[di].Stops[si+1:]...)
+				if op.Kind == trip.StopMoveOp {
+					to := dayAt(op.ToDayID)
+					if to < 0 {
+						return nil, trip.ErrDayNotFound
+					}
+					days[to].Stops = append(days[to].Stops, moved)
+				}
+			}
+		}
+	}
+	f.trips.t.Days = days
 	return f.bump(base, fmt.Sprintf("edit_stops:%s:%d", meta.Source, len(ops)))
 }
 

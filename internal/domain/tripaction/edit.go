@@ -40,7 +40,7 @@ type EditResult struct {
 	ChangedStopIDs []uuid.UUID
 	Summary        string
 	Unresolved     []Unresolved
-	Skipped        []string // places already on the trip (Task 12)
+	Skipped        []string // places already on the trip, not added again
 	Proposals      []Proposal
 	AwaitsOwner    bool
 	Replayed       bool
@@ -59,9 +59,12 @@ func (r *EditResult) Empty() bool {
 }
 
 // Edit decides what a trip-bound message asks for, charges one edit unit for
-// the turn, then stores one card per change. A turn that asks for nothing,
-// or whose changes cannot be found, costs nothing. Once one card is stored
-// the turn is answered with the cards stored, even if a later write fails.
+// the turn, then makes the changes: as cards, or, for the trip's owner in
+// edit mode with AutoApply, its stop edits written as one trip version (see
+// planEdit). A turn that asks for nothing, or whose changes cannot be found,
+// costs nothing. Once the trip is written, a place is found already on it,
+// or one card is stored, the turn is answered and keeps its unit, even if a
+// later card fails to store.
 func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error) {
 	t, owner, err := s.proposer(ctx, req.UserID, req.TripID)
 	if err != nil || t == nil {
@@ -78,7 +81,7 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 			return nil, err
 		}
 		if !ok {
-			return s.replay(ctx, req, prior), nil
+			return s.replay(ctx, req, prior, t, owner), nil
 		}
 		claimed = true
 	}
@@ -89,6 +92,7 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	}
 
 	snap := snapshotOf(t, s.d.Now())
+	snap.EditMode = req.EditMode
 	actions := req.Actions
 	if actions != nil {
 		actions = vetActions(actions, snap)
@@ -110,26 +114,37 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 		return nil, err
 	}
 
-	proposals := s.resolveActions(ctx, req.UserID, t, owner, req.SessionID, actions)
-	if len(proposals) == 0 {
+	plan := s.planEdit(ctx, req, t, owner, actions)
+	if plan.empty() {
 		s.d.Meter.Refund(bg, req.UserID, UnitEdit)
 		release()
 		return res, nil
 	}
+	if err := s.writeEdits(ctx, req, t, &plan, res); err != nil {
+		s.d.Meter.Refund(bg, req.UserID, UnitEdit)
+		release()
+		return nil, err
+	}
+	res.Skipped, res.Summary = plan.skipped, plan.summary()
+	// A written trip or a skipped place is already an answer; from here on
+	// the unit is kept and a re-send replays.
+	answered := res.Trip != nil || len(res.Skipped) > 0
 
+	proposals := plan.cards
 	stored := proposals[:0:0]
 	for i := range proposals {
 		if err := s.d.Store.Create(ctx, &proposals[i]); err != nil {
-			if len(stored) == 0 {
+			if len(stored) == 0 && !answered {
 				s.d.Meter.Refund(bg, req.UserID, UnitEdit)
 				release()
 				return nil, err
 			}
-			// Some cards exist: the turn is answered with them. It keeps its
-			// unit and a re-send replays them; an error here would make the
-			// chat charge a search on top.
-			s.d.Logger.WarnContext(ctx, "trip edit: storing a card failed; answering with the cards stored",
-				slog.Int("stored", len(stored)), slog.Int("proposed", len(proposals)), slog.Any("error", err))
+			// The turn is answered with what it did. It keeps its unit and a
+			// re-send replays it; an error here would make the chat charge a
+			// search on top.
+			s.d.Logger.WarnContext(ctx, "trip edit: storing a card failed; answering with what was done",
+				slog.Int("stored", len(stored)), slog.Int("proposed", len(proposals)),
+				slog.Bool("written", res.Trip != nil), slog.Any("error", err))
 			break
 		}
 		stored = append(stored, proposals[i])
@@ -164,9 +179,11 @@ func (s *Service) finish(ctx context.Context, req EditRequest, res *EditResult, 
 // replay answers a re-sent turn from its record: no unit, no model. A
 // record for another trip replays as nothing written; an unfinished one is
 // in flight (EditLog.Claim takes it over once it is old enough to have been
-// abandoned).
-func (s *Service) replay(ctx context.Context, req EditRequest, prior *EditRecord) *EditResult {
-	res := &EditResult{TripID: req.TripID, Replayed: true}
+// abandoned). A turn that wrote the trip replays with t, the trip as it is
+// now. The record keeps no stop ids, summary or skipped places, so a replay
+// carries none.
+func (s *Service) replay(ctx context.Context, req EditRequest, prior *EditRecord, t *trip.Trip, owner bool) *EditResult {
+	res := &EditResult{TripID: req.TripID, Replayed: true, AwaitsOwner: !owner}
 	if prior == nil || prior.TripID != req.TripID {
 		return res
 	}
@@ -175,6 +192,9 @@ func (s *Service) replay(ctx context.Context, req EditRequest, prior *EditRecord
 		return res
 	}
 	res.PriorVersion, res.AppliedVersion = prior.PriorVersion, prior.AppliedVersion
+	if prior.AppliedVersion != prior.PriorVersion {
+		res.Trip = t
+	}
 	for _, id := range prior.ProposalIDs {
 		p, err := s.d.Store.Get(ctx, id, req.UserID)
 		if err == nil && p != nil && p.Status == StatusPending {

@@ -216,9 +216,20 @@ type EditMeta struct {
 
 // EditStops applies ops in order as one version and one snapshot, or none of
 // them. A later op sees what the earlier ones did.
+//
+// The id a caller puts on an added stop is not kept: the repository picks new
+// ids for new stops when it saves. Aiming a later op at a stop the batch adds
+// works only in memory, through that id; read new ids off the returned trip.
+// A remove, replace or move must name its stop, so a nil StopID (which would
+// hit an added stop left without an id) is refused.
 func (s *Service) EditStops(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, meta EditMeta, ops []StopOp) (*Trip, error) {
 	if len(ops) == 0 {
 		return nil, invalid("no stop edits")
+	}
+	for _, op := range ops {
+		if op.Kind != StopAdd && op.StopID == uuid.Nil {
+			return nil, invalid("a stop edit needs the stop's id")
+		}
 	}
 	return s.editDays(ctx, userID, tripID, baseVersion, func(t *Trip) error {
 		for _, op := range ops {

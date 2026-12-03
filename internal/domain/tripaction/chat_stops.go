@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
+	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
 
 // resolveStopEdit turns an extracted stop edit (day numbers, a stop's name,
@@ -73,12 +74,16 @@ func (s *Service) lookUpStop(ctx context.Context, query, city string) (*trip.Tri
 	if i < 0 {
 		return nil, false
 	}
-	f := found[i]
+	return placeStop(found[i]), true
+}
+
+// placeStop is a found place as a new stop.
+func placeStop(f locitypes.POIDetailedInfo) *trip.TripStop {
 	stop := &trip.TripStop{Name: f.Name, Notes: firstNonEmpty(f.DescriptionPOI, f.Description, "Suggested in chat")}
 	if f.ID != uuid.Nil {
 		stop.POIID = f.ID.String()
 	}
-	return stop, true
+	return stop
 }
 
 // pickSpot is which search result a message meant, or -1 when none has a

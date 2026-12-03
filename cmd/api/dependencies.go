@@ -1292,6 +1292,7 @@ func (d *Dependencies) initHandlers() error {
 				Plans:     d.TripService,
 				Hotels:    d.POISvc,
 				Spots:     d.POISvc,
+				Finder:    d.POISvc,
 				Places:    newForwardGeocoder(d.AppCache),
 				Regen:     chatImpl,
 				Sessions:  d.ChatRepo,

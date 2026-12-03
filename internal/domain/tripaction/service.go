@@ -81,6 +81,7 @@ type Deps struct {
 	Hotels   Hotels
 	Places   geocode.Forward
 	Spots    Spots
+	Finder   Finder // stored places only, for edit mode; nil finds nothing
 	Regen    Regenerator
 	Sessions Sessions
 	// Planning together; all optional. Without Members and Board a proposal
@@ -168,10 +169,7 @@ func (s *Service) resolveActions(ctx context.Context, userID uuid.UUID, t *trip.
 	now := s.d.Now()
 	sessionID = s.ownedSession(ctx, userID, sessionID)
 
-	ttl := proposalTTL
-	if !owner {
-		ttl = memberProposalTTL
-	}
+	ttl := cardTTL(owner)
 	out := make([]Proposal, 0, len(actions))
 	for _, a := range actions {
 		// A multi-city trip cannot be re-planned from chat yet; a card that
@@ -199,6 +197,15 @@ func (s *Service) resolveActions(ctx context.Context, userID uuid.UUID, t *trip.
 	return out
 }
 
+// cardTTL is how long a card stays open: a co-planner's suggestion waits
+// for the owner longer.
+func cardTTL(owner bool) time.Duration {
+	if owner {
+		return proposalTTL
+	}
+	return memberProposalTTL
+}
+
 // proposer is the trip a chat message may propose changes to, and whether
 // the caller owns it. A nil trip and nil error means they may not (a viewer).
 // Without planning together only the owner's own trips load.
@@ -218,17 +225,24 @@ func (s *Service) proposer(ctx context.Context, userID, tripID uuid.UUID) (*trip
 }
 
 func snapshotOf(t *trip.Trip, now time.Time) Snapshot {
-	snap := Snapshot{Days: len(t.Days), Today: now, Itinerary: itinerary(t)}
-	for _, c := range t.Cities {
-		snap.Cities = append(snap.Cities, c.CityName)
-	}
-	if len(snap.Cities) == 0 && t.CityName != "" {
-		snap.Cities = []string{t.CityName}
-	}
+	snap := Snapshot{Days: len(t.Days), Today: now, Itinerary: itinerary(t), Cities: tripCities(t)}
 	if t.StartDate != nil && t.EndDate != nil {
 		snap.StartDate, snap.EndDate = t.StartDate.Format(time.DateOnly), t.EndDate.Format(time.DateOnly)
 	}
 	return snap
+}
+
+// tripCities are the trip's cities in trip order; a one-city trip without
+// city rows is its own city.
+func tripCities(t *trip.Trip) []string {
+	var cities []string
+	for _, c := range t.Cities {
+		cities = append(cities, c.CityName)
+	}
+	if len(cities) == 0 && t.CityName != "" {
+		cities = []string{t.CityName}
+	}
+	return cities
 }
 
 // itinerary lists the trip's stops by day for the extractor.
