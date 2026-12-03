@@ -51,7 +51,8 @@ func (r *EditResult) Empty() bool {
 
 // Edit decides what a trip-bound message asks for, charges one edit unit for
 // the turn, then stores one card per change. A turn that asks for nothing,
-// or whose changes cannot be found, costs nothing.
+// or whose changes cannot be found, costs nothing. Once one card is stored
+// the turn is answered with the cards stored, even if a later write fails.
 func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error) {
 	t, owner, err := s.proposer(ctx, req.UserID, req.TripID)
 	if err != nil || t == nil {
@@ -115,13 +116,21 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 				release()
 				return nil, err
 			}
-			// Some cards exist: the turn keeps its unit, and a re-send replays them.
-			s.finish(bg, req, res, stored)
-			return nil, err
+			// Some cards exist: the turn is answered with them. It keeps its
+			// unit and a re-send replays them; an error here would make the
+			// chat charge a search on top.
+			s.d.Logger.WarnContext(ctx, "trip edit: storing a card failed; answering with the cards stored",
+				slog.Int("stored", len(stored)), slog.Int("proposed", len(proposals)), slog.Any("error", err))
+			break
 		}
 		stored = append(stored, proposals[i])
 	}
-	s.proposed(ctx, req.UserID, t, owner, stored)
+	// A deadline may have landed between two writes: the owner still hears.
+	notifyCtx := ctx
+	if ctx.Err() != nil {
+		notifyCtx = bg
+	}
+	s.proposed(notifyCtx, req.UserID, t, owner, stored)
 	s.finish(bg, req, res, stored)
 	res.Proposals = stored
 	return res, nil

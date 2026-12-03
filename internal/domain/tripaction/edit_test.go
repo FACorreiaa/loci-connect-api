@@ -270,3 +270,77 @@ func TestEditViewerGetsAnEmptyResult(t *testing.T) {
 	require.True(t, res.Empty())
 	require.Empty(t, llm.prompts)
 }
+
+// failNthStore fails the nth Create, running onFail first (a deadline landing
+// between two card writes cancels the context, then the write fails).
+type failNthStore struct {
+	Store
+	n, creates int
+	onFail     func()
+}
+
+func (s *failNthStore) Create(ctx context.Context, p *Proposal) error {
+	s.creates++
+	if s.creates == s.n {
+		if s.onFail != nil {
+			s.onFail()
+		}
+		return errors.New("store down")
+	}
+	return s.Store.Create(ctx, p)
+}
+
+// ctxNotify records whether the push went out on a live context.
+type ctxNotify struct {
+	*fakeNotify
+	deadCtx bool
+}
+
+func (n *ctxNotify) TripChanged(ctx context.Context, to []uuid.UUID, tripID uuid.UUID, title, body string) {
+	if ctx.Err() != nil {
+		n.deadCtx = true
+	}
+	n.fakeNotify.TripChanged(ctx, to, tripID, title, body)
+}
+
+// Once a card is stored the turn has been answered: it keeps its one unit,
+// tells the owner about what was stored, and a re-send replays it. Never an
+// error, which would make the chat charge a search on top.
+func TestEditPartialStoreAnswersWithTheStoredCards(t *testing.T) {
+	for name, deadline := range map[string]bool{"store error": false, "deadline between writes": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newTogether(t)
+			llm, _ := g.chat(twoStops)
+			m := newCountingMeter()
+			log := newMemEditLog()
+			notify := &ctxNotify{fakeNotify: g.notify}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			store := &failNthStore{Store: g.store, n: 2}
+			if deadline {
+				store.onFail = cancel
+			}
+			g.svc.d.Meter, g.svc.d.EditLog, g.svc.d.Store, g.svc.d.Notify = m, log, store, notify
+
+			req := EditRequest{UserID: g.co, TripID: g.tid, Message: "x", RequestID: "r1"}
+			res, err := g.svc.Edit(ctx, req)
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Len(t, res.Proposals, 1)
+			require.False(t, res.Empty())
+			require.Equal(t, 1, m.spends[UnitEdit])
+			require.Zero(t, m.refunds[UnitEdit], "the stored card keeps the unit")
+			require.Len(t, notify.sent, 1, "the owner hears about the stored card")
+			require.NotContains(t, notify.sent[0].body, "more", "one card, not two")
+			require.False(t, notify.deadCtx, "the push survives the deadline")
+
+			again, err := g.svc.Edit(context.Background(), req)
+			require.NoError(t, err)
+			require.True(t, again.Replayed)
+			require.Len(t, again.Proposals, 1)
+			require.Equal(t, res.Proposals[0].ID, again.Proposals[0].ID)
+			require.Len(t, llm.prompts, 1, "the re-send ran no model")
+			require.Equal(t, 1, m.spends[UnitEdit])
+		})
+	}
+}
