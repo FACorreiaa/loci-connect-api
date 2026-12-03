@@ -150,6 +150,20 @@ func (s *Service) ProposeActions(ctx context.Context, userID, tripID, sessionID 
 // storeActions turns vetted actions into stored proposals on t and tells the
 // owner about a co-planner's.
 func (s *Service) storeActions(ctx context.Context, userID uuid.UUID, t *trip.Trip, owner bool, sessionID uuid.UUID, actions []Action) ([]Proposal, error) {
+	out := s.resolveActions(ctx, userID, t, owner, sessionID, actions)
+	for i := range out {
+		if err := s.d.Store.Create(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	s.proposed(ctx, userID, t, owner, out)
+	return out, nil
+}
+
+// resolveActions does every lookup and check for vetted actions and returns
+// the proposals they become, unsaved. An action that cannot be offered is
+// left out.
+func (s *Service) resolveActions(ctx context.Context, userID uuid.UUID, t *trip.Trip, owner bool, sessionID uuid.UUID, actions []Action) []Proposal {
 	now := s.d.Now()
 	sessionID = s.ownedSession(ctx, userID, sessionID)
 
@@ -179,13 +193,9 @@ func (s *Service) storeActions(ctx context.Context, userID uuid.UUID, t *trip.Tr
 		} else {
 			s.resolve(ctx, userID, &p)
 		}
-		if err := s.d.Store.Create(ctx, &p); err != nil {
-			return nil, err
-		}
 		out = append(out, p)
 	}
-	s.proposed(ctx, userID, t, owner, out)
-	return out, nil
+	return out
 }
 
 // proposer is the trip a chat message may propose changes to, and whether
