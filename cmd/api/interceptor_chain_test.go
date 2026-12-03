@@ -17,8 +17,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// fullRunStore always reports the caller at capacity, so the chain-order
-// test below can prove a capped request never reaches ConsumeQuota.
+// fullRunStore always reports the caller at capacity, so the run-cap
+// refusal test below can prove a capped StreamChat costs no search.
 type fullRunStore struct{ runs.Store }
 
 func (fullRunStore) Reserve(context.Context, uuid.UUID) (uuid.UUID, error) {

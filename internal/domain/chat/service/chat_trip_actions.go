@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"google.golang.org/genai"
 
@@ -46,14 +47,19 @@ func (a actionLLM) GenerateText(ctx context.Context, prompt string) (string, err
 // can shorten it.
 var proposeTimeout = 20 * time.Second
 
+// inFlightMessage is shown to the client verbatim, hence a capitalized
+// sentence rather than a Go error string.
+const inFlightMessage = "Still working on your last message. Try again in a moment."
+
 // RouteTripTurn decides, before anything is charged, whether a turn is
 // answered as an edit of its bound trip. Handled means it was: one
 // action_proposal event per card, then completion, for the handler to send.
 // Otherwise the turn is a search.
 //
 // Edit owns the edit unit (spent and refunded there), so the only errors that
-// come back are a cap refusal (*tripaction.LimitError) and a service built
-// without a meter (tripaction.ErrNoMeter). Any other trouble answers the turn
+// come back are a cap refusal (*tripaction.LimitError), a service built
+// without a meter (tripaction.ErrNoMeter), and a re-send whose first attempt
+// is still in flight (connect.CodeAborted). Any other trouble answers the turn
 // as usual: extraction trouble never costs the traveller their answer.
 func (l *ServiceImpl) RouteTripTurn(cc common.ChatContext) (common.TripTurn, error) {
 	// A resume was routed the first time (its cards stand), "Search instead"
@@ -76,6 +82,10 @@ func (l *ServiceImpl) RouteTripTurn(cc common.ChatContext) (common.TripTurn, err
 		return common.TripTurn{}, nil
 	case res.Empty():
 		return common.TripTurn{}, nil
+	case res.InFlight:
+		// The first attempt is still running (or was abandoned, which the
+		// edit log heals after two minutes): never a blank turn, never a search.
+		return common.TripTurn{}, connect.NewError(connect.CodeAborted, fmt.Errorf("%s", inFlightMessage))
 	}
 	turn := common.TripTurn{Handled: true}
 	for _, p := range res.Proposals {

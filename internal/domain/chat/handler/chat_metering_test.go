@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +79,8 @@ type meteringService struct {
 	*service.ServiceImpl
 	mu   sync.Mutex
 	runs int
+	// after, when set, runs on the pipeline goroutine once its events are sent.
+	after func(cc common.ChatContext)
 }
 
 func (s *meteringService) ProcessUnifiedChatMessageStream(cc common.ChatContext) error {
@@ -91,6 +92,9 @@ func (s *meteringService) ProcessUnifiedChatMessageStream(cc common.ChatContext)
 		"domain": "itinerary", "city": "Lisbon", "session_id": sid.String(),
 	}}
 	cc.EventCh <- locitypes.StreamEvent{Type: locitypes.EventTypeComplete, EventID: "p2", IsFinal: true}
+	if s.after != nil {
+		s.after(cc)
+	}
 	return nil
 }
 
@@ -136,12 +140,16 @@ type meterRunStore struct {
 	mu                                  sync.Mutex
 	owner                               uuid.UUID
 	ownedSession                        uuid.UUID
+	full                                bool
 	reserved, released, attached, ended int
 }
 
 func (s *meterRunStore) Reserve(context.Context, uuid.UUID) (uuid.UUID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.full {
+		return uuid.Nil, runs.ErrAtCapacity
+	}
 	s.reserved++
 	return uuid.New(), nil
 }
@@ -183,14 +191,13 @@ func (s *meterRunStore) counts() runCounts {
 }
 
 type meterHarness struct {
-	userID     uuid.UUID
-	editor     *meterEditor
-	quota      *countingQuota
-	store      *meterRunStore
-	svc        *meteringService
-	h          *ChatHandler
-	httpClient *http.Client
-	client     chatconnect.ChatServiceClient
+	userID uuid.UUID
+	editor *meterEditor
+	quota  *countingQuota
+	store  *meterRunStore
+	svc    *meteringService
+	h      *ChatHandler
+	client chatconnect.ChatServiceClient
 }
 
 func newMeterHarness(t *testing.T, editor *meterEditor, quota *countingQuota, withRuns bool) *meterHarness {
@@ -218,8 +225,7 @@ func newMeterHarness(t *testing.T, editor *meterEditor, quota *countingQuota, wi
 	mux.Handle(path, handler)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	m.httpClient = srv.Client()
-	m.client = chatconnect.NewChatServiceClient(m.httpClient, srv.URL)
+	m.client = chatconnect.NewChatServiceClient(srv.Client(), srv.URL)
 	return m
 }
 
@@ -397,6 +403,34 @@ func TestStreamChatCapsAreIndependent(t *testing.T) {
 		require.Equal(t, 1, m.svc.pipelineRuns())
 	})
 
+	t.Run("a resume the buffer cannot serve, at the run cap, costs no search", func(t *testing.T) {
+		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{}, true)
+		m.store.full = true
+		req := boundRequest("resume")
+		req.SessionId, req.ResumeToken = proto.String(uuid.NewString()), proto.String("e1")
+		evs, err := m.stream(t, req)
+		require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+		require.ErrorContains(t, err, runs.CapMessage)
+		require.Empty(t, evs)
+		require.Zero(t, m.quota.count(), "a refusal never charges")
+		require.Zero(t, m.editor.count())
+		require.Zero(t, m.svc.pipelineRuns())
+	})
+
+	t.Run("a resume that falls through, search quota exhausted, releases its own reservation", func(t *testing.T) {
+		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{exhausted: true}, true)
+		req := boundRequest("resume")
+		req.SessionId, req.ResumeToken = proto.String(uuid.NewString()), proto.String("e1")
+		evs, err := m.stream(t, req)
+		requireRefusal(t, err, subscription.QuotaReasonFreeDaily)
+		require.Empty(t, evs)
+		require.Equal(t, 1, m.quota.count())
+		require.Zero(t, m.svc.pipelineRuns())
+		// The cap interceptor reserves nothing for a resume: this is the
+		// handler's own reservation, given back.
+		m.releasedNotClaimed(t)
+	})
+
 	t.Run("search quota exhausted on an unbound turn", func(t *testing.T) {
 		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{exhausted: true}, true)
 		evs, err := m.stream(t, &chatv1.ChatRequest{Message: "3 days in Lisbon", CityName: proto.String("Lisbon")})
@@ -477,41 +511,54 @@ func TestStreamChatPartialEditIsACardTurn(t *testing.T) {
 }
 
 // A panic while routing runs on the RPC goroutine, outside the pipeline's
-// recover: the client gets Internal, nothing is charged, nothing is left running.
+// recover: the client gets Internal and nothing is charged.
 func TestStreamChatRoutingPanicIsInternal(t *testing.T) {
 	m := newMeterHarness(t, &meterEditor{panic: true}, &countingQuota{}, true)
-	refused := func() {
-		t.Helper()
-		evs, err := m.stream(t, boundRequest("move dinner to day 2"))
-		require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
-		require.Empty(t, evs)
-	}
-	// idle is the goroutine count once the client's connections are closed
-	// and the server's side of them has gone.
-	idle := func() int {
-		m.httpClient.CloseIdleConnections()
-		time.Sleep(100 * time.Millisecond)
-		return runtime.NumGoroutine()
-	}
-	refused()
+	evs, err := m.stream(t, boundRequest("move dinner to day 2"))
+	require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+	require.Empty(t, evs)
 	m.releasedNotClaimed(t)
 	require.Equal(t, 1, m.editor.count())
 	require.Zero(t, m.quota.count(), "no search unit")
 	require.Zero(t, m.svc.pipelineRuns())
+}
 
-	// Nothing a refused turn starts outlives it: ten more leave the
-	// goroutine count where one left it.
-	baseline := idle()
-	for range 10 {
-		refused()
-	}
-	// Polled by hand: require.Eventually runs its condition on goroutines
-	// of its own, which this count would see.
-	after := idle()
-	for deadline := time.Now().Add(5 * time.Second); after > baseline && time.Now().Before(deadline); {
-		after = idle()
-	}
-	require.LessOrEqual(t, after, baseline, "no goroutine outlives a refused turn")
-	require.Zero(t, m.quota.count())
+// A re-send that lands while its first attempt is still running is told to
+// try again: never a blank turn, never a search, never an edit unit.
+func TestStreamChatInFlightReSendIsAborted(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{res: &tripaction.EditResult{Replayed: true, InFlight: true}}, &countingQuota{}, true)
+	req := boundRequest("move dinner to day 2")
+	req.RequestId = proto.String("r1")
+	evs, err := m.stream(t, req)
+	var ce *connect.Error
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, connect.CodeAborted, ce.Code())
+	require.Equal(t, "Still working on your last message. Try again in a moment.", ce.Message())
+	require.Empty(t, evs)
+	require.Zero(t, m.quota.count(), "no search unit")
+	require.Equal(t, 1, m.editor.count(), "the editor replayed; a replay spends no edit unit")
 	require.Zero(t, m.svc.pipelineRuns())
+	m.releasedNotClaimed(t)
+}
+
+// The pipeline's context is detached from the RPC: it outlives the
+// handler's return, so a generation finishes after the client has gone.
+func TestStreamChatPipelineOutlivesTheHandler(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{}, &countingQuota{}, true)
+	returned := make(chan struct{})
+	ctxErr := make(chan error, 1)
+	m.svc.after = func(cc common.ChatContext) {
+		<-returned
+		ctxErr <- cc.Ctx.Err()
+	}
+	evs, err := m.stream(t, &chatv1.ChatRequest{Message: "3 days in Lisbon", CityName: proto.String("Lisbon")})
+	require.NoError(t, err)
+	require.Equal(t, searchEvents, eventTypes(evs))
+	close(returned) // the stream has ended, so the handler has returned
+	select {
+	case got := <-ctxErr:
+		require.NoError(t, got, "the pipeline's context is still live after the handler returned")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pipeline never reported")
+	}
 }

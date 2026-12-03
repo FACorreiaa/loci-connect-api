@@ -252,6 +252,11 @@ func (h *ChatHandler) StreamChat(
 		if ce := tripaction.LimitConnectError(err); ce != nil {
 			return ce
 		}
+		// A re-send still in flight (Aborted) says what it is.
+		var ce *connect.Error
+		if errors.As(err, &ce) {
+			return ce
+		}
 		// ErrNoMeter, or anything else: a missed wire is an outage, never
 		// free edits.
 		return connect.NewError(connect.CodeInternal, err)
@@ -263,34 +268,35 @@ func (h *ChatHandler) StreamChat(
 		return h.sendTripTurn(ctx, stream, userID, turn.Events)
 	}
 
-	// Everything from here generates: one search, charged on the request's
-	// own context, which the quota interceptor armed.
+	// Everything from here generates. It needs a run slot, then one search,
+	// in that order: a refusal at the run cap never charges. The search is
+	// charged on the request's own context, which the quota interceptor armed.
+	res, reserved := runs.ReservationFrom(ctx)
+	ownRun := uuid.Nil
+	if h.runs != nil && !reserved && cc.ResumeToken != "" {
+		if ownRun, err = h.reserveResume(ctx, userID); err != nil {
+			return err
+		}
+	}
 	if err := subscription.ChargeSearch(ctx); err != nil {
+		// An unclaimed interceptor reservation is released by the
+		// interceptor; the resume's own is given back here.
+		if ownRun != uuid.Nil {
+			if rErr := h.runs.Release(context.WithoutCancel(ctx), ownRun); rErr != nil {
+				h.logger.Warn("release resume run", "run_id", ownRun, "error", rErr)
+			}
+		}
 		return err
 	}
 	cc.TripTurnRouted = true
 
 	var tracker *runs.Tracker
-	if h.runs != nil {
-		if res, ok := runs.ReservationFrom(ctx); ok {
-			res.Claim()
-			tracker = runs.NewTracker(h.runs, res.RunID, h.onRunFinish, h.logger)
-		} else if cc.ResumeToken != "" {
-			// The cap interceptor lets every resume through, but this one is
-			// about to generate: hold it to the same cap, and track it like
-			// any other run so its row finishes and its owner hears about it.
-			runID, rErr := h.runs.Reserve(ctx, userID)
-			switch {
-			case errors.Is(rErr, runs.ErrAtCapacity):
-				return connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("%s", runs.CapMessage))
-			case rErr != nil:
-				// Same fail-open rule as the interceptor: a DB hiccup must
-				// not cost someone their search.
-				h.logger.Error("run reservation failed; serving uncapped", "error", rErr)
-			default:
-				tracker = runs.NewTracker(h.runs, runID, h.onRunFinish, h.logger)
-			}
-		}
+	switch {
+	case h.runs != nil && reserved:
+		res.Claim()
+		tracker = runs.NewTracker(h.runs, res.RunID, h.onRunFinish, h.logger)
+	case ownRun != uuid.Nil:
+		tracker = runs.NewTracker(h.runs, ownRun, h.onRunFinish, h.logger)
 	}
 
 	// record observes each live event for the run tracker, then buffers it for
@@ -396,6 +402,23 @@ func (h *ChatHandler) StreamChat(
 			return nil
 		}
 	}
+}
+
+// reserveResume holds a resume that is about to generate to the run cap,
+// which the cap interceptor lets every resume through, and tracks it like any
+// other run so its row finishes and its owner hears about it. uuid.Nil with
+// no error is the interceptor's fail-open rule: a DB hiccup must not cost
+// someone their search.
+func (h *ChatHandler) reserveResume(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {
+	runID, err := h.runs.Reserve(ctx, userID)
+	switch {
+	case errors.Is(err, runs.ErrAtCapacity):
+		return uuid.Nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("%s", runs.CapMessage))
+	case err != nil:
+		h.logger.Error("run reservation failed; serving uncapped", "error", err)
+		return uuid.Nil, nil
+	}
+	return runID, nil
 }
 
 // routeTripTurn is RouteTripTurn with a panic turned into an error. It runs

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -175,6 +176,18 @@ func TestRouteTripTurnCards(t *testing.T) {
 		require.ErrorAs(t, err, &le)
 		require.Equal(t, 20, le.Limit)
 		require.False(t, turn.Handled)
+	})
+
+	t.Run("a re-send of a turn still in flight is aborted, to try again", func(t *testing.T) {
+		l := newStreamService(t, &TestLLMClient{})
+		l.SetTripEditor(&fakeEditor{res: &tripaction.EditResult{Replayed: true, InFlight: true}})
+		turn, err := l.RouteTripTurn(boundTurn(make(chan locitypes.StreamEvent, 1), "move dinner"))
+		var ce *connect.Error
+		require.ErrorAs(t, err, &ce)
+		require.Equal(t, connect.CodeAborted, ce.Code())
+		require.Equal(t, "Still working on your last message. Try again in a moment.", ce.Message())
+		require.False(t, turn.Handled)
+		require.Empty(t, turn.Events)
 	})
 
 	t.Run("a missing meter is the error", func(t *testing.T) {
