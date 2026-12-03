@@ -183,14 +183,14 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 			}),
 			completeEvent(),
 		}}, nil
-	case res.InFlight:
-		return common.TripTurn{}, inFlight()
 	case res.Empty():
 		turn := common.TripTurn{}
 		if route.FromSession {
 			turn.SessionTripID = route.TripID
 		}
 		return turn, nil
+	case res.InFlight:
+		return common.TripTurn{}, inFlight()
 	}
 	return editTurn(res, true), nil
 }

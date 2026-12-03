@@ -429,6 +429,13 @@ func TestRoutedZeroActionsFallsThrough(t *testing.T) {
 		require.Equal(t, target, turn.SessionTripID)
 	})
 
+	t.Run("a nil result is not handled", func(t *testing.T) {
+		l := routedService(t, &fakeEditor{}, &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: uuid.New()}}, cfg)
+		turn, err := l.RouteTripTurn(capableTurn("what's good near my trip?"))
+		require.NoError(t, err)
+		require.False(t, turn.Handled)
+	})
+
 	t.Run("a search route never asks the editor", func(t *testing.T) {
 		ed := &fakeEditor{res: cards("must not be asked")}
 		l := routedService(t, ed, &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteSearch}}, cfg)

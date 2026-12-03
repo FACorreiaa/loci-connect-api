@@ -803,3 +803,40 @@ func TestRoutedReplayIsTheSameTripEdit(t *testing.T) {
 	require.True(t, proto.Equal(a[0].GetTripEdit(), b[0].GetTripEdit()), "the replay is the first reply")
 	require.Zero(t, m.quota.count())
 }
+
+// placesByID is the POI store the trip handler hydrates stops from.
+type placesByID map[uuid.UUID]*locitypes.POIDetailedInfo
+
+func (p placesByID) GetPOIByID(_ context.Context, id uuid.UUID) (*locitypes.POIDetailedInfo, error) {
+	if poi, ok := p[id]; ok {
+		return poi, nil
+	}
+	return nil, errors.New("not found")
+}
+
+// The trip_edit event's trip goes through the event's JSON round-trip before
+// the real trip handler hydrates it: the stop still names its place, and the
+// owner's phone gets the pin.
+func TestRoutedTripEditHydratesThroughTheTripHandler(t *testing.T) {
+	belem := uuid.New()
+	th := trip.NewHandler(nil, "", nil, nil).WithPlaces(placesByID{
+		belem: {ID: belem, Name: "Belém Tower", Latitude: 38.6916, Longitude: -9.2160},
+	})
+	m := newMeterHarness(t, &meterEditor{}, &countingQuota{}, true)
+	res := writtenEdit(m.userID)
+	res.Trip.Days = []trip.TripDay{{ID: uuid.New(), DayNumber: 1, Stops: []trip.TripStop{
+		{ID: res.AddedStopIDs[0], POIID: belem.String(), Name: "Belém Tower"},
+	}}}
+	m.editor.res = res
+	m.h = m.h.WithTripPresenter(th.PresentTrip)
+	m.routeWith(&meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: res.TripID}})
+
+	evs, err := m.stream(t, capableRequest("add Belém Tower to my trip"))
+	require.NoError(t, err)
+	require.Equal(t, tripEditEvents, eventTypes(evs))
+	stop := evs[0].GetTripEdit().GetTrip().GetDays()[0].GetStops()[0]
+	require.Equal(t, belem.String(), stop.GetPoiId())
+	require.NotNil(t, stop.GetPoi(), "hydrated with its place")
+	require.InDelta(t, 38.6916, stop.GetPoi().GetLatitude(), 1e-6)
+	require.Equal(t, tripv1.TripRole_TRIP_ROLE_OWNER, evs[0].GetTripEdit().GetTrip().GetViewerRole())
+}
