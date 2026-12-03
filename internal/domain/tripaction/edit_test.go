@@ -207,12 +207,14 @@ func TestEditCardTurnReplays(t *testing.T) {
 		require.Equal(t, 2, m.spends[UnitEdit])
 		require.Zero(t, log.claims)
 	})
-	t.Run("an unfinished run replays as nothing", func(t *testing.T) {
+	t.Run("an unfinished run is in flight", func(t *testing.T) {
 		g, m, llm, log := setup(t)
 		log.rows[g.uid.String()+"r1"] = &EditRecord{TripID: g.tid}
 		res, err := g.svc.Edit(ctx, EditRequest{UserID: g.uid, TripID: g.tid, Message: "x", RequestID: "r1"})
 		require.NoError(t, err)
 		require.True(t, res.Replayed)
+		require.True(t, res.InFlight, "the first attempt has not finished")
+		require.False(t, res.Empty())
 		require.Empty(t, res.Proposals)
 		require.Empty(t, llm.prompts)
 		require.Zero(t, m.spends[UnitEdit])
@@ -225,6 +227,7 @@ func TestEditCardTurnReplays(t *testing.T) {
 		res, err := g.svc.Edit(ctx, EditRequest{UserID: g.uid, TripID: g.tid, Message: "x", RequestID: "r1"})
 		require.NoError(t, err)
 		require.True(t, res.Replayed)
+		require.False(t, res.InFlight)
 		require.Equal(t, g.tid, res.TripID)
 		require.Empty(t, res.Proposals)
 		require.Zero(t, res.AppliedVersion)

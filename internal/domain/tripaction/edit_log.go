@@ -15,6 +15,12 @@ import (
 // editLogTTL is how long a request_id is remembered.
 const editLogTTL = 48 * time.Hour
 
+// editClaimStale is how long an unfinished claim stands. Past it the attempt
+// is taken to be abandoned (the process died or panicked mid-Edit, or its
+// Release failed) and the next Claim takes it over. An Edit takes at most
+// the chat's 20s proposal budget, so a live one never gets this old.
+const editClaimStale = 2 * time.Minute
+
 // EditRecord is what one edit turn did.
 type EditRecord struct {
 	TripID                       uuid.UUID
@@ -27,7 +33,10 @@ type EditRecord struct {
 // re-send neither costs a second unit nor applies twice.
 type EditLog interface {
 	// Claim records that requestID is being answered. claimed is false when
-	// it was seen before; prior then holds what that run did.
+	// it was seen before; prior then holds what that run did. An unfinished
+	// claim older than editClaimStale is taken over (claimed true), so a claim
+	// a crash or panic left behind heals itself after two minutes; a
+	// finished one never is.
 	Claim(ctx context.Context, userID uuid.UUID, requestID string, tripID uuid.UUID) (prior *EditRecord, claimed bool, err error)
 	// Finish records what the run did.
 	Finish(ctx context.Context, userID uuid.UUID, requestID string, rec EditRecord) error
@@ -54,6 +63,20 @@ func (l *pgEditLog) Claim(ctx context.Context, userID uuid.UUID, requestID strin
 			 ON CONFLICT (user_id, request_id) DO NOTHING`, userID, requestID, tripID)
 		if err != nil {
 			return nil, false, fmt.Errorf("claim edit request: %w", err)
+		}
+		if tag.RowsAffected() == 1 {
+			return nil, true, nil
+		}
+		// The WHERE is re-checked under the row lock, so of several re-sends
+		// racing for an abandoned claim only the first moves created_at and wins.
+		tag, err = l.pool.Exec(ctx,
+			`UPDATE trip_edit_requests
+			 SET trip_id = $3, created_at = NOW(), prior_version = NULL, applied_version = NULL, proposal_ids = '{}'
+			 WHERE user_id = $1 AND request_id = $2 AND finished_at IS NULL
+			   AND created_at < NOW() - make_interval(secs => $4)`,
+			userID, requestID, tripID, editClaimStale.Seconds())
+		if err != nil {
+			return nil, false, fmt.Errorf("take over edit request: %w", err)
 		}
 		if tag.RowsAffected() == 1 {
 			return nil, true, nil

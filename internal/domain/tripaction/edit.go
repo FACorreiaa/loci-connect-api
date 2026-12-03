@@ -3,11 +3,16 @@ package tripaction
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 )
+
+// notifyBudget bounds telling the owner about cards stored after the turn's
+// own deadline passed.
+const notifyBudget = 5 * time.Second
 
 // EditRequest is one trip-bound chat turn to turn into changes.
 type EditRequest struct {
@@ -39,10 +44,14 @@ type EditResult struct {
 	Proposals      []Proposal
 	AwaitsOwner    bool
 	Replayed       bool
+	// InFlight: a re-send whose first attempt has not finished. It carries
+	// nothing yet; the caller asks the client to try again shortly.
+	InFlight bool
 }
 
 // Empty is a turn that wrote nothing, offered no cards, left nothing
-// unresolved or skipped, and is not a replay. The caller answers it as usual.
+// unresolved or skipped, and is not a replay (in flight or finished). The
+// caller answers it as usual.
 func (r *EditResult) Empty() bool {
 	return r == nil || (!r.Replayed && r.Trip == nil && len(r.Proposals) == 0 &&
 		len(r.Unresolved) == 0 && len(r.Skipped) == 0 &&
@@ -125,12 +134,14 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 		}
 		stored = append(stored, proposals[i])
 	}
-	// A deadline may have landed between two writes: the owner still hears.
-	notifyCtx := ctx
+	// A deadline may have landed between two writes: the owner still hears,
+	// within a bound of its own.
+	notifyCtx, cancelNotify := ctx, context.CancelFunc(func() {})
 	if ctx.Err() != nil {
-		notifyCtx = bg
+		notifyCtx, cancelNotify = context.WithTimeout(bg, notifyBudget)
 	}
 	s.proposed(notifyCtx, req.UserID, t, owner, stored)
+	cancelNotify()
 	s.finish(bg, req, res, stored)
 	res.Proposals = stored
 	return res, nil
@@ -150,11 +161,17 @@ func (s *Service) finish(ctx context.Context, req EditRequest, res *EditResult, 
 	}
 }
 
-// replay answers a re-sent turn from its record: no unit, no model. An
-// unfinished record, or one for another trip, replays as nothing written.
+// replay answers a re-sent turn from its record: no unit, no model. A
+// record for another trip replays as nothing written; an unfinished one is
+// in flight (EditLog.Claim takes it over once it is old enough to have been
+// abandoned).
 func (s *Service) replay(ctx context.Context, req EditRequest, prior *EditRecord) *EditResult {
 	res := &EditResult{TripID: req.TripID, Replayed: true}
-	if prior == nil || !prior.Finished || prior.TripID != req.TripID {
+	if prior == nil || prior.TripID != req.TripID {
+		return res
+	}
+	if !prior.Finished {
+		res.InFlight = true
 		return res
 	}
 	res.PriorVersion, res.AppliedVersion = prior.PriorVersion, prior.AppliedVersion
