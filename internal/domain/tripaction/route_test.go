@@ -119,7 +119,10 @@ func TestRoute(t *testing.T) {
 		{name: "unowned city named: search", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
 		{name: "unowned city named, drafts too", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew, draft("Faro", "Faro", 0)}, kind: RouteSearch},
 		{name: "unowned city, session follow-ups on", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew}, session: sessionTrip, follow: true, kind: RouteSearch},
-		{name: "plan the trip to Rome, include", msg: "can you plan the trip to Rome and include the Vatican", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "plan the trip to Rome, include", msg: "can you plan the trip to Rome and include the Vatican", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
+		{name: "trip to a named owned city", msg: "add the Belém Tower to my trip to Lisbon", owned: []trip.TripSummary{porto, lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
+		// An accepted false negative: "for my parents" reads as a destination.
+		{name: "trip for someone", msg: "add a museum to the trip for my parents", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
 		{name: "filler word stays bare", msg: "add a museum to my upcoming trip", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
 		{name: "default title Trip is no name", msg: "add a museum to my trip", owned: []trip.TripSummary{lisbonNew, draft("Trip", "", 0)}, kind: RouteEdit, edit: lisbonNew.ID},
 		{name: "default title Trip, city named", msg: "add a museum to my Lisbon trip", owned: []trip.TripSummary{lisbonNew, draft("Trip", "", 0)}, kind: RouteEdit, edit: lisbonNew.ID},

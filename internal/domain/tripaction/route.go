@@ -56,6 +56,8 @@ var (
 	bareTripRef = regexp.MustCompile(`\b(?:my|the)(?: (?:current|upcoming|next|new|this|whole|saved))* (?:itinerary|trip|plan)\b`)
 	// A reference that says something more: "my Rome trip".
 	gapTripRef = regexp.MustCompile(`\b(?:my|the)(?: [a-z0-9]+){1,3} (?:itinerary|trip|plan)\b`)
+	// A noun followed by "to|in|for ..." names a destination: "the trip to Rome".
+	destTripRef = regexp.MustCompile(`\b(?:itinerary|trip|plan) (?:to|in|for) [a-z0-9]`)
 	// "latest saved" counts only as a name for a trip.
 	latestSavedRef = regexp.MustCompile(`\b(?:latest|last) saved(?: [a-z0-9]+){0,3} (?:itinerary|trip|plan)\b`)
 
@@ -159,6 +161,10 @@ func (s *Service) routeOwned(ctx context.Context, in RouteInput, msg string) (Ro
 		return Route{Kind: RouteEdit, TripID: named[0].ID}, true, nil
 	case len(named) > 1:
 		return pickRoute(named), true, nil
+	}
+	if destTripRef.MatchString(msg) {
+		// A destination no owned trip is named for: a search.
+		return Route{Kind: RouteSearch}, true, nil
 	}
 	if bareTripRef.MatchString(msg) {
 		// Someone mid-session who says "the trip" means this session's.
