@@ -70,6 +70,7 @@ func TestRoute(t *testing.T) {
 	boundID := uuid.New()
 	draftA, draftB := draft("A", "A", 1), draft("B", "B", 2)
 	belem := kept("Belém", "Lisbon", 1)
+	draftFaro := draft("Faro", "Faro", 0)
 
 	tests := []struct {
 		name    string
@@ -121,8 +122,20 @@ func TestRoute(t *testing.T) {
 		{name: "unowned city, session follow-ups on", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew}, session: sessionTrip, follow: true, kind: RouteSearch},
 		{name: "plan the trip to Rome, include", msg: "can you plan the trip to Rome and include the Vatican", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
 		{name: "trip to a named owned city", msg: "add the Belém Tower to my trip to Lisbon", owned: []trip.TripSummary{porto, lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
-		// An accepted false negative: "for my parents" reads as a destination.
-		{name: "trip for someone", msg: "add a museum to the trip for my parents", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
+		// "my" after "for" is no destination, so this edits the only kept trip.
+		{name: "trip for someone", msg: "add a museum to the trip for my parents", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "latest saved, unowned city", msg: "add the Colosseum to my latest saved Rome trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
+		{name: "last saved, unowned city itinerary", msg: "add the Colosseum to my last saved Rome itinerary", owned: []trip.TripSummary{lisbonNew, porto}, kind: RouteSearch},
+		{name: "latest saved, city only a draft", msg: "add a bar to my latest saved Faro trip", owned: []trip.TripSummary{porto, draftFaro}, kind: RoutePick, cands: []uuid.UUID{draftFaro.ID}},
+		{name: "I last saved is no latest", msg: "add the spot I last saved to my trip", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "this itinerary", msg: "add the castle to this itinerary", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "day 2 plan", msg: "add a museum to the day 2 plan", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "plan for tonight", msg: "add dinner to the plan for tonight", owned: []trip.TripSummary{lisbonNew}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "trip for a park", msg: "swap the museum in my trip for a park", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "city elsewhere does not beat the session", msg: "add Porto wine tasting to the trip", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "city without a noun", msg: "add a museum to Lisbon", owned: []trip.TripSummary{lisbonNew, porto}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "city in the gap", msg: "add the Belém Tower to my Lisbon trip", owned: []trip.TripSummary{porto, lisbonNew}, session: sessionTrip, follow: true, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "preposition never in the gap", msg: "put the bar in my trip", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
 		{name: "filler word stays bare", msg: "add a museum to my upcoming trip", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
 		{name: "default title Trip is no name", msg: "add a museum to my trip", owned: []trip.TripSummary{lisbonNew, draft("Trip", "", 0)}, kind: RouteEdit, edit: lisbonNew.ID},
 		{name: "default title Trip, city named", msg: "add a museum to my Lisbon trip", owned: []trip.TripSummary{lisbonNew, draft("Trip", "", 0)}, kind: RouteEdit, edit: lisbonNew.ID},

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -51,24 +50,91 @@ const (
 
 var (
 	editVerbs = []string{"add", "remove", "drop", "swap", "replace", "move", "put", "include"}
-	// FoldName has dropped apostrophes and punctuation. A bare reference has
-	// nothing between my|the and the noun but a filler.
-	bareTripRef = regexp.MustCompile(`\b(?:my|the)(?: (?:current|upcoming|next|new|this|whole|saved))* (?:itinerary|trip|plan)\b`)
-	// A reference that says something more: "my Rome trip".
-	gapTripRef = regexp.MustCompile(`\b(?:my|the)(?: [a-z0-9]+){1,3} (?:itinerary|trip|plan)\b`)
-	// A noun followed by "to|in|for ..." names a destination: "the trip to Rome".
-	destTripRef = regexp.MustCompile(`\b(?:itinerary|trip|plan) (?:to|in|for) [a-z0-9]`)
-	// "latest saved" counts only as a name for a trip.
-	latestSavedRef = regexp.MustCompile(`\b(?:latest|last) saved(?: [a-z0-9]+){0,3} (?:itinerary|trip|plan)\b`)
 
-	refWords = []string{"trip", "itinerary", "plan"}
+	refDeterminers = setOf("my", "the", "our", "this")
+	refNouns       = setOf("itinerary", "trip", "plan")
+	destPreps      = setOf("to", "in", "for")
+	// gapStops end a reference's gap: a word that starts another phrase.
+	gapStops = setOf("to", "in", "from", "for", "of", "on", "at", "by", "with", "near", "and",
+		"my", "the", "our", "a", "an", "this", "that")
+	// gapFillers may sit between the determiner and the noun without naming a trip.
+	gapFillers = setOf("current", "upcoming", "next", "new", "this", "whole", "saved", "day", "days",
+		"first", "second", "third", "fourth", "fifth", "last", "final")
+	// notDestinations follow to|in|for without naming a place.
+	notDestinations = setOf("day", "days", "today", "tonight", "tomorrow", "morning", "afternoon",
+		"evening", "night", "lunch", "dinner", "breakfast", "weekend",
+		"the", "a", "an", "my", "our", "this", "that", "next",
+		"first", "second", "third", "fourth", "fifth")
 	// notNames are folded words a title or city never matches on: the
 	// reference nouns, and what a default title like "One-day Sintra" starts with.
-	notNames = map[string]bool{
-		"trip": true, "itinerary": true, "plan": true, "my": true, "the": true, "a": true,
-		"day": true, "days": true, "one": true, "new": true, "next": true, "this": true,
-	}
+	notNames = setOf("trip", "itinerary", "plan", "my", "the", "a",
+		"day", "days", "one", "new", "next", "this")
 )
+
+func setOf(ws ...string) map[string]bool {
+	m := make(map[string]bool, len(ws))
+	for _, w := range ws {
+		m[w] = true
+	}
+	return m
+}
+
+func numberish(w string) bool { return w != "" && w[0] >= '0' && w[0] <= '9' }
+
+// tripRef is a reference to a trip found in a folded message: "my Lisbon
+// trip", "the trip to Rome", "my latest saved itinerary".
+type tripRef struct {
+	latest bool
+	// nameText is where an owned trip's name counts: the gap's own words and
+	// what follows a destination preposition.
+	nameText string
+	// otherGap: the gap holds a word that is not a filler, so it names something.
+	otherGap bool
+	// dest: a destination follows the noun ("trip to Rome").
+	dest bool
+}
+
+// findTripRef is the first "my|the|our|this [gap] itinerary|trip|plan" in
+// the message, with a gap of at most 3 words that holds no preposition or
+// determiner.
+func findTripRef(msg string) (tripRef, bool) {
+	words := strings.Fields(msg)
+	for i, w := range words {
+		if !refDeterminers[w] {
+			continue
+		}
+		for j := i + 1; j < len(words) && j <= i+4; j++ {
+			if refNouns[words[j]] {
+				return buildRef(words[i+1:j], words[j+1:]), true
+			}
+			if gapStops[words[j]] {
+				break
+			}
+		}
+	}
+	return tripRef{}, false
+}
+
+func buildRef(gap, after []string) tripRef {
+	var r tripRef
+	if len(gap) >= 2 && (gap[0] == "latest" || gap[0] == "last") && gap[1] == "saved" {
+		r.latest = true
+		gap = gap[2:]
+	}
+	var names []string
+	for _, w := range gap {
+		if !gapFillers[w] && !numberish(w) {
+			r.otherGap = true
+			names = append(names, w)
+		}
+	}
+	if len(after) >= 2 && destPreps[after[0]] && !notDestinations[after[1]] && !numberish(after[1]) {
+		r.dest = true
+		names = append(names, after[1:]...)
+	}
+	r.nameText = strings.Join(names, " ")
+	return r
+}
 
 // Route decides, without a model, whether a chat message edits one of the
 // user's trips, needs the user to say which, or is a search.
@@ -134,23 +200,28 @@ func (s *Service) routeOwned(ctx context.Context, in RouteInput, msg string) (Ro
 	sortNewest(owned)
 	keptTrips := keptOf(owned)
 
-	// A name with no reference word ("add a nice rooftop bar") only counts
-	// against kept trips, never drafts.
-	hasRef := false
-	for _, w := range refWords {
-		hasRef = hasRef || holdsWords(msg, w)
-	}
-	var named []trip.TripSummary
-	for _, t := range owned {
-		if (hasRef || t.SavedAt != nil) && namesTrip(msg, t) {
-			named = append(named, t)
+	ref, hasRef := findTripRef(msg)
+	if !hasRef {
+		// No reference noun: a trip's name counts only against kept trips.
+		named := keptOf(matching(owned, msg))
+		switch {
+		case len(named) == 1:
+			return Route{Kind: RouteEdit, TripID: named[0].ID}, true, nil
+		case len(named) > 1:
+			return pickRoute(named), true, nil
 		}
+		return Route{}, false, nil
 	}
 
-	if latestSavedRef.MatchString(msg) {
+	named := matching(owned, ref.nameText)
+	if ref.latest {
 		switch {
+		case len(named) == 0 && ref.otherGap:
+			return Route{Kind: RouteSearch}, true, nil
 		case len(named) > 0 && len(keptOf(named)) > 0:
 			return Route{Kind: RouteEdit, TripID: keptOf(named)[0].ID}, true, nil
+		case len(named) > 0:
+			return pickRoute(named), true, nil
 		case len(keptTrips) > 0:
 			return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
 		}
@@ -161,33 +232,39 @@ func (s *Service) routeOwned(ctx context.Context, in RouteInput, msg string) (Ro
 		return Route{Kind: RouteEdit, TripID: named[0].ID}, true, nil
 	case len(named) > 1:
 		return pickRoute(named), true, nil
-	}
-	if destTripRef.MatchString(msg) {
-		// A destination no owned trip is named for: a search.
+	case ref.otherGap || ref.dest:
+		// They named a trip or place they do not have; a search is the safe answer.
 		return Route{Kind: RouteSearch}, true, nil
 	}
-	if bareTripRef.MatchString(msg) {
-		// Someone mid-session who says "the trip" means this session's.
-		t, err := s.sessionTrip(ctx, in)
-		if err != nil {
-			return Route{}, false, err
-		}
-		if t != nil {
-			return Route{Kind: RouteEdit, TripID: t.ID}, true, nil
-		}
-		switch len(keptTrips) {
-		case 0:
-			return pickRoute(owned), true, nil
-		case 1:
-			return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
-		}
-		return pickRoute(keptTrips), true, nil
+	// A bare reference. Someone mid-session who says "the trip" means this session's.
+	t, err := s.sessionTrip(ctx, in)
+	if err != nil {
+		return Route{}, false, err
 	}
-	if gapTripRef.MatchString(msg) {
-		// They named a trip they do not have; a search is the safe answer.
-		return Route{Kind: RouteSearch}, true, nil
+	if t != nil {
+		return Route{Kind: RouteEdit, TripID: t.ID}, true, nil
 	}
-	return Route{}, false, nil
+	switch len(keptTrips) {
+	case 0:
+		return pickRoute(owned), true, nil
+	case 1:
+		return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
+	}
+	return pickRoute(keptTrips), true, nil
+}
+
+// matching is the trips (in order) whose name text holds.
+func matching(ts []trip.TripSummary, text string) []trip.TripSummary {
+	var out []trip.TripSummary
+	if text == "" {
+		return nil
+	}
+	for _, t := range ts {
+		if namesTrip(text, t) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // namesTrip reports whether the folded message holds the trip's title or
