@@ -4,11 +4,13 @@ package travelhistory
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,7 +217,7 @@ func TestDeleteStopVisit_RemovesOnlyTheStopsVisit(t *testing.T) {
 	assert.Equal(t, poi, gone.POIID)
 	assert.False(t, gone.LastOfPOI, "last week's visit remains")
 	assert.Equal(t, 1, visitCount(t, pool, user, poi))
-	assert.Equal(t, cityBefore, portoCount(t, pool, user), "removing a visit never touches the city row")
+	assert.Equal(t, cityBefore-1, portoCount(t, pool, user), "taking a check-off back takes its count back")
 
 	// Nothing left under the stop: a second removal is a no-op.
 	gone, err = repo.DeleteStopVisit(ctx, user, stop)
@@ -229,6 +231,206 @@ func TestDeleteStopVisit_RemovesOnlyTheStopsVisit(t *testing.T) {
 	assert.True(t, last.Deleted)
 	assert.True(t, last.LastOfPOI)
 	assert.Equal(t, *older, last.ID)
+	assert.Equal(t, cityBefore-1, portoCount(t, pool, user), "deleting a visit from history leaves the city as it was")
+}
+
+type cityRow struct {
+	count       int
+	first, last time.Time
+}
+
+func portoRow(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) (cityRow, bool) {
+	t.Helper()
+	var c cityRow
+	err := pool.QueryRow(context.Background(), `
+		SELECT visit_count, first_visit_at, last_visit_at FROM user_visited_cities
+		WHERE user_id = $1 AND city_name = 'Porto'`, userID).Scan(&c.count, &c.first, &c.last)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cityRow{}, false
+	}
+	require.NoError(t, err)
+	return c, true
+}
+
+// Reopening a stop is an undo: the city roll-up goes back to what it was
+// before the check-off, and a city that was only there because of it goes.
+func TestDeleteStopVisit_PutsTheCityBack(t *testing.T) {
+	ctx := context.Background()
+	lastWeek := stopVisitNoon.AddDate(0, 0, -7)
+	nextDay := stopVisitNoon.AddDate(0, 0, 1)
+	cityOnly := func(at time.Time) VisitInput {
+		return VisitInput{CityName: "Porto", Latitude: 41.1496, Longitude: -8.6070, Source: SourceManual, VisitedAt: at}
+	}
+	tests := []struct {
+		name string
+		// before and after run either side of the check-off.
+		before, after func(t *testing.T, repo Repository, user, trip uuid.UUID)
+		want          *cityRow // nil: no city row is left
+	}{
+		{
+			name: "a city only the check-off put there goes",
+		},
+		{
+			name: "a city the traveller added first is put back as it was",
+			before: func(t *testing.T, repo Repository, user, _ uuid.UUID) {
+				_, _, err := repo.RecordVisit(ctx, user, cityOnly(lastWeek))
+				require.NoError(t, err)
+			},
+			want: &cityRow{count: 1, first: lastWeek, last: lastWeek},
+		},
+		{
+			name: "a city the traveller also added afterwards stays",
+			after: func(t *testing.T, repo Repository, user, _ uuid.UUID) {
+				_, _, err := repo.RecordVisit(ctx, user, cityOnly(nextDay))
+				require.NoError(t, err)
+			},
+			// The check-off was the first visit; without it the first is the
+			// one that is left.
+			want: &cityRow{count: 1, first: nextDay, last: nextDay},
+		},
+		{
+			name: "another place visited there later keeps the city, from that visit on",
+			after: func(t *testing.T, repo Repository, user, trip uuid.UUID) {
+				_, id, err := repo.RecordVisit(ctx, user, VisitInput{
+					CityName: "Porto", Latitude: 41.14, Longitude: -8.61, POIID: uuid.NewString(), TripID: &trip, VisitedAt: nextDay,
+				})
+				require.NoError(t, err)
+				require.NotNil(t, id)
+			},
+			want: &cityRow{count: 1, first: nextDay, last: nextDay},
+		},
+		{
+			name: "visits either side leave the dates alone",
+			before: func(t *testing.T, repo Repository, user, _ uuid.UUID) {
+				_, _, err := repo.RecordVisit(ctx, user, cityOnly(lastWeek))
+				require.NoError(t, err)
+			},
+			after: func(t *testing.T, repo Repository, user, _ uuid.UUID) {
+				_, _, err := repo.RecordVisit(ctx, user, cityOnly(nextDay))
+				require.NoError(t, err)
+			},
+			want: &cityRow{count: 2, first: lastWeek, last: nextDay},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, pool := newTestRepo(t, stopVisitNoon)
+			user := seedTraveller(t, pool)
+			trip := seedStopTrip(t, pool, user)
+			stop, poi := uuid.New(), uuid.NewString()
+			if tt.before != nil {
+				tt.before(t, repo, user, trip)
+			}
+			res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
+			require.NoError(t, err)
+			require.NotNil(t, res.VisitID)
+			if tt.after != nil {
+				tt.after(t, repo, user, trip)
+			}
+
+			gone, err := repo.DeleteStopVisit(ctx, user, stop)
+			require.NoError(t, err)
+			require.True(t, gone.Deleted)
+
+			got, ok := portoRow(t, pool, user)
+			if tt.want == nil {
+				require.False(t, ok, "the city is still on the globe with %d visits", got.count)
+				return
+			}
+			require.True(t, ok, "the city was removed")
+			assert.Equal(t, tt.want.count, got.count, "visit_count")
+			assert.True(t, tt.want.first.Equal(got.first), "first_visit_at = %v, want %v", got.first.UTC(), tt.want.first)
+			assert.True(t, tt.want.last.Equal(got.last), "last_visit_at = %v, want %v", got.last.UTC(), tt.want.last)
+
+			// A second removal has nothing to take back.
+			_, err = repo.DeleteStopVisit(ctx, user, stop)
+			require.NoError(t, err)
+			again, _ := portoRow(t, pool, user)
+			assert.Equal(t, tt.want.count, again.count, "a removal with nothing to remove lowered the city")
+		})
+	}
+}
+
+// A check-off that wrote nothing raised nothing, so taking it back lowers
+// nothing; and ticking, reopening and ticking again counts once.
+func TestDeleteStopVisit_LowersOnlyWhatTheCheckOffRaised(t *testing.T) {
+	ctx := context.Background()
+	repo, pool := newTestRepo(t, stopVisitNoon)
+	user := seedTraveller(t, pool)
+	trip := seedStopTrip(t, pool, user)
+	stop, poi := uuid.New(), uuid.NewString()
+
+	// The traveller logged the place themselves this morning.
+	_, id, err := repo.RecordVisit(ctx, user, VisitInput{
+		CityName: "Porto", Latitude: 41.1496, Longitude: -8.6070, POIID: poi, TripID: &trip, VisitedAt: stopVisitNoon.Add(-2 * time.Hour),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, id)
+	res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop, poi, stopVisitNoon))
+	require.NoError(t, err)
+	require.True(t, res.Held)
+	require.Nil(t, res.VisitID)
+	gone, err := repo.DeleteStopVisit(ctx, user, stop)
+	require.NoError(t, err)
+	assert.False(t, gone.Deleted)
+	assert.Equal(t, 1, portoCount(t, pool, user), "a city the check-off never raised was lowered")
+
+	// Another stop, another place: three ticks with two undos are one visit.
+	stop2, poi2 := uuid.New(), uuid.NewString()
+	for i := 0; i < 3; i++ {
+		res, err := repo.RecordStopVisit(ctx, user, stopVisit(trip, stop2, poi2, stopVisitNoon.Add(time.Duration(i)*time.Minute)))
+		require.NoError(t, err)
+		require.NotNil(t, res.VisitID)
+		assert.Equal(t, 2, portoCount(t, pool, user), "tick %d", i+1)
+		if i < 2 {
+			_, err = repo.DeleteStopVisit(ctx, user, stop2)
+			require.NoError(t, err)
+			assert.Equal(t, 1, portoCount(t, pool, user), "undo %d", i+1)
+		}
+	}
+}
+
+// RecordVisit after a check-off reads the traveller's day from their stored
+// zone, worked out here and not by the database; a zone nobody knows is UTC.
+func TestRecordVisit_AfterCheckOffUsesTheTravellersDay(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name      string
+		zone      string // "" leaves the traveller with no stored zone at all
+		later     time.Duration
+		wantAdded bool
+	}{
+		{"no stored zone, same UTC day", "", -6 * time.Hour, false},
+		{"no stored zone, next UTC day", "", 13 * time.Hour, true},
+		{"unknown zone is UTC", "Mars/Olympus", -6 * time.Hour, false},
+		// Noon UTC is 05:00 in Los Angeles; six hours before is the evening before.
+		{"Los Angeles, the evening before", "America/Los_Angeles", -6 * time.Hour, true},
+		{"Los Angeles, that evening (next UTC day)", "America/Los_Angeles", 13 * time.Hour, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, pool := newTestRepo(t, stopVisitNoon)
+			user := seedTraveller(t, pool)
+			trip := seedStopTrip(t, pool, user)
+			if tt.zone != "" {
+				_, err := pool.Exec(ctx, `INSERT INTO user_progress (user_id, timezone) VALUES ($1, $2)`, user, tt.zone)
+				require.NoError(t, err)
+			}
+			stop, poi := uuid.New(), uuid.NewString()
+			at := stopVisitNoon
+			v := stopVisit(trip, stop, poi, at)
+			v.DayStart, v.DayEnd = LocalDay(at, tt.zone)
+			_, err := repo.RecordStopVisit(ctx, user, v)
+			require.NoError(t, err)
+
+			_, id, err := repo.RecordVisit(ctx, user, VisitInput{
+				CityName: "Porto", Latitude: 41.1496, Longitude: -8.6070, POIID: poi, TripID: &trip,
+				Source: SourceVisitEvent, VisitedAt: at.Add(tt.later),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAdded, id != nil)
+		})
+	}
 }
 
 // StopVisits is the port the points layer calls: a recorded visit teaches

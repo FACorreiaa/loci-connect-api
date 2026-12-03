@@ -322,10 +322,15 @@ func TestMarkStopVisitIsIdempotent(t *testing.T) {
 			t.Errorf("forgot visit %s, want %s", id, l.taste.recorded[i])
 		}
 	}
-	// Reopening leaves the city on the globe, as deleting a visit does. Each
-	// visit that was written counted once, so three ticks are three.
-	if got := l.cityCount(l.cityName()); got != 3 {
-		t.Errorf("city visit_count = %d after three recorded visits, want 3", got)
+	// Each reopening took its visit's count back, so the city shows the one
+	// visit that stands.
+	if got := l.cityCount(l.cityName()); got != 1 {
+		t.Errorf("city visit_count = %d after ticking three times and reopening twice, want 1", got)
+	}
+	// And a mis-tap undone leaves no city behind.
+	l.mark(l.trip, stop, StopOpen, "UTC", nil)
+	if n := l.count(`SELECT COUNT(*) FROM user_visited_cities WHERE user_id = $1`, l.user); n != 0 {
+		t.Errorf("%d cities left on the globe after the only check-off was undone", n)
 	}
 }
 

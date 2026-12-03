@@ -59,7 +59,7 @@ func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripStat
 		name = place.Name
 	}
 	now := s.now()
-	start, end := localDay(now, s.timezone(ctx, userID))
+	start, end := travelhistory.LocalDay(now, s.timezone(ctx, userID))
 	tripID := trip.ID
 	held, err := s.visits.Record(ctx, userID, travelhistory.StopVisit{
 		StopID: stop.ID,
@@ -132,16 +132,4 @@ func visitSource(fix *Fix, now time.Time, lat, lon float64) travelhistory.Source
 		return travelhistory.SourceVisitEvent
 	}
 	return travelhistory.SourceTrip
-}
-
-// localDay is the day now falls on in tz, from its first instant up to the
-// next day's. An unknown zone is read as UTC, as LocalDate reads it.
-func localDay(now time.Time, tz string) (start, end time.Time) {
-	loc, err := time.LoadLocation(tz)
-	if err != nil || tz == "" {
-		loc = time.UTC
-	}
-	t := now.In(loc)
-	start = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
-	return start, start.AddDate(0, 0, 1)
 }
