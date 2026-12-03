@@ -22,8 +22,8 @@ type Finder interface {
 }
 
 const (
-	// lookupTimeout bounds one stored-place lookup; a slow one only means
-	// that place is not added.
+	// lookupTimeout bounds finding one place, across every city it is
+	// looked for in; a slow one only means that place is not added.
 	lookupTimeout = 3 * time.Second
 	// lookupParallel is how many lookups one turn runs at once.
 	lookupParallel = 4
@@ -33,11 +33,16 @@ const (
 
 // stopEdit is an edit-mode stop edit resolved against the trip: the action
 // with its ids and stop filled in (what a card stores), the op that writes
-// it, and a line saying what it does.
+// it, and a line saying what it does. onDay is the day a new stop lands on
+// (an add's day, a replaced stop's day). unsure: the stop it names was not
+// matched surely enough to change without a confirm, so it is only ever a
+// card.
 type stopEdit struct {
 	a       Action
 	op      trip.StopOp
 	summary string
+	onDay   uuid.UUID
+	unsure  bool
 }
 
 // editTarget is a stop edit on its way to being resolved.
@@ -48,6 +53,7 @@ type editTarget struct {
 	cities []string       // where to look the place up (add, replace)
 	place  *trip.TripStop // the place found
 	city   string         // the city it was found in
+	unsure bool           // stop matched loosely or ambiguously (see editStop)
 }
 
 // editPlan is what an edit turn will do, decided before anything is written.
@@ -77,7 +83,8 @@ func (p *editPlan) summary() string {
 // mode every action becomes a card, as before. In edit mode stop edits are
 // looked up among stored places only; for the trip's owner, with AutoApply,
 // they are written as one version, and every other kind (dates, re-plans,
-// hotels, flights) stays a card. A co-planner's are all suggestions.
+// hotels, flights) stays a card, as does a stop edit whose stop was not
+// surely matched. A co-planner's are all suggestions.
 func (s *Service) planEdit(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, actions []Action) editPlan {
 	if !req.EditMode {
 		return editPlan{cards: s.resolveActions(ctx, req.UserID, t, owner, req.SessionID, actions)}
@@ -94,7 +101,15 @@ func (s *Service) planEdit(ctx context.Context, req EditRequest, t *trip.Trip, o
 	edits, skipped := s.resolveEditStops(ctx, t, stops)
 	p.skipped = skipped
 	if req.AutoApply && owner {
-		p.edits = edits
+		var confirm []stopEdit
+		for _, e := range edits {
+			if e.unsure {
+				confirm = append(confirm, e)
+			} else {
+				p.edits = append(p.edits, e)
+			}
+		}
+		p.cards = s.stopCards(ctx, req.UserID, t, owner, req.SessionID, confirm)
 	} else {
 		p.cards = s.stopCards(ctx, req.UserID, t, owner, req.SessionID, edits)
 	}
@@ -177,7 +192,7 @@ func editTargets(t *trip.Trip, actions []Action) []editTarget {
 		case e.day == nil:
 			continue // only an add may leave its day out
 		default:
-			if e.stop = stopNamed(t, e.day, a.StopName); e.stop == nil {
+			if e.stop, e.unsure = editStop(t, e.day, a.StopName); e.stop == nil {
 				continue
 			}
 			if a.Kind == KindReplaceStop {
@@ -188,6 +203,67 @@ func editTargets(t *trip.Trip, actions []Action) []editTarget {
 		out = append(out, e)
 	}
 	return out
+}
+
+// editStop is the stop an edit-mode remove, replace or move names, and
+// whether that is unsure, so not to be changed without a confirm. A stop matches when its
+// folded name is the asked name, or failing any such, holds it as whole
+// words. Exactly one match on the named day, else on the whole trip, is
+// sure. Several matches, or only stopNamed's looser match (the asked name
+// holding the stop's, say "Café A Brasileira" for a stop "Café"), give a stop
+// that is only offered as a card. No match at all gives nil.
+func editStop(t *trip.Trip, day *trip.TripDay, name string) (*trip.TripStop, bool) {
+	want := FoldName(name)
+	if want == "" {
+		return nil, false
+	}
+	onDay := namedStops(stopsOf(day), want)
+	if len(onDay) == 1 {
+		return onDay[0], false
+	}
+	var all []*trip.TripStop
+	for i := range t.Days {
+		all = append(all, stopsOf(&t.Days[i])...)
+	}
+	switch m := namedStops(all, want); {
+	case len(m) == 1:
+		return m[0], false
+	case len(onDay) > 0:
+		return onDay[0], true
+	case len(m) > 0:
+		return m[0], true
+	}
+	if st := stopNamed(t, day, name); st != nil {
+		return st, true
+	}
+	return nil, false
+}
+
+func stopsOf(d *trip.TripDay) []*trip.TripStop {
+	out := make([]*trip.TripStop, len(d.Stops))
+	for i := range d.Stops {
+		out[i] = &d.Stops[i]
+	}
+	return out
+}
+
+// namedStops are the stops whose folded name is want, or, when none is, the
+// ones holding it as whole words.
+func namedStops(stops []*trip.TripStop, want string) []*trip.TripStop {
+	var exact, holding []*trip.TripStop
+	for _, st := range stops {
+		got := FoldName(st.Name)
+		switch {
+		case got == want:
+			exact = append(exact, st)
+		case holdsWords(got, want):
+			holding = append(holding, st)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return holding
 }
 
 // findPlaces looks up every target's place, lookupParallel at a time. A
@@ -212,9 +288,11 @@ func (s *Service) findPlaces(ctx context.Context, targets []editTarget) {
 	_ = g.Wait()
 }
 
-// findPlace looks a's place up in each city in turn; the first city whose
-// results hold the place wins.
+// findPlace looks a's place up in each city in turn, within one
+// lookupTimeout; the first city whose results hold the place wins.
 func (s *Service) findPlace(ctx context.Context, a Action, cities []string) (*trip.TripStop, string) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
 	for _, city := range cities {
 		if ctx.Err() != nil {
 			break
@@ -233,8 +311,6 @@ func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripS
 	if city == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
 	found, err := s.d.Finder.FindPOIsInCity(ctx, a.PlaceQuery, city)
 	if err != nil {
 		s.d.Logger.WarnContext(ctx, "trip edit: place lookup failed",
@@ -260,14 +336,28 @@ func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripS
 	return placeStop(found[i])
 }
 
-// placeEdits turns looked-up targets into edits, in order: a place already
-// on the trip is skipped, one the batch already adds is dropped, a day-less
-// add is placed, and a stop is edited at most once.
+// placeEdits turns looked-up targets into edits, in order. A place already
+// on the trip is not added or swapped in, but named in skipped; the stops
+// this batch surely removes or replaces do not count as on the trip, so
+// "remove X, add X to day 3" moves X. A place the batch already writes is
+// dropped, a day-less add is placed, and a stop is edited at most once.
 func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
+	leaving, seen := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
+	for _, e := range targets {
+		if e.stop == nil || seen[e.stop.ID] {
+			continue
+		}
+		seen[e.stop.ID] = true
+		if !e.unsure && (e.a.Kind == KindRemoveStop || (e.a.Kind == KindReplaceStop && e.place != nil)) {
+			leaving[e.stop.ID] = true
+		}
+	}
 	onTrip, adding := newPlaceSet(), newPlaceSet()
 	for _, d := range t.Days {
 		for i := range d.Stops {
-			onTrip.add(&d.Stops[i])
+			if !leaving[d.Stops[i].ID] {
+				onTrip.add(&d.Stops[i])
+			}
 		}
 	}
 	pending := map[uuid.UUID]int{}
@@ -276,17 +366,28 @@ func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
 		edits   []stopEdit
 		skipped []string
 	)
+	// fresh reports whether place may be written: not already written by the
+	// batch, and not on the trip (then it is named in skipped, once).
+	fresh := func(place *trip.TripStop) bool {
+		if place == nil || adding.holds(place) {
+			return false
+		}
+		if onTrip.holds(place) {
+			skipped = append(skipped, place.Name)
+			adding.add(place)
+			return false
+		}
+		return true
+	}
 	for _, e := range targets {
 		a := e.a
-		var op trip.StopOp
+		var (
+			op    trip.StopOp
+			onDay uuid.UUID
+		)
 		switch a.Kind {
 		case KindAddStop:
-			if e.place == nil || adding.holds(e.place) {
-				continue
-			}
-			if onTrip.holds(e.place) {
-				skipped = append(skipped, e.place.Name)
-				adding.add(e.place) // named once, however often it was asked for
+			if !fresh(e.place) {
 				continue
 			}
 			day := e.day
@@ -300,7 +401,7 @@ func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
 				}
 			}
 			a.DayID, a.Stop = day.ID.String(), e.place
-			op = trip.StopOp{Kind: trip.StopAdd, DayID: day.ID, Stop: *e.place}
+			op, onDay = trip.StopOp{Kind: trip.StopAdd, DayID: day.ID, Stop: *e.place}, day.ID
 		default:
 			if touched[e.stop.ID] {
 				continue
@@ -311,11 +412,12 @@ func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
 			case KindRemoveStop:
 				op.Kind = trip.StopRemove
 			case KindReplaceStop:
-				if e.place == nil {
+				if !fresh(e.place) {
 					continue
 				}
+				_, on := trip.FindStop(t, e.stop.ID)
 				a.Stop = e.place
-				op.Kind, op.Stop = trip.StopReplace, *e.place
+				op.Kind, op.Stop, onDay = trip.StopReplace, *e.place, on.ID
 			case KindMoveStop:
 				to := dayNumbered(t, a.ToDay)
 				if to == nil {
@@ -331,11 +433,13 @@ func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
 		}
 		if op.Kind == trip.StopAdd {
 			pending[op.DayID]++
-			adding.add(e.place)
 		} else {
 			touched[op.StopID] = true
 		}
-		edits = append(edits, stopEdit{a: a, op: op, summary: summary})
+		if op.Kind == trip.StopAdd || op.Kind == trip.StopReplace {
+			adding.add(e.place)
+		}
+		edits = append(edits, stopEdit{a: a, op: op, summary: summary, onDay: onDay, unsure: e.unsure})
 	}
 	return edits, skipped
 }
@@ -343,23 +447,29 @@ func placeEdits(t *trip.Trip, targets []editTarget) ([]stopEdit, []string) {
 // placeDay is the day a day-less add goes on: the one with the fewest
 // stops, counting the adds this batch already put there (pending, by day
 // id), the lower day number on a tie. A non-empty city keeps to that city's
-// days, as on a multi-city trip. Nil when no day qualifies.
+// days, as on a multi-city trip. A travel day is chosen only when no other
+// day qualifies. Nil when no day does.
 func placeDay(t *trip.Trip, city string, pending map[uuid.UUID]int) *trip.TripDay {
-	var (
-		best     *trip.TripDay
-		bestLoad int
-	)
-	for i := range t.Days {
-		d := &t.Days[i]
-		if city != "" && !strings.EqualFold(cityOf(t, d), city) {
-			continue
+	for _, travel := range []bool{false, true} {
+		var (
+			best     *trip.TripDay
+			bestLoad int
+		)
+		for i := range t.Days {
+			d := &t.Days[i]
+			if d.TravelDay != travel || (city != "" && !strings.EqualFold(cityOf(t, d), city)) {
+				continue
+			}
+			load := len(d.Stops) + pending[d.ID]
+			if best == nil || load < bestLoad || (load == bestLoad && d.DayNumber < best.DayNumber) {
+				best, bestLoad = d, load
+			}
 		}
-		load := len(d.Stops) + pending[d.ID]
-		if best == nil || load < bestLoad || (load == bestLoad && d.DayNumber < best.DayNumber) {
-			best, bestLoad = d, load
+		if best != nil {
+			return best
 		}
 	}
-	return best
+	return nil
 }
 
 // placeSet tells whether a place is among some stops: the same POI, or the
@@ -396,7 +506,7 @@ func stopIDsOf(t *trip.Trip) map[uuid.UUID]bool {
 // editedIDs are the stops a write added and the ones it changed (moved, or
 // swapped in). The repository picks the ids of new stops when it saves, so
 // they are read off the saved trip: a stop that was not there before is
-// matched to the add or replace that wrote it by its place and name.
+// matched to the add or replace that wrote it by its day, place and name.
 func editedIDs(before map[uuid.UUID]bool, after *trip.Trip, edits []stopEdit) (added, changed []uuid.UUID) {
 	used := make([]bool, len(edits))
 	for _, d := range after.Days {
@@ -406,7 +516,7 @@ func editedIDs(before map[uuid.UUID]bool, after *trip.Trip, edits []stopEdit) (a
 			}
 			for i, e := range edits {
 				k := e.op.Kind
-				if used[i] || (k != trip.StopAdd && k != trip.StopReplace) ||
+				if used[i] || (k != trip.StopAdd && k != trip.StopReplace) || e.onDay != d.ID ||
 					e.op.Stop.POIID != st.POIID || e.op.Stop.Name != st.Name {
 					continue
 				}

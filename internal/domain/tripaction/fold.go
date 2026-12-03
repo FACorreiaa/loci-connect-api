@@ -10,9 +10,9 @@ import (
 )
 
 // FoldName is the one way two place names are compared: lower-cased,
-// accents removed, a leading "the " dropped, inner spaces collapsed. "The
-// Belém Tower" and "belem  tower" fold alike; "Belém" and "Belém Tower" do
-// not.
+// accents removed, punctuation turned to spaces, a leading "the " dropped,
+// inner spaces collapsed. "The Belém Tower" and "belem  tower" fold alike;
+// "Belém" and "Belém Tower" do not.
 func FoldName(s string) string {
 	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
 	folded, _, err := transform.String(t, s)
@@ -20,6 +20,14 @@ func FoldName(s string) string {
 		// Only malformed input fails; the unfolded name is a stricter key.
 		folded = s
 	}
+	// Punctuation and symbols separate words: "Time Out Market, Lisboa"
+	// holds "time out market".
+	folded = strings.Map(func(r rune) rune {
+		if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			return ' '
+		}
+		return r
+	}, folded)
 	words := strings.Fields(strings.ToLower(folded))
 	if len(words) > 1 && words[0] == "the" {
 		words = words[1:]
@@ -43,9 +51,15 @@ func pickNamed(query string, names []string) int {
 		if got == want {
 			return i
 		}
-		if contains < 0 && strings.Contains(" "+got+" ", " "+want+" ") {
+		if contains < 0 && holdsWords(got, want) {
 			contains = i
 		}
 	}
 	return contains
+}
+
+// holdsWords reports whether the folded name got holds the folded name want
+// as whole words.
+func holdsWords(got, want string) bool {
+	return want != "" && strings.Contains(" "+got+" ", " "+want+" ")
 }

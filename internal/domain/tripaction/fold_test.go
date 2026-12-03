@@ -15,6 +15,8 @@ func TestFoldName(t *testing.T) {
 	require.NotEqual(t, FoldName("Belém"), FoldName("Belém Tower"))
 	require.Equal(t, "theatro", FoldName("Theatro"), "only a leading word the is dropped")
 	require.Equal(t, "", FoldName("  "))
+	require.Equal(t, "time out market lisboa", FoldName("Time Out Market, Lisboa"), "punctuation separates words")
+	require.Equal(t, FoldName("St. George's Castle"), FoldName("St George's Castle"))
 }
 
 func TestPickNamed(t *testing.T) {
@@ -26,4 +28,5 @@ func TestPickNamed(t *testing.T) {
 	require.Equal(t, -1, pickNamed("Belem", []string{"Belemville Café"}), "contains means whole words")
 	require.Equal(t, -1, pickNamed("", names), "no name names nothing")
 	require.Equal(t, -1, pickNamed("the", names))
+	require.Equal(t, 0, pickNamed("Time Out Market", []string{"Time Out Market, Lisboa"}))
 }

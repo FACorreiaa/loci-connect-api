@@ -348,21 +348,170 @@ func TestEditModeCoPlannerSuggests(t *testing.T) {
 	require.Nil(t, again.Trip)
 }
 
-// stopNamed matches partially in both directions, so a loose name picks the
-// first stop it overlaps. Pinned here for the final review: in edit mode
-// that match drives a silent remove.
-func TestStopNamedPartialMatchIsPinned(t *testing.T) {
-	for name, want := range map[string]int{
-		"Belém":                          0, // the first stop containing it
-		"visit the Belém Tower Café now": 0, // a stop the name contains: Belém Tower comes first
-	} {
-		t.Run(name, func(t *testing.T) {
-			reply := `{"actions":[{"kind":"remove_stop","day":1,"stop_name":"` + name + `"}]}`
-			a := newApplyFixture(t, reply, []string{"Belém Tower", "Belém Tower Café"})
-			stops := a.plans.trips.t.Days[0].Stops
-			a.edit(t)
-			require.Len(t, a.plans.edits, 1)
-			require.Equal(t, stops[want].ID, a.plans.edits[0].ops[0].StopID)
+func removeReply(day int, name string) string {
+	b, _ := json.Marshal(map[string]any{"actions": []map[string]any{{"kind": "remove_stop", "day": day, "stop_name": name}}})
+	return string(b)
+}
+
+// A remove, replace or move is written without a confirm only when exactly
+// one stop surely matches; a loose or ambiguous match is a card the owner
+// confirms, and stopNamed's partial match alone never writes.
+func TestUnsureStopMatchIsACard(t *testing.T) {
+	cases := []struct {
+		name string
+		days [][]string
+		ask  string
+		want [2]int // day index, stop index of the stop the card names
+	}{
+		{"the asked name holds the stop's", [][]string{{"Belém Tower", "Belém Tower Café"}}, "visit the Belém Tower Café now", [2]int{0, 0}},
+		{"a stop holding a longer name", [][]string{{"Café"}}, "Café A Brasileira", [2]int{0, 0}},
+		{"two museums on the day", [][]string{{"National Tile Museum", "Museum of Art"}}, "the museum", [2]int{0, 0}},
+		{"two museums elsewhere", [][]string{{"Alfama"}, {"National Tile Museum"}, {"Museum of Art"}}, "the museum", [2]int{1, 0}},
+		{"two on the day", [][]string{{"Belém Tower", "Belém Tower Café"}}, "Belém", [2]int{0, 0}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApplyFixture(t, removeReply(1, c.ask), c.days...)
+			want := a.plans.trips.t.Days[c.want[0]].Stops[c.want[1]].ID
+			res := a.edit(t)
+			require.Empty(t, a.plans.edits, "nothing written without a confirm")
+			require.Nil(t, res.Trip)
+			require.Len(t, res.Proposals, 1)
+			require.Equal(t, KindRemoveStop, res.Proposals[0].Action.Kind)
+			require.Equal(t, want.String(), res.Proposals[0].Action.StopID)
+			require.Equal(t, 1, a.meter.spends[UnitEdit])
+			require.Zero(t, a.meter.refunds[UnitEdit])
 		})
 	}
+}
+
+func TestSureStopMatchIsWritten(t *testing.T) {
+	cases := []struct {
+		name string
+		days [][]string
+		day  int
+		ask  string
+		want [2]int
+	}{
+		{"folded exact", [][]string{{"Belém Tower", "Belém Tower Café"}}, 1, "Belem Tower", [2]int{0, 0}},
+		{"one stop holding the name", [][]string{{"Alfama"}, {"National Tile Museum"}}, 1, "tile museum", [2]int{1, 0}},
+		{"one on the named day beats others elsewhere", [][]string{{"Museum of Art"}, {"National Tile Museum"}}, 2, "museum", [2]int{1, 0}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApplyFixture(t, removeReply(c.day, c.ask), c.days...)
+			want := a.plans.trips.t.Days[c.want[0]].Stops[c.want[1]].ID
+			res := a.edit(t)
+			require.Len(t, a.plans.edits, 1)
+			require.Equal(t, trip.StopRemove, a.plans.edits[0].ops[0].Kind)
+			require.Equal(t, want, a.plans.edits[0].ops[0].StopID)
+			require.Empty(t, res.Proposals)
+		})
+	}
+	t.Run("no match is dropped", func(t *testing.T) {
+		a := newApplyFixture(t, removeReply(1, "Oceanário"), []string{"Alfama"})
+		res := a.edit(t)
+		require.True(t, res.Empty())
+		require.Empty(t, a.plans.edits)
+	})
+}
+
+func TestReplaceAndMoveReportChangedIDs(t *testing.T) {
+	reply := `{"actions":[
+		{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"LX Factory","named":true},
+		{"kind":"move_stop","day":1,"stop_name":"Chiado","to_day":2}]}`
+	a := newApplyFixture(t, reply, []string{"Alfama", "Chiado"}, nil)
+	a.finder.found["LX Factory"] = places("LX Factory")
+	alfama, chiado := a.plans.trips.t.Days[0].Stops[0].ID, a.plans.trips.t.Days[0].Stops[1].ID
+
+	res := a.edit(t)
+	require.Len(t, a.plans.edits, 1)
+	require.Len(t, a.plans.edits[0].ops, 2)
+	require.Empty(t, res.AddedStopIDs, "a replacement is not an add")
+	require.Len(t, res.ChangedStopIDs, 2)
+	require.Contains(t, res.ChangedStopIDs, chiado, "a moved stop keeps its id")
+	require.NotContains(t, res.ChangedStopIDs, alfama)
+	day1 := res.Trip.Days[0].Stops
+	require.Len(t, day1, 1)
+	require.Equal(t, "LX Factory", day1[0].Name)
+	require.Contains(t, res.ChangedStopIDs, day1[0].ID, "the replacement's new id")
+}
+
+func TestReplaceWithAPlaceOnTheTripIsSkipped(t *testing.T) {
+	reply := `{"actions":[{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"Belém Tower","named":true}]}`
+	a := newApplyFixture(t, reply, []string{"Alfama"}, []string{"Belém Tower"})
+	a.finder.found["Belém Tower"] = places("Belém Tower")
+
+	res := a.edit(t)
+	require.Empty(t, a.plans.edits)
+	require.Equal(t, []string{"Belém Tower"}, res.Skipped)
+	require.False(t, res.Empty())
+}
+
+func TestAddAndReplaceWithTheSamePlaceWritesItOnce(t *testing.T) {
+	for name, reply := range map[string]string{
+		"add first": `{"actions":[
+			{"kind":"add_stop","place":"LX Factory","named":true},
+			{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"LX Factory","named":true}]}`,
+		"replace first": `{"actions":[
+			{"kind":"replace_stop","day":1,"stop_name":"Alfama","place":"LX Factory","named":true},
+			{"kind":"add_stop","place":"LX Factory","named":true}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApplyFixture(t, reply, []string{"Alfama"}, nil)
+			a.finder.found["LX Factory"] = places("LX Factory")
+			res := a.edit(t)
+			require.Len(t, a.plans.edits, 1)
+			require.Len(t, a.plans.edits[0].ops, 1, "LX Factory is written once")
+			require.Empty(t, res.Skipped)
+		})
+	}
+}
+
+func TestRemoveThenAddTheSamePlaceMovesIt(t *testing.T) {
+	reply := `{"actions":[
+		{"kind":"remove_stop","day":1,"stop_name":"Belém Tower"},
+		{"kind":"add_stop","day":3,"place":"Belém Tower","named":true}]}`
+	a := newApplyFixture(t, reply, []string{"Belém Tower"}, nil, nil)
+	a.finder.found["Belém Tower"] = places("Belém Tower")
+
+	res := a.edit(t)
+	require.Empty(t, res.Skipped, "a stop the batch removes is not on the trip")
+	require.Len(t, a.plans.edits, 1)
+	ops := a.plans.edits[0].ops
+	require.Len(t, ops, 2)
+	require.Equal(t, trip.StopRemove, ops[0].Kind)
+	require.Equal(t, trip.StopAdd, ops[1].Kind)
+	require.Equal(t, a.days[2], ops[1].DayID)
+}
+
+// Two new stops with the same place and name: each is matched to the op
+// that wrote it by the day it landed on.
+func TestEditedIDsMatchOnTheDay(t *testing.T) {
+	day1, day2 := uuid.New(), uuid.New()
+	p := trip.TripStop{Name: "P", POIID: "poi"}
+	replacement, added := uuid.New(), uuid.New()
+	after := &trip.Trip{Days: []trip.TripDay{
+		{ID: day1, Stops: []trip.TripStop{{ID: replacement, Name: "P", POIID: "poi"}}},
+		{ID: day2, Stops: []trip.TripStop{{ID: added, Name: "P", POIID: "poi"}}},
+	}}
+	edits := []stopEdit{
+		{op: trip.StopOp{Kind: trip.StopAdd, DayID: day2, Stop: p}, onDay: day2},
+		{op: trip.StopOp{Kind: trip.StopReplace, StopID: uuid.New(), Stop: p}, onDay: day1},
+	}
+	gotAdded, gotChanged := editedIDs(map[uuid.UUID]bool{}, after, edits)
+	require.Equal(t, []uuid.UUID{added}, gotAdded)
+	require.Equal(t, []uuid.UUID{replacement}, gotChanged)
+}
+
+func TestPlaceDayPrefersNonTravelDays(t *testing.T) {
+	travel, busy := uuid.New(), uuid.New()
+	tr := &trip.Trip{Days: []trip.TripDay{
+		{ID: travel, DayNumber: 1, TravelDay: true},
+		{ID: busy, DayNumber: 2, Stops: []trip.TripStop{{Name: "A"}, {Name: "B"}}},
+	}}
+	require.Equal(t, busy, placeDay(tr, "", map[uuid.UUID]int{}).ID, "a busier ordinary day beats an empty travel day")
+	tr.Days[1].TravelDay = true
+	require.Equal(t, travel, placeDay(tr, "", map[uuid.UUID]int{}).ID, "only travel days: the lightest of them")
+	require.Nil(t, placeDay(&trip.Trip{}, "", nil))
 }
