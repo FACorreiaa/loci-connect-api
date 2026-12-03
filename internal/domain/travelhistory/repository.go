@@ -340,6 +340,11 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 			return nil, nil, err
 		}
 		if held {
+			// Nothing new to record, but the held visit may have been
+			// promoted to one made on the spot.
+			if err := tx.Commit(ctx); err != nil {
+				return nil, nil, fmt.Errorf("commit: %w", err)
+			}
 			return nil, nil, nil
 		}
 	}

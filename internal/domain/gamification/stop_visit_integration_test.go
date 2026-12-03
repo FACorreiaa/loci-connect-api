@@ -647,6 +647,21 @@ func TestRecordVisitAfterMarkStop(t *testing.T) {
 			if got := l.visits(poi); got != want {
 				t.Fatalf("%d visits, want %d", got, want)
 			}
+			// The older app's mark had no fix, so the check-off was a plain
+			// trip visit. Its RecordVisit says it was made on the spot, and
+			// that must survive being recognised as the same visit.
+			var source string
+			if err := l.pool.QueryRow(context.Background(),
+				`SELECT source FROM user_visited_pois WHERE user_id = $1 AND trip_stop_id = $2`, l.user, stop).Scan(&source); err != nil {
+				t.Fatal(err)
+			}
+			wantSource := "visit_event"
+			if tt.wantAdded {
+				wantSource = "trip"
+			}
+			if source != wantSource {
+				t.Fatalf("the stop's visit has source %q, want %q", source, wantSource)
+			}
 			if got := l.cityCount(l.cityName()); (got > cityBefore) != tt.wantAdded {
 				t.Fatalf("city visit_count %d → %d, want counted = %v", cityBefore, got, tt.wantAdded)
 			}

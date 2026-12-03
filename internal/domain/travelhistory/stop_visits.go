@@ -106,22 +106,34 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 // same day in the traveller's zone (the one the points layer keeps, UTC when
 // it is unset or unknown). It is RecordStopVisit's rule seen from the other
 // side, for the app that marks the stop first and records the visit second.
+//
+// That app's mark carries no fix, so the check-off was filed as a plain trip
+// visit. When in says the traveller was on the spot, the held visit is
+// promoted to say so: the order of the two calls must not decide what
+// history remembers.
 func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (bool, error) {
-	var held bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM user_visited_pois v
-			LEFT JOIN user_progress up ON up.user_id = v.user_id
-			LEFT JOIN pg_timezone_names tz ON tz.name = up.timezone
-			WHERE v.user_id = $1 AND v.poi_id = $2 AND v.trip_id = $3 AND v.trip_stop_id IS NOT NULL
-			  AND (v.visited_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
-			    = ($4::timestamptz AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)`,
-		userID, in.POIID, in.TripID, in.VisitedAt).Scan(&held)
+	const held = `
+		FROM user_visited_pois v
+		LEFT JOIN user_progress up ON up.user_id = v.user_id
+		LEFT JOIN pg_timezone_names tz ON tz.name = up.timezone
+		WHERE v.user_id = $1 AND v.poi_id = $2 AND v.trip_id = $3 AND v.trip_stop_id IS NOT NULL
+		  AND (v.visited_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
+		    = ($4::timestamptz AT TIME ZONE COALESCE(tz.name, 'UTC'))::date`
+	var found bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 `+held+`)`,
+		userID, in.POIID, in.TripID, in.VisitedAt).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("check stop visit: %w", err)
 	}
-	return held, nil
+	if found && in.Source == SourceVisitEvent {
+		if _, err := tx.Exec(ctx, `
+			UPDATE user_visited_pois SET source = 'visit_event'
+			WHERE source <> 'visit_event' AND id IN (SELECT v.id `+held+`)`,
+			userID, in.POIID, in.TripID, in.VisitedAt); err != nil {
+			return false, fmt.Errorf("promote stop visit: %w", err)
+		}
+	}
+	return found, nil
 }
 
 // DeleteStopVisit removes the visit filed under a trip stop, if there is one.
