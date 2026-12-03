@@ -64,7 +64,11 @@ var (
 	notDestinations = setOf("day", "days", "today", "tonight", "tomorrow", "morning", "afternoon",
 		"evening", "night", "lunch", "dinner", "breakfast", "weekend",
 		"the", "a", "an", "my", "our", "this", "that", "next",
-		"first", "second", "third", "fourth", "fifth")
+		"first", "second", "third", "fourth", "fifth",
+		"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+		"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "couple", "few")
+	// tailStops end a destination's words, besides gapStops.
+	tailStops = setOf("after", "before", "during", "then", "until", "so", "but", "that", "where", "which")
 	// notNames are folded words a title or city never matches on: the
 	// reference nouns, and what a default title like "One-day Sintra" starts with.
 	notNames = setOf("trip", "itinerary", "plan", "my", "the", "a",
@@ -130,7 +134,12 @@ func buildRef(gap, after []string) tripRef {
 	}
 	if len(after) >= 2 && destPreps[after[0]] && !notDestinations[after[1]] && !numberish(after[1]) {
 		r.dest = true
-		names = append(names, after[1:]...)
+		for _, w := range after[1:] {
+			if gapStops[w] || tailStops[w] {
+				break
+			}
+			names = append(names, w)
+		}
 	}
 	r.nameText = strings.Join(names, " ")
 	return r
@@ -146,9 +155,14 @@ func (s *Service) Route(ctx context.Context, in RouteInput) (Route, error) {
 		return Route{Kind: RouteSearch}, nil
 	}
 	msg := FoldName(in.Message)
+	var owned []trip.TripSummary
 	if hasEditVerb(msg) {
-		if r, ok, err := s.routeOwned(ctx, in, msg); err != nil || ok {
-			return r, err
+		r, ok, err := s.routeOwned(ctx, in, msg, &owned)
+		if err != nil {
+			return Route{}, err
+		}
+		if ok {
+			return s.noConflict(ctx, in, msg, owned, r)
 		}
 	}
 	if in.SessionFollowUps {
@@ -157,10 +171,46 @@ func (s *Service) Route(ctx context.Context, in RouteInput) (Route, error) {
 			return Route{}, err
 		}
 		if t != nil {
-			return Route{Kind: RouteEdit, TripID: t.ID, FromSession: true}, nil
+			return s.noConflict(ctx, in, msg, owned, Route{Kind: RouteEdit, TripID: t.ID, FromSession: true})
 		}
 	}
 	return Route{Kind: RouteSearch}, nil
+}
+
+// noConflict is the one rule behind every target: a conflict is a pick,
+// never a silent edit. When the message names an owned trip other than the
+// resolved target (whole words, drafts included), the user is asked which.
+// owned is nil when no edit verb was seen; the list is never read for this.
+func (s *Service) noConflict(ctx context.Context, in RouteInput, msg string, owned []trip.TripSummary, r Route) (Route, error) {
+	if r.Kind != RouteEdit || len(owned) == 0 {
+		return r, nil
+	}
+	var others []trip.TripSummary
+	for _, t := range owned {
+		if t.ID != r.TripID && namesTrip(msg, t) {
+			others = append(others, t)
+		}
+	}
+	if len(others) == 0 {
+		return r, nil
+	}
+	var target *trip.TripSummary
+	for i := range owned {
+		if owned[i].ID == r.TripID {
+			target = &owned[i]
+		}
+	}
+	if target == nil {
+		// The session's own trip, when the list did not hold it.
+		t, err := s.sessionTrip(ctx, in)
+		if err != nil || t == nil || t.ID != r.TripID {
+			return r, err
+		}
+		target = &trip.TripSummary{ID: t.ID, Title: t.Title, CityName: t.CityName, Days: len(t.Days), SavedAt: t.SavedAt, UpdatedAt: t.UpdatedAt}
+	}
+	all := append([]trip.TripSummary{*target}, others...)
+	sortNewest(all)
+	return pickRoute(all), nil
 }
 
 // sessionTrip is the caller's own trip of the session, or nil.
@@ -189,8 +239,9 @@ func hasEditVerb(folded string) bool {
 
 // routeOwned is decision step 2; ok is false when routing should go on to
 // the session trip.
-func (s *Service) routeOwned(ctx context.Context, in RouteInput, msg string) (Route, bool, error) {
+func (s *Service) routeOwned(ctx context.Context, in RouteInput, msg string, ownedOut *[]trip.TripSummary) (Route, bool, error) {
 	owned, err := s.d.Owned.ListTripSummaries(ctx, in.UserID, ownedScan)
+	*ownedOut = owned
 	if err != nil {
 		return Route{}, false, fmt.Errorf("list trips: %w", err)
 	}

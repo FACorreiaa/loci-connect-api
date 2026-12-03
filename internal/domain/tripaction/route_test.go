@@ -61,7 +61,7 @@ func TestRoute(t *testing.T) {
 	lisbonNew, lisbonOld := kept("Lisbon · 3 days", "Lisbon", 1), kept("Lisbon weekend", "Lisbon", 5)
 	porto := kept("Porto", "Porto", 2)
 	rome := kept("Rome", "Rome", 3)
-	sessionTrip := &trip.Trip{ID: uuid.New(), UserID: user}
+	sessionTrip := &trip.Trip{ID: uuid.New(), UserID: user, UpdatedAt: routeNow}
 	sessionTripOther := &trip.Trip{ID: uuid.New(), UserID: uuid.New()}
 	var seven []trip.TripSummary
 	for i := 0; i < 7; i++ {
@@ -71,6 +71,8 @@ func TestRoute(t *testing.T) {
 	draftA, draftB := draft("A", "A", 1), draft("B", "B", 2)
 	belem := kept("Belém", "Lisbon", 1)
 	draftFaro := draft("Faro", "Faro", 0)
+	portoSession := &trip.Trip{ID: uuid.New(), UserID: user, CityName: "Porto", Title: "Porto", UpdatedAt: routeNow.Add(-72 * time.Hour)}
+	lisbonDraft := draft("Lisbon", "Lisbon", 0)
 
 	tests := []struct {
 		name    string
@@ -132,7 +134,7 @@ func TestRoute(t *testing.T) {
 		{name: "day 2 plan", msg: "add a museum to the day 2 plan", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
 		{name: "plan for tonight", msg: "add dinner to the plan for tonight", owned: []trip.TripSummary{lisbonNew}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
 		{name: "trip for a park", msg: "swap the museum in my trip for a park", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
-		{name: "city elsewhere does not beat the session", msg: "add Porto wine tasting to the trip", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "city elsewhere conflicts with the session", msg: "add Porto wine tasting to the trip", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RoutePick, cands: []uuid.UUID{sessionTrip.ID, porto.ID}},
 		{name: "city without a noun", msg: "add a museum to Lisbon", owned: []trip.TripSummary{lisbonNew, porto}, kind: RouteEdit, edit: lisbonNew.ID},
 		{name: "city in the gap", msg: "add the Belém Tower to my Lisbon trip", owned: []trip.TripSummary{porto, lisbonNew}, session: sessionTrip, follow: true, kind: RouteEdit, edit: lisbonNew.ID},
 		{name: "preposition never in the gap", msg: "put the bar in my trip", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
@@ -148,6 +150,18 @@ func TestRoute(t *testing.T) {
 		{name: "last saved without noun is no latest", msg: "add the spot I last saved to Lisbon", owned: []trip.TripSummary{porto, lisbonOld}, kind: RouteEdit, edit: lisbonOld.ID},
 		{name: "city match without reference skips drafts", msg: "add a nice rooftop bar", owned: []trip.TripSummary{draft("Nice", "Nice", 1)}, kind: RouteSearch},
 		{name: "city match with reference reaches drafts", msg: "add a rooftop bar to my Nice trip", owned: []trip.TripSummary{draft("Nice", "Nice", 1)}, kind: RouteEdit},
+		{name: "conflict, session Porto vs Lisbon in message", msg: "add the Belém Tower in Lisbon to the trip", owned: []trip.TripSummary{lisbonNew, porto}, session: portoSession, follow: true, kind: RoutePick, cands: []uuid.UUID{lisbonNew.ID, portoSession.ID}},
+		{name: "conflict, kept Porto vs Lisbon draft", msg: "add the Belém Tower in Lisbon to the trip", owned: []trip.TripSummary{porto, lisbonDraft}, kind: RoutePick, cands: []uuid.UUID{lisbonDraft.ID, porto.ID}},
+		{name: "gap name beats the session", msg: "add the Belém Tower to my Lisbon trip", owned: []trip.TripSummary{lisbonNew, porto}, session: portoSession, follow: true, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "conflict on step 3", msg: "add Porto wine tasting", owned: []trip.TripSummary{draft("Porto", "Porto", 2)}, session: sessionTrip, follow: true, kind: RoutePick},
+		{name: "kept name without noun beats the session", msg: "add Porto wine tasting", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: porto.ID},
+		{name: "destination tail stops at a stop word", msg: "move the castle to my trip to Sintra after lunch in Porto", owned: []trip.TripSummary{porto}, kind: RouteSearch},
+		{name: "weekday is no destination", msg: "add a bar to my trip for Saturday", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
+		{name: "number word is no destination", msg: "add a museum to the trip in two days", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
+		// Pinned, not endorsed: the downstream backstop is Task 12's city-scoped
+		// lookup, which never generates, so a place outside the trip's city comes
+		// back unresolved and nothing is written.
+		{name: "place in another city still routes to the trip", msg: "add the Colosseum in Rome to my trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
 		{name: "verb is a whole word", msg: "address my Lisbon trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
 		{name: "accent folded", msg: "remove the zoo from my Belem trip", owned: []trip.TripSummary{belem, porto}, kind: RouteEdit, edit: belem.ID},
 		{name: "short fragment never matches", msg: "add a bar in Li", owned: []trip.TripSummary{kept("Li", "Li", 1), porto}, kind: RouteSearch},
