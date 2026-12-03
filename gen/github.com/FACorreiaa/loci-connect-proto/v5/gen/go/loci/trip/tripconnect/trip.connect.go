@@ -42,6 +42,30 @@ const (
 	TripServiceGetTripForSessionProcedure = "/loci.trip.TripService/GetTripForSession"
 	// TripServiceListTripsProcedure is the fully-qualified name of the TripService's ListTrips RPC.
 	TripServiceListTripsProcedure = "/loci.trip.TripService/ListTrips"
+	// TripServiceSetTripKeptProcedure is the fully-qualified name of the TripService's SetTripKept RPC.
+	TripServiceSetTripKeptProcedure = "/loci.trip.TripService/SetTripKept"
+	// TripServiceRenameTripProcedure is the fully-qualified name of the TripService's RenameTrip RPC.
+	TripServiceRenameTripProcedure = "/loci.trip.TripService/RenameTrip"
+	// TripServiceDeleteTripProcedure is the fully-qualified name of the TripService's DeleteTrip RPC.
+	TripServiceDeleteTripProcedure = "/loci.trip.TripService/DeleteTrip"
+	// TripServiceRestoreDeletedTripProcedure is the fully-qualified name of the TripService's
+	// RestoreDeletedTrip RPC.
+	TripServiceRestoreDeletedTripProcedure = "/loci.trip.TripService/RestoreDeletedTrip"
+	// TripServiceAddDayProcedure is the fully-qualified name of the TripService's AddDay RPC.
+	TripServiceAddDayProcedure = "/loci.trip.TripService/AddDay"
+	// TripServiceRemoveDayProcedure is the fully-qualified name of the TripService's RemoveDay RPC.
+	TripServiceRemoveDayProcedure = "/loci.trip.TripService/RemoveDay"
+	// TripServiceSetStopNoteProcedure is the fully-qualified name of the TripService's SetStopNote RPC.
+	TripServiceSetStopNoteProcedure = "/loci.trip.TripService/SetStopNote"
+	// TripServiceListTripVersionsProcedure is the fully-qualified name of the TripService's
+	// ListTripVersions RPC.
+	TripServiceListTripVersionsProcedure = "/loci.trip.TripService/ListTripVersions"
+	// TripServiceGetTripVersionProcedure is the fully-qualified name of the TripService's
+	// GetTripVersion RPC.
+	TripServiceGetTripVersionProcedure = "/loci.trip.TripService/GetTripVersion"
+	// TripServiceRestoreTripVersionProcedure is the fully-qualified name of the TripService's
+	// RestoreTripVersion RPC.
+	TripServiceRestoreTripVersionProcedure = "/loci.trip.TripService/RestoreTripVersion"
 	// TripServiceShareTripProcedure is the fully-qualified name of the TripService's ShareTrip RPC.
 	TripServiceShareTripProcedure = "/loci.trip.TripService/ShareTrip"
 	// TripServiceSetTripVisibilityProcedure is the fully-qualified name of the TripService's
@@ -169,6 +193,16 @@ var (
 	tripServiceGetTripMethodDescriptor                  = tripServiceServiceDescriptor.Methods().ByName("GetTrip")
 	tripServiceGetTripForSessionMethodDescriptor        = tripServiceServiceDescriptor.Methods().ByName("GetTripForSession")
 	tripServiceListTripsMethodDescriptor                = tripServiceServiceDescriptor.Methods().ByName("ListTrips")
+	tripServiceSetTripKeptMethodDescriptor              = tripServiceServiceDescriptor.Methods().ByName("SetTripKept")
+	tripServiceRenameTripMethodDescriptor               = tripServiceServiceDescriptor.Methods().ByName("RenameTrip")
+	tripServiceDeleteTripMethodDescriptor               = tripServiceServiceDescriptor.Methods().ByName("DeleteTrip")
+	tripServiceRestoreDeletedTripMethodDescriptor       = tripServiceServiceDescriptor.Methods().ByName("RestoreDeletedTrip")
+	tripServiceAddDayMethodDescriptor                   = tripServiceServiceDescriptor.Methods().ByName("AddDay")
+	tripServiceRemoveDayMethodDescriptor                = tripServiceServiceDescriptor.Methods().ByName("RemoveDay")
+	tripServiceSetStopNoteMethodDescriptor              = tripServiceServiceDescriptor.Methods().ByName("SetStopNote")
+	tripServiceListTripVersionsMethodDescriptor         = tripServiceServiceDescriptor.Methods().ByName("ListTripVersions")
+	tripServiceGetTripVersionMethodDescriptor           = tripServiceServiceDescriptor.Methods().ByName("GetTripVersion")
+	tripServiceRestoreTripVersionMethodDescriptor       = tripServiceServiceDescriptor.Methods().ByName("RestoreTripVersion")
 	tripServiceShareTripMethodDescriptor                = tripServiceServiceDescriptor.Methods().ByName("ShareTrip")
 	tripServiceSetTripVisibilityMethodDescriptor        = tripServiceServiceDescriptor.Methods().ByName("SetTripVisibility")
 	tripServiceGetSharedTripMethodDescriptor            = tripServiceServiceDescriptor.Methods().ByName("GetSharedTrip")
@@ -226,6 +260,23 @@ type TripServiceClient interface {
 	// updated wins.
 	GetTripForSession(context.Context, *connect.Request[trip.GetTripForSessionRequest]) (*connect.Response[trip.TripDraft], error)
 	ListTrips(context.Context, *connect.Request[trip.ListTripsRequest]) (*connect.Response[trip.ListTripsResponse], error)
+	// SetTripKept keeps a trip, or turns it back into a draft. Owner only.
+	SetTripKept(context.Context, *connect.Request[trip.SetTripKeptRequest]) (*connect.Response[trip.TripDraft], error)
+	// RenameTrip changes the trip's title. Takes base_version.
+	RenameTrip(context.Context, *connect.Request[trip.RenameTripRequest]) (*connect.Response[trip.TripDraft], error)
+	// DeleteTrip soft-deletes a trip. Owner only; undo with RestoreDeletedTrip.
+	DeleteTrip(context.Context, *connect.Request[trip.DeleteTripRequest]) (*connect.Response[trip.DeleteTripResponse], error)
+	// RestoreDeletedTrip brings back a trip deleted with DeleteTrip.
+	RestoreDeletedTrip(context.Context, *connect.Request[trip.RestoreDeletedTripRequest]) (*connect.Response[trip.TripDraft], error)
+	// AddDay adds an empty day after after_day_id, or at the end.
+	AddDay(context.Context, *connect.Request[trip.AddDayRequest]) (*connect.Response[trip.TripDraft], error)
+	RemoveDay(context.Context, *connect.Request[trip.RemoveDayRequest]) (*connect.Response[trip.TripDraft], error)
+	// SetStopNote sets the traveller's own note on a stop (TripStop.user_note).
+	SetStopNote(context.Context, *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error)
+	// Version history of a trip.
+	ListTripVersions(context.Context, *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error)
+	GetTripVersion(context.Context, *connect.Request[trip.GetTripVersionRequest]) (*connect.Response[trip.TripDraft], error)
+	RestoreTripVersion(context.Context, *connect.Request[trip.RestoreTripVersionRequest]) (*connect.Response[trip.TripDraft], error)
 	// ShareTrip is the old sharing call: is_public = true sets LINK visibility,
 	// false sets PRIVATE. Use SetTripVisibility.
 	//
@@ -358,6 +409,66 @@ func NewTripServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			httpClient,
 			baseURL+TripServiceListTripsProcedure,
 			connect.WithSchema(tripServiceListTripsMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		setTripKept: connect.NewClient[trip.SetTripKeptRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceSetTripKeptProcedure,
+			connect.WithSchema(tripServiceSetTripKeptMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		renameTrip: connect.NewClient[trip.RenameTripRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceRenameTripProcedure,
+			connect.WithSchema(tripServiceRenameTripMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		deleteTrip: connect.NewClient[trip.DeleteTripRequest, trip.DeleteTripResponse](
+			httpClient,
+			baseURL+TripServiceDeleteTripProcedure,
+			connect.WithSchema(tripServiceDeleteTripMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		restoreDeletedTrip: connect.NewClient[trip.RestoreDeletedTripRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceRestoreDeletedTripProcedure,
+			connect.WithSchema(tripServiceRestoreDeletedTripMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		addDay: connect.NewClient[trip.AddDayRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceAddDayProcedure,
+			connect.WithSchema(tripServiceAddDayMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		removeDay: connect.NewClient[trip.RemoveDayRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceRemoveDayProcedure,
+			connect.WithSchema(tripServiceRemoveDayMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		setStopNote: connect.NewClient[trip.SetStopNoteRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceSetStopNoteProcedure,
+			connect.WithSchema(tripServiceSetStopNoteMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		listTripVersions: connect.NewClient[trip.ListTripVersionsRequest, trip.ListTripVersionsResponse](
+			httpClient,
+			baseURL+TripServiceListTripVersionsProcedure,
+			connect.WithSchema(tripServiceListTripVersionsMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		getTripVersion: connect.NewClient[trip.GetTripVersionRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceGetTripVersionProcedure,
+			connect.WithSchema(tripServiceGetTripVersionMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		restoreTripVersion: connect.NewClient[trip.RestoreTripVersionRequest, trip.TripDraft](
+			httpClient,
+			baseURL+TripServiceRestoreTripVersionProcedure,
+			connect.WithSchema(tripServiceRestoreTripVersionMethodDescriptor),
 			connect.WithClientOptions(opts...),
 		),
 		shareTrip: connect.NewClient[trip.ShareTripRequest, trip.ShareTripResponse](
@@ -627,6 +738,16 @@ type tripServiceClient struct {
 	getTrip                  *connect.Client[trip.GetTripRequest, trip.TripDraft]
 	getTripForSession        *connect.Client[trip.GetTripForSessionRequest, trip.TripDraft]
 	listTrips                *connect.Client[trip.ListTripsRequest, trip.ListTripsResponse]
+	setTripKept              *connect.Client[trip.SetTripKeptRequest, trip.TripDraft]
+	renameTrip               *connect.Client[trip.RenameTripRequest, trip.TripDraft]
+	deleteTrip               *connect.Client[trip.DeleteTripRequest, trip.DeleteTripResponse]
+	restoreDeletedTrip       *connect.Client[trip.RestoreDeletedTripRequest, trip.TripDraft]
+	addDay                   *connect.Client[trip.AddDayRequest, trip.TripDraft]
+	removeDay                *connect.Client[trip.RemoveDayRequest, trip.TripDraft]
+	setStopNote              *connect.Client[trip.SetStopNoteRequest, trip.TripDraft]
+	listTripVersions         *connect.Client[trip.ListTripVersionsRequest, trip.ListTripVersionsResponse]
+	getTripVersion           *connect.Client[trip.GetTripVersionRequest, trip.TripDraft]
+	restoreTripVersion       *connect.Client[trip.RestoreTripVersionRequest, trip.TripDraft]
 	shareTrip                *connect.Client[trip.ShareTripRequest, trip.ShareTripResponse]
 	setTripVisibility        *connect.Client[trip.SetTripVisibilityRequest, trip.SetTripVisibilityResponse]
 	getSharedTrip            *connect.Client[trip.GetSharedTripRequest, trip.TripDraft]
@@ -690,6 +811,56 @@ func (c *tripServiceClient) GetTripForSession(ctx context.Context, req *connect.
 // ListTrips calls loci.trip.TripService.ListTrips.
 func (c *tripServiceClient) ListTrips(ctx context.Context, req *connect.Request[trip.ListTripsRequest]) (*connect.Response[trip.ListTripsResponse], error) {
 	return c.listTrips.CallUnary(ctx, req)
+}
+
+// SetTripKept calls loci.trip.TripService.SetTripKept.
+func (c *tripServiceClient) SetTripKept(ctx context.Context, req *connect.Request[trip.SetTripKeptRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.setTripKept.CallUnary(ctx, req)
+}
+
+// RenameTrip calls loci.trip.TripService.RenameTrip.
+func (c *tripServiceClient) RenameTrip(ctx context.Context, req *connect.Request[trip.RenameTripRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.renameTrip.CallUnary(ctx, req)
+}
+
+// DeleteTrip calls loci.trip.TripService.DeleteTrip.
+func (c *tripServiceClient) DeleteTrip(ctx context.Context, req *connect.Request[trip.DeleteTripRequest]) (*connect.Response[trip.DeleteTripResponse], error) {
+	return c.deleteTrip.CallUnary(ctx, req)
+}
+
+// RestoreDeletedTrip calls loci.trip.TripService.RestoreDeletedTrip.
+func (c *tripServiceClient) RestoreDeletedTrip(ctx context.Context, req *connect.Request[trip.RestoreDeletedTripRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.restoreDeletedTrip.CallUnary(ctx, req)
+}
+
+// AddDay calls loci.trip.TripService.AddDay.
+func (c *tripServiceClient) AddDay(ctx context.Context, req *connect.Request[trip.AddDayRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.addDay.CallUnary(ctx, req)
+}
+
+// RemoveDay calls loci.trip.TripService.RemoveDay.
+func (c *tripServiceClient) RemoveDay(ctx context.Context, req *connect.Request[trip.RemoveDayRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.removeDay.CallUnary(ctx, req)
+}
+
+// SetStopNote calls loci.trip.TripService.SetStopNote.
+func (c *tripServiceClient) SetStopNote(ctx context.Context, req *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.setStopNote.CallUnary(ctx, req)
+}
+
+// ListTripVersions calls loci.trip.TripService.ListTripVersions.
+func (c *tripServiceClient) ListTripVersions(ctx context.Context, req *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error) {
+	return c.listTripVersions.CallUnary(ctx, req)
+}
+
+// GetTripVersion calls loci.trip.TripService.GetTripVersion.
+func (c *tripServiceClient) GetTripVersion(ctx context.Context, req *connect.Request[trip.GetTripVersionRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.getTripVersion.CallUnary(ctx, req)
+}
+
+// RestoreTripVersion calls loci.trip.TripService.RestoreTripVersion.
+func (c *tripServiceClient) RestoreTripVersion(ctx context.Context, req *connect.Request[trip.RestoreTripVersionRequest]) (*connect.Response[trip.TripDraft], error) {
+	return c.restoreTripVersion.CallUnary(ctx, req)
 }
 
 // ShareTrip calls loci.trip.TripService.ShareTrip.
@@ -921,6 +1092,23 @@ type TripServiceHandler interface {
 	// updated wins.
 	GetTripForSession(context.Context, *connect.Request[trip.GetTripForSessionRequest]) (*connect.Response[trip.TripDraft], error)
 	ListTrips(context.Context, *connect.Request[trip.ListTripsRequest]) (*connect.Response[trip.ListTripsResponse], error)
+	// SetTripKept keeps a trip, or turns it back into a draft. Owner only.
+	SetTripKept(context.Context, *connect.Request[trip.SetTripKeptRequest]) (*connect.Response[trip.TripDraft], error)
+	// RenameTrip changes the trip's title. Takes base_version.
+	RenameTrip(context.Context, *connect.Request[trip.RenameTripRequest]) (*connect.Response[trip.TripDraft], error)
+	// DeleteTrip soft-deletes a trip. Owner only; undo with RestoreDeletedTrip.
+	DeleteTrip(context.Context, *connect.Request[trip.DeleteTripRequest]) (*connect.Response[trip.DeleteTripResponse], error)
+	// RestoreDeletedTrip brings back a trip deleted with DeleteTrip.
+	RestoreDeletedTrip(context.Context, *connect.Request[trip.RestoreDeletedTripRequest]) (*connect.Response[trip.TripDraft], error)
+	// AddDay adds an empty day after after_day_id, or at the end.
+	AddDay(context.Context, *connect.Request[trip.AddDayRequest]) (*connect.Response[trip.TripDraft], error)
+	RemoveDay(context.Context, *connect.Request[trip.RemoveDayRequest]) (*connect.Response[trip.TripDraft], error)
+	// SetStopNote sets the traveller's own note on a stop (TripStop.user_note).
+	SetStopNote(context.Context, *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error)
+	// Version history of a trip.
+	ListTripVersions(context.Context, *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error)
+	GetTripVersion(context.Context, *connect.Request[trip.GetTripVersionRequest]) (*connect.Response[trip.TripDraft], error)
+	RestoreTripVersion(context.Context, *connect.Request[trip.RestoreTripVersionRequest]) (*connect.Response[trip.TripDraft], error)
 	// ShareTrip is the old sharing call: is_public = true sets LINK visibility,
 	// false sets PRIVATE. Use SetTripVisibility.
 	//
@@ -1049,6 +1237,66 @@ func NewTripServiceHandler(svc TripServiceHandler, opts ...connect.HandlerOption
 		TripServiceListTripsProcedure,
 		svc.ListTrips,
 		connect.WithSchema(tripServiceListTripsMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceSetTripKeptHandler := connect.NewUnaryHandler(
+		TripServiceSetTripKeptProcedure,
+		svc.SetTripKept,
+		connect.WithSchema(tripServiceSetTripKeptMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceRenameTripHandler := connect.NewUnaryHandler(
+		TripServiceRenameTripProcedure,
+		svc.RenameTrip,
+		connect.WithSchema(tripServiceRenameTripMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceDeleteTripHandler := connect.NewUnaryHandler(
+		TripServiceDeleteTripProcedure,
+		svc.DeleteTrip,
+		connect.WithSchema(tripServiceDeleteTripMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceRestoreDeletedTripHandler := connect.NewUnaryHandler(
+		TripServiceRestoreDeletedTripProcedure,
+		svc.RestoreDeletedTrip,
+		connect.WithSchema(tripServiceRestoreDeletedTripMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceAddDayHandler := connect.NewUnaryHandler(
+		TripServiceAddDayProcedure,
+		svc.AddDay,
+		connect.WithSchema(tripServiceAddDayMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceRemoveDayHandler := connect.NewUnaryHandler(
+		TripServiceRemoveDayProcedure,
+		svc.RemoveDay,
+		connect.WithSchema(tripServiceRemoveDayMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceSetStopNoteHandler := connect.NewUnaryHandler(
+		TripServiceSetStopNoteProcedure,
+		svc.SetStopNote,
+		connect.WithSchema(tripServiceSetStopNoteMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceListTripVersionsHandler := connect.NewUnaryHandler(
+		TripServiceListTripVersionsProcedure,
+		svc.ListTripVersions,
+		connect.WithSchema(tripServiceListTripVersionsMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceGetTripVersionHandler := connect.NewUnaryHandler(
+		TripServiceGetTripVersionProcedure,
+		svc.GetTripVersion,
+		connect.WithSchema(tripServiceGetTripVersionMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	tripServiceRestoreTripVersionHandler := connect.NewUnaryHandler(
+		TripServiceRestoreTripVersionProcedure,
+		svc.RestoreTripVersion,
+		connect.WithSchema(tripServiceRestoreTripVersionMethodDescriptor),
 		connect.WithHandlerOptions(opts...),
 	)
 	tripServiceShareTripHandler := connect.NewUnaryHandler(
@@ -1319,6 +1567,26 @@ func NewTripServiceHandler(svc TripServiceHandler, opts ...connect.HandlerOption
 			tripServiceGetTripForSessionHandler.ServeHTTP(w, r)
 		case TripServiceListTripsProcedure:
 			tripServiceListTripsHandler.ServeHTTP(w, r)
+		case TripServiceSetTripKeptProcedure:
+			tripServiceSetTripKeptHandler.ServeHTTP(w, r)
+		case TripServiceRenameTripProcedure:
+			tripServiceRenameTripHandler.ServeHTTP(w, r)
+		case TripServiceDeleteTripProcedure:
+			tripServiceDeleteTripHandler.ServeHTTP(w, r)
+		case TripServiceRestoreDeletedTripProcedure:
+			tripServiceRestoreDeletedTripHandler.ServeHTTP(w, r)
+		case TripServiceAddDayProcedure:
+			tripServiceAddDayHandler.ServeHTTP(w, r)
+		case TripServiceRemoveDayProcedure:
+			tripServiceRemoveDayHandler.ServeHTTP(w, r)
+		case TripServiceSetStopNoteProcedure:
+			tripServiceSetStopNoteHandler.ServeHTTP(w, r)
+		case TripServiceListTripVersionsProcedure:
+			tripServiceListTripVersionsHandler.ServeHTTP(w, r)
+		case TripServiceGetTripVersionProcedure:
+			tripServiceGetTripVersionHandler.ServeHTTP(w, r)
+		case TripServiceRestoreTripVersionProcedure:
+			tripServiceRestoreTripVersionHandler.ServeHTTP(w, r)
 		case TripServiceShareTripProcedure:
 			tripServiceShareTripHandler.ServeHTTP(w, r)
 		case TripServiceSetTripVisibilityProcedure:
@@ -1428,6 +1696,46 @@ func (UnimplementedTripServiceHandler) GetTripForSession(context.Context, *conne
 
 func (UnimplementedTripServiceHandler) ListTrips(context.Context, *connect.Request[trip.ListTripsRequest]) (*connect.Response[trip.ListTripsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.ListTrips is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) SetTripKept(context.Context, *connect.Request[trip.SetTripKeptRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.SetTripKept is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) RenameTrip(context.Context, *connect.Request[trip.RenameTripRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.RenameTrip is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) DeleteTrip(context.Context, *connect.Request[trip.DeleteTripRequest]) (*connect.Response[trip.DeleteTripResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.DeleteTrip is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) RestoreDeletedTrip(context.Context, *connect.Request[trip.RestoreDeletedTripRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.RestoreDeletedTrip is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) AddDay(context.Context, *connect.Request[trip.AddDayRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.AddDay is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) RemoveDay(context.Context, *connect.Request[trip.RemoveDayRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.RemoveDay is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) SetStopNote(context.Context, *connect.Request[trip.SetStopNoteRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.SetStopNote is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) ListTripVersions(context.Context, *connect.Request[trip.ListTripVersionsRequest]) (*connect.Response[trip.ListTripVersionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.ListTripVersions is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) GetTripVersion(context.Context, *connect.Request[trip.GetTripVersionRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.GetTripVersion is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) RestoreTripVersion(context.Context, *connect.Request[trip.RestoreTripVersionRequest]) (*connect.Response[trip.TripDraft], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.RestoreTripVersion is not implemented"))
 }
 
 func (UnimplementedTripServiceHandler) ShareTrip(context.Context, *connect.Request[trip.ShareTripRequest]) (*connect.Response[trip.ShareTripResponse], error) {

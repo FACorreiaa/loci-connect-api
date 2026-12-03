@@ -661,6 +661,63 @@ func (ChecklistItemKind) EnumDescriptor() ([]byte, []int) {
 	return file_loci_trip_trip_proto_rawDescGZIP(), []int{10}
 }
 
+// TripListFilter narrows ListTrips.
+type TripListFilter int32
+
+const (
+	// Every non-deleted trip.
+	TripListFilter_TRIP_LIST_FILTER_UNSPECIFIED TripListFilter = 0
+	// Only trips that were kept (saved_at set).
+	TripListFilter_TRIP_LIST_FILTER_KEPT TripListFilter = 1
+	// Only trips that were not kept (saved_at null).
+	TripListFilter_TRIP_LIST_FILTER_DRAFTS TripListFilter = 2
+	// Deleted trips, for restoring. Owner only; ignores include_member.
+	TripListFilter_TRIP_LIST_FILTER_DELETED TripListFilter = 3
+)
+
+// Enum value maps for TripListFilter.
+var (
+	TripListFilter_name = map[int32]string{
+		0: "TRIP_LIST_FILTER_UNSPECIFIED",
+		1: "TRIP_LIST_FILTER_KEPT",
+		2: "TRIP_LIST_FILTER_DRAFTS",
+		3: "TRIP_LIST_FILTER_DELETED",
+	}
+	TripListFilter_value = map[string]int32{
+		"TRIP_LIST_FILTER_UNSPECIFIED": 0,
+		"TRIP_LIST_FILTER_KEPT":        1,
+		"TRIP_LIST_FILTER_DRAFTS":      2,
+		"TRIP_LIST_FILTER_DELETED":     3,
+	}
+)
+
+func (x TripListFilter) Enum() *TripListFilter {
+	p := new(TripListFilter)
+	*p = x
+	return p
+}
+
+func (x TripListFilter) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TripListFilter) Descriptor() protoreflect.EnumDescriptor {
+	return file_loci_trip_trip_proto_enumTypes[11].Descriptor()
+}
+
+func (TripListFilter) Type() protoreflect.EnumType {
+	return &file_loci_trip_trip_proto_enumTypes[11]
+}
+
+func (x TripListFilter) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TripListFilter.Descriptor instead.
+func (TripListFilter) EnumDescriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{11}
+}
+
 // ExportFormat selects the export artifact.
 type ExportFormat int32
 
@@ -698,11 +755,11 @@ func (x ExportFormat) String() string {
 }
 
 func (ExportFormat) Descriptor() protoreflect.EnumDescriptor {
-	return file_loci_trip_trip_proto_enumTypes[11].Descriptor()
+	return file_loci_trip_trip_proto_enumTypes[12].Descriptor()
 }
 
 func (ExportFormat) Type() protoreflect.EnumType {
-	return &file_loci_trip_trip_proto_enumTypes[11]
+	return &file_loci_trip_trip_proto_enumTypes[12]
 }
 
 func (x ExportFormat) Number() protoreflect.EnumNumber {
@@ -711,7 +768,7 @@ func (x ExportFormat) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExportFormat.Descriptor instead.
 func (ExportFormat) EnumDescriptor() ([]byte, []int) {
-	return file_loci_trip_trip_proto_rawDescGZIP(), []int{11}
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{12}
 }
 
 // TripConstraint holds the planning constraints for a trip. These override the
@@ -856,7 +913,10 @@ type TripStop struct {
 	// What the map says about this stop (read side only; computed on every read
 	// and ignored by SaveTrip). Absent when the server has not looked the place
 	// up, or does not check places at all: render no stamp then.
-	Check         *StopCheck `protobuf:"bytes,17,opt,name=check,proto3,oneof" json:"check,omitempty"`
+	Check *StopCheck `protobuf:"bytes,17,opt,name=check,proto3,oneof" json:"check,omitempty"`
+	// The traveller's own note on the stop, set with SetStopNote. Separate from
+	// notes above, which holds the AI's rationale and is never overwritten by it.
+	UserNote      string `protobuf:"bytes,18,opt,name=user_note,json=userNote,proto3" json:"user_note,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1008,6 +1068,13 @@ func (x *TripStop) GetCheck() *StopCheck {
 		return x.Check
 	}
 	return nil
+}
+
+func (x *TripStop) GetUserNote() string {
+	if x != nil {
+		return x.UserNote
+	}
+	return ""
 }
 
 // StopCheck is the result of looking a stop's place up on a real map. It
@@ -2567,8 +2634,11 @@ type TripDraft struct {
 	// Whether co-planners may apply suggestions themselves, not only the
 	// owner. Set with SetTripPlanningRules; on the owner's and members' reads.
 	CoPlannersMayApply bool `protobuf:"varint,24,opt,name=co_planners_may_apply,json=coPlannersMayApply,proto3" json:"co_planners_may_apply,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// When the trip was kept, with SetTripKept. Null means the trip is a draft.
+	// Read only: SaveTrip ignores it.
+	SavedAt       *timestamppb.Timestamp `protobuf:"bytes,25,opt,name=saved_at,json=savedAt,proto3,oneof" json:"saved_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TripDraft) Reset() {
@@ -2767,6 +2837,13 @@ func (x *TripDraft) GetCoPlannersMayApply() bool {
 		return x.CoPlannersMayApply
 	}
 	return false
+}
+
+func (x *TripDraft) GetSavedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SavedAt
+	}
+	return nil
 }
 
 // TripSnapshot is an immutable point-in-time copy of a trip, written on each
@@ -3567,7 +3644,8 @@ type ListTripsRequest struct {
 	state      protoimpl.MessageState    `protogen:"open.v1"`
 	Pagination *common.PaginationRequest `protobuf:"bytes,1,opt,name=pagination,proto3" json:"pagination,omitempty"`
 	// Also list trips the caller is a member of, each with viewer_role set.
-	IncludeMember bool `protobuf:"varint,2,opt,name=include_member,json=includeMember,proto3" json:"include_member,omitempty"`
+	IncludeMember bool           `protobuf:"varint,2,opt,name=include_member,json=includeMember,proto3" json:"include_member,omitempty"`
+	Filter        TripListFilter `protobuf:"varint,3,opt,name=filter,proto3,enum=loci.trip.TripListFilter" json:"filter,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3614,6 +3692,13 @@ func (x *ListTripsRequest) GetIncludeMember() bool {
 		return x.IncludeMember
 	}
 	return false
+}
+
+func (x *ListTripsRequest) GetFilter() TripListFilter {
+	if x != nil {
+		return x.Filter
+	}
+	return TripListFilter_TRIP_LIST_FILTER_UNSPECIFIED
 }
 
 type ListTripsResponse struct {
@@ -5466,6 +5551,723 @@ func (x *ReplaceStopRequest) GetBaseVersion() int64 {
 	return 0
 }
 
+// SetTripKeptRequest keeps a trip (kept = true) or turns it back into a draft.
+type SetTripKeptRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	Kept          bool                   `protobuf:"varint,2,opt,name=kept,proto3" json:"kept,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetTripKeptRequest) Reset() {
+	*x = SetTripKeptRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetTripKeptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetTripKeptRequest) ProtoMessage() {}
+
+func (x *SetTripKeptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetTripKeptRequest.ProtoReflect.Descriptor instead.
+func (*SetTripKeptRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *SetTripKeptRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *SetTripKeptRequest) GetKept() bool {
+	if x != nil {
+		return x.Kept
+	}
+	return false
+}
+
+type RenameTripRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	BaseVersion   int64                  `protobuf:"varint,2,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	Title         string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenameTripRequest) Reset() {
+	*x = RenameTripRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenameTripRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenameTripRequest) ProtoMessage() {}
+
+func (x *RenameTripRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenameTripRequest.ProtoReflect.Descriptor instead.
+func (*RenameTripRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *RenameTripRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *RenameTripRequest) GetBaseVersion() int64 {
+	if x != nil {
+		return x.BaseVersion
+	}
+	return 0
+}
+
+func (x *RenameTripRequest) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+type DeleteTripRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteTripRequest) Reset() {
+	*x = DeleteTripRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteTripRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteTripRequest) ProtoMessage() {}
+
+func (x *DeleteTripRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteTripRequest.ProtoReflect.Descriptor instead.
+func (*DeleteTripRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *DeleteTripRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+type DeleteTripResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteTripResponse) Reset() {
+	*x = DeleteTripResponse{}
+	mi := &file_loci_trip_trip_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteTripResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteTripResponse) ProtoMessage() {}
+
+func (x *DeleteTripResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteTripResponse.ProtoReflect.Descriptor instead.
+func (*DeleteTripResponse) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{68}
+}
+
+type RestoreDeletedTripRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreDeletedTripRequest) Reset() {
+	*x = RestoreDeletedTripRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreDeletedTripRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreDeletedTripRequest) ProtoMessage() {}
+
+func (x *RestoreDeletedTripRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreDeletedTripRequest.ProtoReflect.Descriptor instead.
+func (*RestoreDeletedTripRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *RestoreDeletedTripRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+// AddDayRequest adds an empty day after after_day_id, or at the end when it is
+// not set.
+type AddDayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	BaseVersion   int64                  `protobuf:"varint,2,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	AfterDayId    *string                `protobuf:"bytes,3,opt,name=after_day_id,json=afterDayId,proto3,oneof" json:"after_day_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddDayRequest) Reset() {
+	*x = AddDayRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddDayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddDayRequest) ProtoMessage() {}
+
+func (x *AddDayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddDayRequest.ProtoReflect.Descriptor instead.
+func (*AddDayRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *AddDayRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *AddDayRequest) GetBaseVersion() int64 {
+	if x != nil {
+		return x.BaseVersion
+	}
+	return 0
+}
+
+func (x *AddDayRequest) GetAfterDayId() string {
+	if x != nil && x.AfterDayId != nil {
+		return *x.AfterDayId
+	}
+	return ""
+}
+
+type RemoveDayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	BaseVersion   int64                  `protobuf:"varint,2,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	DayId         string                 `protobuf:"bytes,3,opt,name=day_id,json=dayId,proto3" json:"day_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemoveDayRequest) Reset() {
+	*x = RemoveDayRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveDayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveDayRequest) ProtoMessage() {}
+
+func (x *RemoveDayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveDayRequest.ProtoReflect.Descriptor instead.
+func (*RemoveDayRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *RemoveDayRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *RemoveDayRequest) GetBaseVersion() int64 {
+	if x != nil {
+		return x.BaseVersion
+	}
+	return 0
+}
+
+func (x *RemoveDayRequest) GetDayId() string {
+	if x != nil {
+		return x.DayId
+	}
+	return ""
+}
+
+// SetStopNoteRequest sets the traveller's note on a stop. An empty note clears it.
+type SetStopNoteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	BaseVersion   int64                  `protobuf:"varint,2,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	StopId        string                 `protobuf:"bytes,3,opt,name=stop_id,json=stopId,proto3" json:"stop_id,omitempty"`
+	Note          string                 `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetStopNoteRequest) Reset() {
+	*x = SetStopNoteRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetStopNoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetStopNoteRequest) ProtoMessage() {}
+
+func (x *SetStopNoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetStopNoteRequest.ProtoReflect.Descriptor instead.
+func (*SetStopNoteRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *SetStopNoteRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *SetStopNoteRequest) GetBaseVersion() int64 {
+	if x != nil {
+		return x.BaseVersion
+	}
+	return 0
+}
+
+func (x *SetStopNoteRequest) GetStopId() string {
+	if x != nil {
+		return x.StopId
+	}
+	return ""
+}
+
+func (x *SetStopNoteRequest) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+// TripVersion is one entry in a trip's version history.
+type TripVersion struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Version   int64                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// What wrote this version, e.g. "save" or "restore".
+	Source string `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	// A one-line description of what the version holds.
+	Summary       string `protobuf:"bytes,4,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TripVersion) Reset() {
+	*x = TripVersion{}
+	mi := &file_loci_trip_trip_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TripVersion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TripVersion) ProtoMessage() {}
+
+func (x *TripVersion) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TripVersion.ProtoReflect.Descriptor instead.
+func (*TripVersion) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *TripVersion) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *TripVersion) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *TripVersion) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *TripVersion) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+type ListTripVersionsRequest struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	TripId        string                    `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	Pagination    *common.PaginationRequest `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTripVersionsRequest) Reset() {
+	*x = ListTripVersionsRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTripVersionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTripVersionsRequest) ProtoMessage() {}
+
+func (x *ListTripVersionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTripVersionsRequest.ProtoReflect.Descriptor instead.
+func (*ListTripVersionsRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *ListTripVersionsRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *ListTripVersionsRequest) GetPagination() *common.PaginationRequest {
+	if x != nil {
+		return x.Pagination
+	}
+	return nil
+}
+
+type ListTripVersionsResponse struct {
+	state         protoimpl.MessageState     `protogen:"open.v1"`
+	Versions      []*TripVersion             `protobuf:"bytes,1,rep,name=versions,proto3" json:"versions,omitempty"`
+	Pagination    *common.PaginationMetadata `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTripVersionsResponse) Reset() {
+	*x = ListTripVersionsResponse{}
+	mi := &file_loci_trip_trip_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTripVersionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTripVersionsResponse) ProtoMessage() {}
+
+func (x *ListTripVersionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTripVersionsResponse.ProtoReflect.Descriptor instead.
+func (*ListTripVersionsResponse) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *ListTripVersionsResponse) GetVersions() []*TripVersion {
+	if x != nil {
+		return x.Versions
+	}
+	return nil
+}
+
+func (x *ListTripVersionsResponse) GetPagination() *common.PaginationMetadata {
+	if x != nil {
+		return x.Pagination
+	}
+	return nil
+}
+
+type GetTripVersionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	Version       int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetTripVersionRequest) Reset() {
+	*x = GetTripVersionRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTripVersionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTripVersionRequest) ProtoMessage() {}
+
+func (x *GetTripVersionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetTripVersionRequest.ProtoReflect.Descriptor instead.
+func (*GetTripVersionRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{76}
+}
+
+func (x *GetTripVersionRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *GetTripVersionRequest) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+// RestoreTripVersionRequest makes an earlier version the current one, as a new
+// version on top of base_version.
+type RestoreTripVersionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	Version       int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	BaseVersion   int64                  `protobuf:"varint,3,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreTripVersionRequest) Reset() {
+	*x = RestoreTripVersionRequest{}
+	mi := &file_loci_trip_trip_proto_msgTypes[77]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreTripVersionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreTripVersionRequest) ProtoMessage() {}
+
+func (x *RestoreTripVersionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_trip_trip_proto_msgTypes[77]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreTripVersionRequest.ProtoReflect.Descriptor instead.
+func (*RestoreTripVersionRequest) Descriptor() ([]byte, []int) {
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{77}
+}
+
+func (x *RestoreTripVersionRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *RestoreTripVersionRequest) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *RestoreTripVersionRequest) GetBaseVersion() int64 {
+	if x != nil {
+		return x.BaseVersion
+	}
+	return 0
+}
+
 type ExportTripRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
@@ -5476,7 +6278,7 @@ type ExportTripRequest struct {
 
 func (x *ExportTripRequest) Reset() {
 	*x = ExportTripRequest{}
-	mi := &file_loci_trip_trip_proto_msgTypes[65]
+	mi := &file_loci_trip_trip_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5488,7 +6290,7 @@ func (x *ExportTripRequest) String() string {
 func (*ExportTripRequest) ProtoMessage() {}
 
 func (x *ExportTripRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_trip_trip_proto_msgTypes[65]
+	mi := &file_loci_trip_trip_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5501,7 +6303,7 @@ func (x *ExportTripRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportTripRequest.ProtoReflect.Descriptor instead.
 func (*ExportTripRequest) Descriptor() ([]byte, []int) {
-	return file_loci_trip_trip_proto_rawDescGZIP(), []int{65}
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ExportTripRequest) GetTripId() string {
@@ -5529,7 +6331,7 @@ type ExportTripResponse struct {
 
 func (x *ExportTripResponse) Reset() {
 	*x = ExportTripResponse{}
-	mi := &file_loci_trip_trip_proto_msgTypes[66]
+	mi := &file_loci_trip_trip_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5541,7 +6343,7 @@ func (x *ExportTripResponse) String() string {
 func (*ExportTripResponse) ProtoMessage() {}
 
 func (x *ExportTripResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_trip_trip_proto_msgTypes[66]
+	mi := &file_loci_trip_trip_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5554,7 +6356,7 @@ func (x *ExportTripResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportTripResponse.ProtoReflect.Descriptor instead.
 func (*ExportTripResponse) Descriptor() ([]byte, []int) {
-	return file_loci_trip_trip_proto_rawDescGZIP(), []int{66}
+	return file_loci_trip_trip_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *ExportTripResponse) GetData() []byte {
@@ -5598,7 +6400,7 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\t_mobilityB\x13\n" +
 	"\x11_day_start_minuteB\x11\n" +
 	"\x0f_day_end_minuteB\x10\n" +
-	"\x0e_accessibility\"\xe0\a\n" +
+	"\x0e_accessibility\"\x87\b\n" +
 	"\bTripStop\x12\x17\n" +
 	"\x02id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x02id\x12\x1e\n" +
 	"\x06poi_id\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18dR\x05poiId\x12(\n" +
@@ -5622,7 +6424,8 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\blatitude\x18\x0e \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x80V@)\x00\x00\x00\x00\x00\x80V\xc0H\x06R\blatitude\x88\x01\x01\x12:\n" +
 	"\tlongitude\x18\x0f \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x80f@)\x00\x00\x00\x00\x00\x80f\xc0H\aR\tlongitude\x88\x01\x01\x12'\n" +
 	"\aaddress\x18\x10 \x01(\tB\b\xbaH\x05r\x03\x18\xf4\x03H\bR\aaddress\x88\x01\x01\x12/\n" +
-	"\x05check\x18\x11 \x01(\v2\x14.loci.trip.StopCheckH\tR\x05check\x88\x01\x01B\x0f\n" +
+	"\x05check\x18\x11 \x01(\v2\x14.loci.trip.StopCheckH\tR\x05check\x88\x01\x01\x12%\n" +
+	"\tuser_note\x18\x12 \x01(\tB\b\xbaH\x05r\x03\x18\xd0\x0fR\buserNoteB\x0f\n" +
 	"\r_start_minuteB\x13\n" +
 	"\x11_duration_minutesB\x0e\n" +
 	"\f_booking_urlB\x06\n" +
@@ -5824,7 +6627,8 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\n" +
 	"_flight_noB\r\n" +
 	"\v_price_textB\b\n" +
-	"\x06_notes\"\xf4\t\n" +
+	"\x06_notes\"\xbd\n" +
+	"\n" +
 	"\tTripDraft\x12\x17\n" +
 	"\x02id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x02id\x12#\n" +
 	"\auser_id\x18\x02 \x01(\tB\n" +
@@ -5860,13 +6664,15 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\vviewer_role\x18\x16 \x01(\x0e2\x13.loci.trip.TripRoleR\n" +
 	"viewerRole\x12/\n" +
 	"\amembers\x18\x17 \x03(\v2\x15.loci.trip.TripMemberR\amembers\x121\n" +
-	"\x15co_planners_may_apply\x18\x18 \x01(\bR\x12coPlannersMayApplyB\n" +
+	"\x15co_planners_may_apply\x18\x18 \x01(\bR\x12coPlannersMayApply\x12:\n" +
+	"\bsaved_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampH\x05R\asavedAt\x88\x01\x01B\n" +
 	"\n" +
 	"\b_city_idB\x14\n" +
 	"\x12_source_session_idB\x16\n" +
 	"\x14_copied_from_trip_idB\r\n" +
 	"\v_start_dateB\v\n" +
-	"\t_end_date\"\xe5\x01\n" +
+	"\t_end_dateB\v\n" +
+	"\t_saved_at\"\xe5\x01\n" +
 	"\fTripSnapshot\x12\x19\n" +
 	"\x02id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x02id\x12\"\n" +
 	"\atrip_id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\x12!\n" +
@@ -5919,12 +6725,13 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\x04trip\x18\x01 \x01(\v2\x14.loci.trip.TripDraftB\x06\xbaH\x03\xc8\x01\x01R\x04trip\x12*\n" +
 	"\fbase_version\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\"4\n" +
 	"\x0eGetTripRequest\x12\"\n" +
-	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\"\x81\x01\n" +
+	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\"\xb4\x01\n" +
 	"\x10ListTripsRequest\x12F\n" +
 	"\n" +
 	"pagination\x18\x01 \x01(\v2\x1e.loci.common.PaginationRequestB\x06\xbaH\x03\xc8\x01\x01R\n" +
 	"pagination\x12%\n" +
-	"\x0einclude_member\x18\x02 \x01(\bR\rincludeMember\"\x80\x01\n" +
+	"\x0einclude_member\x18\x02 \x01(\bR\rincludeMember\x121\n" +
+	"\x06filter\x18\x03 \x01(\x0e2\x19.loci.trip.TripListFilterR\x06filter\"\x80\x01\n" +
 	"\x11ListTripsResponse\x12*\n" +
 	"\x05trips\x18\x01 \x03(\v2\x14.loci.trip.TripDraftR\x05trips\x12?\n" +
 	"\n" +
@@ -6075,7 +6882,57 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\x12\"\n" +
 	"\astop_id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06stopId\x12=\n" +
 	"\vreplacement\x18\x03 \x01(\v2\x13.loci.trip.TripStopB\x06\xbaH\x03\xc8\x01\x01R\vreplacement\x12*\n" +
-	"\fbase_version\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\"r\n" +
+	"\fbase_version\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\"K\n" +
+	"\x12SetTripKeptRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12\x12\n" +
+	"\x04kept\x18\x02 \x01(\bR\x04kept\"\x83\x01\n" +
+	"\x11RenameTripRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12*\n" +
+	"\fbase_version\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\x12\x1f\n" +
+	"\x05title\x18\x03 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18xR\x05title\"6\n" +
+	"\x11DeleteTripRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\"\x14\n" +
+	"\x12DeleteTripResponse\">\n" +
+	"\x19RestoreDeletedTripRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\"\xa0\x01\n" +
+	"\rAddDayRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12*\n" +
+	"\fbase_version\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\x12/\n" +
+	"\fafter_day_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\n" +
+	"afterDayId\x88\x01\x01B\x0f\n" +
+	"\r_after_day_id\"\x82\x01\n" +
+	"\x10RemoveDayRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12*\n" +
+	"\fbase_version\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\x12\x1f\n" +
+	"\x06day_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x05dayId\"\xa4\x01\n" +
+	"\x12SetStopNoteRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12*\n" +
+	"\fbase_version\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\x12!\n" +
+	"\astop_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06stopId\x12\x1c\n" +
+	"\x04note\x18\x04 \x01(\tB\b\xbaH\x05r\x03\x18\xd0\x0fR\x04note\"\x94\x01\n" +
+	"\vTripVersion\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x03R\aversion\x129\n" +
+	"\n" +
+	"created_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\x12\x18\n" +
+	"\asummary\x18\x04 \x01(\tR\asummary\"\x84\x01\n" +
+	"\x17ListTripVersionsRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12F\n" +
+	"\n" +
+	"pagination\x18\x02 \x01(\v2\x1e.loci.common.PaginationRequestB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"pagination\"\x8f\x01\n" +
+	"\x18ListTripVersionsResponse\x122\n" +
+	"\bversions\x18\x01 \x03(\v2\x16.loci.trip.TripVersionR\bversions\x12?\n" +
+	"\n" +
+	"pagination\x18\x02 \x01(\v2\x1f.loci.common.PaginationMetadataR\n" +
+	"pagination\"]\n" +
+	"\x15GetTripVersionRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12!\n" +
+	"\aversion\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\aversion\"\x8d\x01\n" +
+	"\x19RestoreTripVersionRequest\x12!\n" +
+	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12!\n" +
+	"\aversion\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\aversion\x12*\n" +
+	"\fbase_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\"r\n" +
 	"\x11ExportTripRequest\x12\"\n" +
 	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\x129\n" +
 	"\x06format\x18\x02 \x01(\x0e2\x17.loci.trip.ExportFormatB\b\xbaH\x05\x82\x01\x02\x10\x01R\x06format\"\x8a\x01\n" +
@@ -6149,17 +7006,34 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\x11ChecklistItemKind\x12#\n" +
 	"\x1fCHECKLIST_ITEM_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bCHECKLIST_ITEM_KIND_PACKING\x10\x01\x12\x1f\n" +
-	"\x1bCHECKLIST_ITEM_KIND_EXPENSE\x10\x02*w\n" +
+	"\x1bCHECKLIST_ITEM_KIND_EXPENSE\x10\x02*\x88\x01\n" +
+	"\x0eTripListFilter\x12 \n" +
+	"\x1cTRIP_LIST_FILTER_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15TRIP_LIST_FILTER_KEPT\x10\x01\x12\x1b\n" +
+	"\x17TRIP_LIST_FILTER_DRAFTS\x10\x02\x12\x1c\n" +
+	"\x18TRIP_LIST_FILTER_DELETED\x10\x03*w\n" +
 	"\fExportFormat\x12\x1d\n" +
 	"\x19EXPORT_FORMAT_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11EXPORT_FORMAT_ICS\x10\x01\x12\x15\n" +
 	"\x11EXPORT_FORMAT_PDF\x10\x02\x12\x1a\n" +
-	"\x16EXPORT_FORMAT_MARKDOWN\x10\x032\xaf\x1e\n" +
+	"\x16EXPORT_FORMAT_MARKDOWN\x10\x032\x89$\n" +
 	"\vTripService\x12<\n" +
 	"\bSaveTrip\x12\x1a.loci.trip.SaveTripRequest\x1a\x14.loci.trip.TripDraft\x12:\n" +
 	"\aGetTrip\x12\x19.loci.trip.GetTripRequest\x1a\x14.loci.trip.TripDraft\x12N\n" +
 	"\x11GetTripForSession\x12#.loci.trip.GetTripForSessionRequest\x1a\x14.loci.trip.TripDraft\x12F\n" +
-	"\tListTrips\x12\x1b.loci.trip.ListTripsRequest\x1a\x1c.loci.trip.ListTripsResponse\x12K\n" +
+	"\tListTrips\x12\x1b.loci.trip.ListTripsRequest\x1a\x1c.loci.trip.ListTripsResponse\x12B\n" +
+	"\vSetTripKept\x12\x1d.loci.trip.SetTripKeptRequest\x1a\x14.loci.trip.TripDraft\x12@\n" +
+	"\n" +
+	"RenameTrip\x12\x1c.loci.trip.RenameTripRequest\x1a\x14.loci.trip.TripDraft\x12I\n" +
+	"\n" +
+	"DeleteTrip\x12\x1c.loci.trip.DeleteTripRequest\x1a\x1d.loci.trip.DeleteTripResponse\x12P\n" +
+	"\x12RestoreDeletedTrip\x12$.loci.trip.RestoreDeletedTripRequest\x1a\x14.loci.trip.TripDraft\x128\n" +
+	"\x06AddDay\x12\x18.loci.trip.AddDayRequest\x1a\x14.loci.trip.TripDraft\x12>\n" +
+	"\tRemoveDay\x12\x1b.loci.trip.RemoveDayRequest\x1a\x14.loci.trip.TripDraft\x12B\n" +
+	"\vSetStopNote\x12\x1d.loci.trip.SetStopNoteRequest\x1a\x14.loci.trip.TripDraft\x12[\n" +
+	"\x10ListTripVersions\x12\".loci.trip.ListTripVersionsRequest\x1a#.loci.trip.ListTripVersionsResponse\x12H\n" +
+	"\x0eGetTripVersion\x12 .loci.trip.GetTripVersionRequest\x1a\x14.loci.trip.TripDraft\x12P\n" +
+	"\x12RestoreTripVersion\x12$.loci.trip.RestoreTripVersionRequest\x1a\x14.loci.trip.TripDraft\x12K\n" +
 	"\tShareTrip\x12\x1b.loci.trip.ShareTripRequest\x1a\x1c.loci.trip.ShareTripResponse\"\x03\x88\x02\x01\x12^\n" +
 	"\x11SetTripVisibility\x12#.loci.trip.SetTripVisibilityRequest\x1a$.loci.trip.SetTripVisibilityResponse\x12F\n" +
 	"\rGetSharedTrip\x12\x1f.loci.trip.GetSharedTripRequest\x1a\x14.loci.trip.TripDraft\x12F\n" +
@@ -6219,8 +7093,8 @@ func file_loci_trip_trip_proto_rawDescGZIP() []byte {
 	return file_loci_trip_trip_proto_rawDescData
 }
 
-var file_loci_trip_trip_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
-var file_loci_trip_trip_proto_msgTypes = make([]protoimpl.MessageInfo, 67)
+var file_loci_trip_trip_proto_enumTypes = make([]protoimpl.EnumInfo, 13)
+var file_loci_trip_trip_proto_msgTypes = make([]protoimpl.MessageInfo, 80)
 var file_loci_trip_trip_proto_goTypes = []any{
 	(TripVisibility)(0),                        // 0: loci.trip.TripVisibility
 	(TripPace)(0),                              // 1: loci.trip.TripPace
@@ -6233,278 +7107,318 @@ var file_loci_trip_trip_proto_goTypes = []any{
 	(FlightPlaceKind)(0),                       // 8: loci.trip.FlightPlaceKind
 	(PackingCategory)(0),                       // 9: loci.trip.PackingCategory
 	(ChecklistItemKind)(0),                     // 10: loci.trip.ChecklistItemKind
-	(ExportFormat)(0),                          // 11: loci.trip.ExportFormat
-	(*TripConstraint)(nil),                     // 12: loci.trip.TripConstraint
-	(*TripStop)(nil),                           // 13: loci.trip.TripStop
-	(*StopCheck)(nil),                          // 14: loci.trip.StopCheck
-	(*DayVerdict)(nil),                         // 15: loci.trip.DayVerdict
-	(*TripDay)(nil),                            // 16: loci.trip.TripDay
-	(*TripLeg)(nil),                            // 17: loci.trip.TripLeg
-	(*TripCity)(nil),                           // 18: loci.trip.TripCity
-	(*TripStay)(nil),                           // 19: loci.trip.TripStay
-	(*TransitStop)(nil),                        // 20: loci.trip.TransitStop
-	(*DayStart)(nil),                           // 21: loci.trip.DayStart
-	(*AirportConnection)(nil),                  // 22: loci.trip.AirportConnection
-	(*StayTransport)(nil),                      // 23: loci.trip.StayTransport
-	(*GetStayTransportRequest)(nil),            // 24: loci.trip.GetStayTransportRequest
-	(*GetStayTransportResponse)(nil),           // 25: loci.trip.GetStayTransportResponse
-	(*FlightPlace)(nil),                        // 26: loci.trip.FlightPlace
-	(*FlightLink)(nil),                         // 27: loci.trip.FlightLink
-	(*FlightPlaceOption)(nil),                  // 28: loci.trip.FlightPlaceOption
-	(*TripFlight)(nil),                         // 29: loci.trip.TripFlight
-	(*TripDraft)(nil),                          // 30: loci.trip.TripDraft
-	(*TripSnapshot)(nil),                       // 31: loci.trip.TripSnapshot
-	(*PackingSuggestion)(nil),                  // 32: loci.trip.PackingSuggestion
-	(*SuggestPackingRequest)(nil),              // 33: loci.trip.SuggestPackingRequest
-	(*SuggestPackingResponse)(nil),             // 34: loci.trip.SuggestPackingResponse
-	(*ChecklistItem)(nil),                      // 35: loci.trip.ChecklistItem
-	(*GetTripChecklistRequest)(nil),            // 36: loci.trip.GetTripChecklistRequest
-	(*GetTripChecklistResponse)(nil),           // 37: loci.trip.GetTripChecklistResponse
-	(*UpsertChecklistItemRequest)(nil),         // 38: loci.trip.UpsertChecklistItemRequest
-	(*DeleteChecklistItemRequest)(nil),         // 39: loci.trip.DeleteChecklistItemRequest
-	(*DeleteChecklistItemResponse)(nil),        // 40: loci.trip.DeleteChecklistItemResponse
-	(*DismissPackingSuggestionRequest)(nil),    // 41: loci.trip.DismissPackingSuggestionRequest
-	(*DismissPackingSuggestionResponse)(nil),   // 42: loci.trip.DismissPackingSuggestionResponse
-	(*SaveTripRequest)(nil),                    // 43: loci.trip.SaveTripRequest
-	(*GetTripRequest)(nil),                     // 44: loci.trip.GetTripRequest
-	(*ListTripsRequest)(nil),                   // 45: loci.trip.ListTripsRequest
-	(*ListTripsResponse)(nil),                  // 46: loci.trip.ListTripsResponse
-	(*ShareTripRequest)(nil),                   // 47: loci.trip.ShareTripRequest
-	(*SetTripVisibilityRequest)(nil),           // 48: loci.trip.SetTripVisibilityRequest
-	(*SetTripVisibilityResponse)(nil),          // 49: loci.trip.SetTripVisibilityResponse
-	(*GetSharedTripRequest)(nil),               // 50: loci.trip.GetSharedTripRequest
-	(*GetFriendTripRequest)(nil),               // 51: loci.trip.GetFriendTripRequest
-	(*ListFriendTripsRequest)(nil),             // 52: loci.trip.ListFriendTripsRequest
-	(*ListUserTripsRequest)(nil),               // 53: loci.trip.ListUserTripsRequest
-	(*CopyTripRequest)(nil),                    // 54: loci.trip.CopyTripRequest
-	(*CopyTripResponse)(nil),                   // 55: loci.trip.CopyTripResponse
-	(*ShareTripResponse)(nil),                  // 56: loci.trip.ShareTripResponse
-	(*ReorderStopsRequest)(nil),                // 57: loci.trip.ReorderStopsRequest
-	(*RenameStopRequest)(nil),                  // 58: loci.trip.RenameStopRequest
-	(*EditStopDurationRequest)(nil),            // 59: loci.trip.EditStopDurationRequest
-	(*SetConstraintRequest)(nil),               // 60: loci.trip.SetConstraintRequest
-	(*SetTripDatesRequest)(nil),                // 61: loci.trip.SetTripDatesRequest
-	(*SetStayRequest)(nil),                     // 62: loci.trip.SetStayRequest
-	(*ClearStayRequest)(nil),                   // 63: loci.trip.ClearStayRequest
-	(*AddFlightRequest)(nil),                   // 64: loci.trip.AddFlightRequest
-	(*RemoveFlightRequest)(nil),                // 65: loci.trip.RemoveFlightRequest
-	(*BuildFlightLinksRequest)(nil),            // 66: loci.trip.BuildFlightLinksRequest
-	(*BuildFlightLinksResponse)(nil),           // 67: loci.trip.BuildFlightLinksResponse
-	(*SearchAirportsRequest)(nil),              // 68: loci.trip.SearchAirportsRequest
-	(*SearchAirportsResponse)(nil),             // 69: loci.trip.SearchAirportsResponse
-	(*ResolveFlightDestinationRequest)(nil),    // 70: loci.trip.ResolveFlightDestinationRequest
-	(*ResolveFlightDestinationResponse)(nil),   // 71: loci.trip.ResolveFlightDestinationResponse
-	(*AddStopRequest)(nil),                     // 72: loci.trip.AddStopRequest
-	(*MoveStopRequest)(nil),                    // 73: loci.trip.MoveStopRequest
-	(*GetTripForSessionRequest)(nil),           // 74: loci.trip.GetTripForSessionRequest
-	(*RemoveStopRequest)(nil),                  // 75: loci.trip.RemoveStopRequest
-	(*ReplaceStopRequest)(nil),                 // 76: loci.trip.ReplaceStopRequest
-	(*ExportTripRequest)(nil),                  // 77: loci.trip.ExportTripRequest
-	(*ExportTripResponse)(nil),                 // 78: loci.trip.ExportTripResponse
-	(*profile.AccessibilityNeeds)(nil),         // 79: loci.profile.AccessibilityNeeds
-	(*poi.POIDetailedInfo)(nil),                // 80: loci.poi.POIDetailedInfo
-	(*recommendation.RecommendationTrace)(nil), // 81: loci.recommendation.RecommendationTrace
-	(*poi.POIImage)(nil),                       // 82: loci.poi.POIImage
-	(*timestamppb.Timestamp)(nil),              // 83: google.protobuf.Timestamp
-	(*social.PublicUser)(nil),                  // 84: loci.social.PublicUser
-	(TripRole)(0),                              // 85: loci.trip.TripRole
-	(*TripMember)(nil),                         // 86: loci.trip.TripMember
-	(*common.PaginationRequest)(nil),           // 87: loci.common.PaginationRequest
-	(*common.PaginationMetadata)(nil),          // 88: loci.common.PaginationMetadata
-	(*CreateTripInviteRequest)(nil),            // 89: loci.trip.CreateTripInviteRequest
-	(*GetTripInviteRequest)(nil),               // 90: loci.trip.GetTripInviteRequest
-	(*AcceptTripInviteRequest)(nil),            // 91: loci.trip.AcceptTripInviteRequest
-	(*RevokeTripInviteRequest)(nil),            // 92: loci.trip.RevokeTripInviteRequest
-	(*ListTripMembersRequest)(nil),             // 93: loci.trip.ListTripMembersRequest
-	(*RemoveTripMemberRequest)(nil),            // 94: loci.trip.RemoveTripMemberRequest
-	(*SetTripPlanningRulesRequest)(nil),        // 95: loci.trip.SetTripPlanningRulesRequest
-	(*AddTripCommentRequest)(nil),              // 96: loci.trip.AddTripCommentRequest
-	(*ListTripCommentsRequest)(nil),            // 97: loci.trip.ListTripCommentsRequest
-	(*DeleteTripCommentRequest)(nil),           // 98: loci.trip.DeleteTripCommentRequest
-	(*ReportTripCommentRequest)(nil),           // 99: loci.trip.ReportTripCommentRequest
-	(*ListReportedTripCommentsRequest)(nil),    // 100: loci.trip.ListReportedTripCommentsRequest
-	(*ResolveTripCommentReportRequest)(nil),    // 101: loci.trip.ResolveTripCommentReportRequest
-	(*TripInvite)(nil),                         // 102: loci.trip.TripInvite
-	(*TripInvitePreview)(nil),                  // 103: loci.trip.TripInvitePreview
-	(*AcceptTripInviteResponse)(nil),           // 104: loci.trip.AcceptTripInviteResponse
-	(*RevokeTripInviteResponse)(nil),           // 105: loci.trip.RevokeTripInviteResponse
-	(*ListTripMembersResponse)(nil),            // 106: loci.trip.ListTripMembersResponse
-	(*RemoveTripMemberResponse)(nil),           // 107: loci.trip.RemoveTripMemberResponse
-	(*SetTripPlanningRulesResponse)(nil),       // 108: loci.trip.SetTripPlanningRulesResponse
-	(*TripComment)(nil),                        // 109: loci.trip.TripComment
-	(*ListTripCommentsResponse)(nil),           // 110: loci.trip.ListTripCommentsResponse
-	(*DeleteTripCommentResponse)(nil),          // 111: loci.trip.DeleteTripCommentResponse
-	(*ReportTripCommentResponse)(nil),          // 112: loci.trip.ReportTripCommentResponse
-	(*ListReportedTripCommentsResponse)(nil),   // 113: loci.trip.ListReportedTripCommentsResponse
-	(*ResolveTripCommentReportResponse)(nil),   // 114: loci.trip.ResolveTripCommentReportResponse
+	(TripListFilter)(0),                        // 11: loci.trip.TripListFilter
+	(ExportFormat)(0),                          // 12: loci.trip.ExportFormat
+	(*TripConstraint)(nil),                     // 13: loci.trip.TripConstraint
+	(*TripStop)(nil),                           // 14: loci.trip.TripStop
+	(*StopCheck)(nil),                          // 15: loci.trip.StopCheck
+	(*DayVerdict)(nil),                         // 16: loci.trip.DayVerdict
+	(*TripDay)(nil),                            // 17: loci.trip.TripDay
+	(*TripLeg)(nil),                            // 18: loci.trip.TripLeg
+	(*TripCity)(nil),                           // 19: loci.trip.TripCity
+	(*TripStay)(nil),                           // 20: loci.trip.TripStay
+	(*TransitStop)(nil),                        // 21: loci.trip.TransitStop
+	(*DayStart)(nil),                           // 22: loci.trip.DayStart
+	(*AirportConnection)(nil),                  // 23: loci.trip.AirportConnection
+	(*StayTransport)(nil),                      // 24: loci.trip.StayTransport
+	(*GetStayTransportRequest)(nil),            // 25: loci.trip.GetStayTransportRequest
+	(*GetStayTransportResponse)(nil),           // 26: loci.trip.GetStayTransportResponse
+	(*FlightPlace)(nil),                        // 27: loci.trip.FlightPlace
+	(*FlightLink)(nil),                         // 28: loci.trip.FlightLink
+	(*FlightPlaceOption)(nil),                  // 29: loci.trip.FlightPlaceOption
+	(*TripFlight)(nil),                         // 30: loci.trip.TripFlight
+	(*TripDraft)(nil),                          // 31: loci.trip.TripDraft
+	(*TripSnapshot)(nil),                       // 32: loci.trip.TripSnapshot
+	(*PackingSuggestion)(nil),                  // 33: loci.trip.PackingSuggestion
+	(*SuggestPackingRequest)(nil),              // 34: loci.trip.SuggestPackingRequest
+	(*SuggestPackingResponse)(nil),             // 35: loci.trip.SuggestPackingResponse
+	(*ChecklistItem)(nil),                      // 36: loci.trip.ChecklistItem
+	(*GetTripChecklistRequest)(nil),            // 37: loci.trip.GetTripChecklistRequest
+	(*GetTripChecklistResponse)(nil),           // 38: loci.trip.GetTripChecklistResponse
+	(*UpsertChecklistItemRequest)(nil),         // 39: loci.trip.UpsertChecklistItemRequest
+	(*DeleteChecklistItemRequest)(nil),         // 40: loci.trip.DeleteChecklistItemRequest
+	(*DeleteChecklistItemResponse)(nil),        // 41: loci.trip.DeleteChecklistItemResponse
+	(*DismissPackingSuggestionRequest)(nil),    // 42: loci.trip.DismissPackingSuggestionRequest
+	(*DismissPackingSuggestionResponse)(nil),   // 43: loci.trip.DismissPackingSuggestionResponse
+	(*SaveTripRequest)(nil),                    // 44: loci.trip.SaveTripRequest
+	(*GetTripRequest)(nil),                     // 45: loci.trip.GetTripRequest
+	(*ListTripsRequest)(nil),                   // 46: loci.trip.ListTripsRequest
+	(*ListTripsResponse)(nil),                  // 47: loci.trip.ListTripsResponse
+	(*ShareTripRequest)(nil),                   // 48: loci.trip.ShareTripRequest
+	(*SetTripVisibilityRequest)(nil),           // 49: loci.trip.SetTripVisibilityRequest
+	(*SetTripVisibilityResponse)(nil),          // 50: loci.trip.SetTripVisibilityResponse
+	(*GetSharedTripRequest)(nil),               // 51: loci.trip.GetSharedTripRequest
+	(*GetFriendTripRequest)(nil),               // 52: loci.trip.GetFriendTripRequest
+	(*ListFriendTripsRequest)(nil),             // 53: loci.trip.ListFriendTripsRequest
+	(*ListUserTripsRequest)(nil),               // 54: loci.trip.ListUserTripsRequest
+	(*CopyTripRequest)(nil),                    // 55: loci.trip.CopyTripRequest
+	(*CopyTripResponse)(nil),                   // 56: loci.trip.CopyTripResponse
+	(*ShareTripResponse)(nil),                  // 57: loci.trip.ShareTripResponse
+	(*ReorderStopsRequest)(nil),                // 58: loci.trip.ReorderStopsRequest
+	(*RenameStopRequest)(nil),                  // 59: loci.trip.RenameStopRequest
+	(*EditStopDurationRequest)(nil),            // 60: loci.trip.EditStopDurationRequest
+	(*SetConstraintRequest)(nil),               // 61: loci.trip.SetConstraintRequest
+	(*SetTripDatesRequest)(nil),                // 62: loci.trip.SetTripDatesRequest
+	(*SetStayRequest)(nil),                     // 63: loci.trip.SetStayRequest
+	(*ClearStayRequest)(nil),                   // 64: loci.trip.ClearStayRequest
+	(*AddFlightRequest)(nil),                   // 65: loci.trip.AddFlightRequest
+	(*RemoveFlightRequest)(nil),                // 66: loci.trip.RemoveFlightRequest
+	(*BuildFlightLinksRequest)(nil),            // 67: loci.trip.BuildFlightLinksRequest
+	(*BuildFlightLinksResponse)(nil),           // 68: loci.trip.BuildFlightLinksResponse
+	(*SearchAirportsRequest)(nil),              // 69: loci.trip.SearchAirportsRequest
+	(*SearchAirportsResponse)(nil),             // 70: loci.trip.SearchAirportsResponse
+	(*ResolveFlightDestinationRequest)(nil),    // 71: loci.trip.ResolveFlightDestinationRequest
+	(*ResolveFlightDestinationResponse)(nil),   // 72: loci.trip.ResolveFlightDestinationResponse
+	(*AddStopRequest)(nil),                     // 73: loci.trip.AddStopRequest
+	(*MoveStopRequest)(nil),                    // 74: loci.trip.MoveStopRequest
+	(*GetTripForSessionRequest)(nil),           // 75: loci.trip.GetTripForSessionRequest
+	(*RemoveStopRequest)(nil),                  // 76: loci.trip.RemoveStopRequest
+	(*ReplaceStopRequest)(nil),                 // 77: loci.trip.ReplaceStopRequest
+	(*SetTripKeptRequest)(nil),                 // 78: loci.trip.SetTripKeptRequest
+	(*RenameTripRequest)(nil),                  // 79: loci.trip.RenameTripRequest
+	(*DeleteTripRequest)(nil),                  // 80: loci.trip.DeleteTripRequest
+	(*DeleteTripResponse)(nil),                 // 81: loci.trip.DeleteTripResponse
+	(*RestoreDeletedTripRequest)(nil),          // 82: loci.trip.RestoreDeletedTripRequest
+	(*AddDayRequest)(nil),                      // 83: loci.trip.AddDayRequest
+	(*RemoveDayRequest)(nil),                   // 84: loci.trip.RemoveDayRequest
+	(*SetStopNoteRequest)(nil),                 // 85: loci.trip.SetStopNoteRequest
+	(*TripVersion)(nil),                        // 86: loci.trip.TripVersion
+	(*ListTripVersionsRequest)(nil),            // 87: loci.trip.ListTripVersionsRequest
+	(*ListTripVersionsResponse)(nil),           // 88: loci.trip.ListTripVersionsResponse
+	(*GetTripVersionRequest)(nil),              // 89: loci.trip.GetTripVersionRequest
+	(*RestoreTripVersionRequest)(nil),          // 90: loci.trip.RestoreTripVersionRequest
+	(*ExportTripRequest)(nil),                  // 91: loci.trip.ExportTripRequest
+	(*ExportTripResponse)(nil),                 // 92: loci.trip.ExportTripResponse
+	(*profile.AccessibilityNeeds)(nil),         // 93: loci.profile.AccessibilityNeeds
+	(*poi.POIDetailedInfo)(nil),                // 94: loci.poi.POIDetailedInfo
+	(*recommendation.RecommendationTrace)(nil), // 95: loci.recommendation.RecommendationTrace
+	(*poi.POIImage)(nil),                       // 96: loci.poi.POIImage
+	(*timestamppb.Timestamp)(nil),              // 97: google.protobuf.Timestamp
+	(*social.PublicUser)(nil),                  // 98: loci.social.PublicUser
+	(TripRole)(0),                              // 99: loci.trip.TripRole
+	(*TripMember)(nil),                         // 100: loci.trip.TripMember
+	(*common.PaginationRequest)(nil),           // 101: loci.common.PaginationRequest
+	(*common.PaginationMetadata)(nil),          // 102: loci.common.PaginationMetadata
+	(*CreateTripInviteRequest)(nil),            // 103: loci.trip.CreateTripInviteRequest
+	(*GetTripInviteRequest)(nil),               // 104: loci.trip.GetTripInviteRequest
+	(*AcceptTripInviteRequest)(nil),            // 105: loci.trip.AcceptTripInviteRequest
+	(*RevokeTripInviteRequest)(nil),            // 106: loci.trip.RevokeTripInviteRequest
+	(*ListTripMembersRequest)(nil),             // 107: loci.trip.ListTripMembersRequest
+	(*RemoveTripMemberRequest)(nil),            // 108: loci.trip.RemoveTripMemberRequest
+	(*SetTripPlanningRulesRequest)(nil),        // 109: loci.trip.SetTripPlanningRulesRequest
+	(*AddTripCommentRequest)(nil),              // 110: loci.trip.AddTripCommentRequest
+	(*ListTripCommentsRequest)(nil),            // 111: loci.trip.ListTripCommentsRequest
+	(*DeleteTripCommentRequest)(nil),           // 112: loci.trip.DeleteTripCommentRequest
+	(*ReportTripCommentRequest)(nil),           // 113: loci.trip.ReportTripCommentRequest
+	(*ListReportedTripCommentsRequest)(nil),    // 114: loci.trip.ListReportedTripCommentsRequest
+	(*ResolveTripCommentReportRequest)(nil),    // 115: loci.trip.ResolveTripCommentReportRequest
+	(*TripInvite)(nil),                         // 116: loci.trip.TripInvite
+	(*TripInvitePreview)(nil),                  // 117: loci.trip.TripInvitePreview
+	(*AcceptTripInviteResponse)(nil),           // 118: loci.trip.AcceptTripInviteResponse
+	(*RevokeTripInviteResponse)(nil),           // 119: loci.trip.RevokeTripInviteResponse
+	(*ListTripMembersResponse)(nil),            // 120: loci.trip.ListTripMembersResponse
+	(*RemoveTripMemberResponse)(nil),           // 121: loci.trip.RemoveTripMemberResponse
+	(*SetTripPlanningRulesResponse)(nil),       // 122: loci.trip.SetTripPlanningRulesResponse
+	(*TripComment)(nil),                        // 123: loci.trip.TripComment
+	(*ListTripCommentsResponse)(nil),           // 124: loci.trip.ListTripCommentsResponse
+	(*DeleteTripCommentResponse)(nil),          // 125: loci.trip.DeleteTripCommentResponse
+	(*ReportTripCommentResponse)(nil),          // 126: loci.trip.ReportTripCommentResponse
+	(*ListReportedTripCommentsResponse)(nil),   // 127: loci.trip.ListReportedTripCommentsResponse
+	(*ResolveTripCommentReportResponse)(nil),   // 128: loci.trip.ResolveTripCommentReportResponse
 }
 var file_loci_trip_trip_proto_depIdxs = []int32{
 	1,   // 0: loci.trip.TripConstraint.pace:type_name -> loci.trip.TripPace
-	79,  // 1: loci.trip.TripConstraint.accessibility:type_name -> loci.profile.AccessibilityNeeds
-	80,  // 2: loci.trip.TripStop.poi:type_name -> loci.poi.POIDetailedInfo
-	81,  // 3: loci.trip.TripStop.recommendation_trace:type_name -> loci.recommendation.RecommendationTrace
-	82,  // 4: loci.trip.TripStop.image:type_name -> loci.poi.POIImage
+	93,  // 1: loci.trip.TripConstraint.accessibility:type_name -> loci.profile.AccessibilityNeeds
+	94,  // 2: loci.trip.TripStop.poi:type_name -> loci.poi.POIDetailedInfo
+	95,  // 3: loci.trip.TripStop.recommendation_trace:type_name -> loci.recommendation.RecommendationTrace
+	96,  // 4: loci.trip.TripStop.image:type_name -> loci.poi.POIImage
 	4,   // 5: loci.trip.TripStop.status:type_name -> loci.trip.TripStopStatus
-	83,  // 6: loci.trip.TripStop.status_at:type_name -> google.protobuf.Timestamp
-	14,  // 7: loci.trip.TripStop.check:type_name -> loci.trip.StopCheck
+	97,  // 6: loci.trip.TripStop.status_at:type_name -> google.protobuf.Timestamp
+	15,  // 7: loci.trip.TripStop.check:type_name -> loci.trip.StopCheck
 	2,   // 8: loci.trip.StopCheck.status:type_name -> loci.trip.StopCheckStatus
 	3,   // 9: loci.trip.StopCheck.hours:type_name -> loci.trip.StopHoursState
-	83,  // 10: loci.trip.StopCheck.checked_at:type_name -> google.protobuf.Timestamp
-	83,  // 11: loci.trip.TripDay.date:type_name -> google.protobuf.Timestamp
-	13,  // 12: loci.trip.TripDay.stops:type_name -> loci.trip.TripStop
-	83,  // 13: loci.trip.TripDay.completed_at:type_name -> google.protobuf.Timestamp
-	15,  // 14: loci.trip.TripDay.verdict:type_name -> loci.trip.DayVerdict
+	97,  // 10: loci.trip.StopCheck.checked_at:type_name -> google.protobuf.Timestamp
+	97,  // 11: loci.trip.TripDay.date:type_name -> google.protobuf.Timestamp
+	14,  // 12: loci.trip.TripDay.stops:type_name -> loci.trip.TripStop
+	97,  // 13: loci.trip.TripDay.completed_at:type_name -> google.protobuf.Timestamp
+	16,  // 14: loci.trip.TripDay.verdict:type_name -> loci.trip.DayVerdict
 	5,   // 15: loci.trip.TransitStop.mode:type_name -> loci.trip.TransitMode
-	20,  // 16: loci.trip.StayTransport.stops:type_name -> loci.trip.TransitStop
-	21,  // 17: loci.trip.StayTransport.day_starts:type_name -> loci.trip.DayStart
-	22,  // 18: loci.trip.StayTransport.airport:type_name -> loci.trip.AirportConnection
-	83,  // 19: loci.trip.StayTransport.fetched_at:type_name -> google.protobuf.Timestamp
+	21,  // 16: loci.trip.StayTransport.stops:type_name -> loci.trip.TransitStop
+	22,  // 17: loci.trip.StayTransport.day_starts:type_name -> loci.trip.DayStart
+	23,  // 18: loci.trip.StayTransport.airport:type_name -> loci.trip.AirportConnection
+	97,  // 19: loci.trip.StayTransport.fetched_at:type_name -> google.protobuf.Timestamp
 	6,   // 20: loci.trip.StayTransport.status:type_name -> loci.trip.StayTransportStatus
-	23,  // 21: loci.trip.GetStayTransportResponse.transport:type_name -> loci.trip.StayTransport
+	24,  // 21: loci.trip.GetStayTransportResponse.transport:type_name -> loci.trip.StayTransport
 	8,   // 22: loci.trip.FlightPlaceOption.kind:type_name -> loci.trip.FlightPlaceKind
-	26,  // 23: loci.trip.TripFlight.origin:type_name -> loci.trip.FlightPlace
-	26,  // 24: loci.trip.TripFlight.destination:type_name -> loci.trip.FlightPlace
+	27,  // 23: loci.trip.TripFlight.origin:type_name -> loci.trip.FlightPlace
+	27,  // 24: loci.trip.TripFlight.destination:type_name -> loci.trip.FlightPlace
 	7,   // 25: loci.trip.TripFlight.cabin:type_name -> loci.trip.FlightCabin
-	27,  // 26: loci.trip.TripFlight.links:type_name -> loci.trip.FlightLink
-	12,  // 27: loci.trip.TripDraft.constraints:type_name -> loci.trip.TripConstraint
-	16,  // 28: loci.trip.TripDraft.days:type_name -> loci.trip.TripDay
-	17,  // 29: loci.trip.TripDraft.legs:type_name -> loci.trip.TripLeg
-	18,  // 30: loci.trip.TripDraft.cities:type_name -> loci.trip.TripCity
-	83,  // 31: loci.trip.TripDraft.created_at:type_name -> google.protobuf.Timestamp
-	83,  // 32: loci.trip.TripDraft.updated_at:type_name -> google.protobuf.Timestamp
+	28,  // 26: loci.trip.TripFlight.links:type_name -> loci.trip.FlightLink
+	13,  // 27: loci.trip.TripDraft.constraints:type_name -> loci.trip.TripConstraint
+	17,  // 28: loci.trip.TripDraft.days:type_name -> loci.trip.TripDay
+	18,  // 29: loci.trip.TripDraft.legs:type_name -> loci.trip.TripLeg
+	19,  // 30: loci.trip.TripDraft.cities:type_name -> loci.trip.TripCity
+	97,  // 31: loci.trip.TripDraft.created_at:type_name -> google.protobuf.Timestamp
+	97,  // 32: loci.trip.TripDraft.updated_at:type_name -> google.protobuf.Timestamp
 	0,   // 33: loci.trip.TripDraft.visibility:type_name -> loci.trip.TripVisibility
-	84,  // 34: loci.trip.TripDraft.owner:type_name -> loci.social.PublicUser
-	19,  // 35: loci.trip.TripDraft.stays:type_name -> loci.trip.TripStay
-	29,  // 36: loci.trip.TripDraft.flights:type_name -> loci.trip.TripFlight
-	85,  // 37: loci.trip.TripDraft.viewer_role:type_name -> loci.trip.TripRole
-	86,  // 38: loci.trip.TripDraft.members:type_name -> loci.trip.TripMember
-	30,  // 39: loci.trip.TripSnapshot.trip:type_name -> loci.trip.TripDraft
-	83,  // 40: loci.trip.TripSnapshot.created_at:type_name -> google.protobuf.Timestamp
-	9,   // 41: loci.trip.PackingSuggestion.category:type_name -> loci.trip.PackingCategory
-	32,  // 42: loci.trip.SuggestPackingResponse.suggestions:type_name -> loci.trip.PackingSuggestion
-	10,  // 43: loci.trip.ChecklistItem.kind:type_name -> loci.trip.ChecklistItemKind
-	83,  // 44: loci.trip.ChecklistItem.updated_at:type_name -> google.protobuf.Timestamp
-	35,  // 45: loci.trip.GetTripChecklistResponse.items:type_name -> loci.trip.ChecklistItem
-	35,  // 46: loci.trip.UpsertChecklistItemRequest.item:type_name -> loci.trip.ChecklistItem
-	30,  // 47: loci.trip.SaveTripRequest.trip:type_name -> loci.trip.TripDraft
-	87,  // 48: loci.trip.ListTripsRequest.pagination:type_name -> loci.common.PaginationRequest
-	30,  // 49: loci.trip.ListTripsResponse.trips:type_name -> loci.trip.TripDraft
-	88,  // 50: loci.trip.ListTripsResponse.pagination:type_name -> loci.common.PaginationMetadata
-	0,   // 51: loci.trip.SetTripVisibilityRequest.visibility:type_name -> loci.trip.TripVisibility
-	0,   // 52: loci.trip.SetTripVisibilityResponse.visibility:type_name -> loci.trip.TripVisibility
-	87,  // 53: loci.trip.ListFriendTripsRequest.pagination:type_name -> loci.common.PaginationRequest
-	87,  // 54: loci.trip.ListUserTripsRequest.pagination:type_name -> loci.common.PaginationRequest
-	12,  // 55: loci.trip.SetConstraintRequest.constraints:type_name -> loci.trip.TripConstraint
-	19,  // 56: loci.trip.SetStayRequest.stay:type_name -> loci.trip.TripStay
-	29,  // 57: loci.trip.AddFlightRequest.flight:type_name -> loci.trip.TripFlight
-	26,  // 58: loci.trip.BuildFlightLinksRequest.origin:type_name -> loci.trip.FlightPlace
-	26,  // 59: loci.trip.BuildFlightLinksRequest.destination:type_name -> loci.trip.FlightPlace
-	7,   // 60: loci.trip.BuildFlightLinksRequest.cabin:type_name -> loci.trip.FlightCabin
-	27,  // 61: loci.trip.BuildFlightLinksResponse.links:type_name -> loci.trip.FlightLink
-	28,  // 62: loci.trip.SearchAirportsResponse.options:type_name -> loci.trip.FlightPlaceOption
-	28,  // 63: loci.trip.ResolveFlightDestinationResponse.destination:type_name -> loci.trip.FlightPlaceOption
-	13,  // 64: loci.trip.AddStopRequest.stop:type_name -> loci.trip.TripStop
-	13,  // 65: loci.trip.ReplaceStopRequest.replacement:type_name -> loci.trip.TripStop
-	11,  // 66: loci.trip.ExportTripRequest.format:type_name -> loci.trip.ExportFormat
-	43,  // 67: loci.trip.TripService.SaveTrip:input_type -> loci.trip.SaveTripRequest
-	44,  // 68: loci.trip.TripService.GetTrip:input_type -> loci.trip.GetTripRequest
-	74,  // 69: loci.trip.TripService.GetTripForSession:input_type -> loci.trip.GetTripForSessionRequest
-	45,  // 70: loci.trip.TripService.ListTrips:input_type -> loci.trip.ListTripsRequest
-	47,  // 71: loci.trip.TripService.ShareTrip:input_type -> loci.trip.ShareTripRequest
-	48,  // 72: loci.trip.TripService.SetTripVisibility:input_type -> loci.trip.SetTripVisibilityRequest
-	50,  // 73: loci.trip.TripService.GetSharedTrip:input_type -> loci.trip.GetSharedTripRequest
-	51,  // 74: loci.trip.TripService.GetFriendTrip:input_type -> loci.trip.GetFriendTripRequest
-	52,  // 75: loci.trip.TripService.ListFriendTrips:input_type -> loci.trip.ListFriendTripsRequest
-	53,  // 76: loci.trip.TripService.ListUserTrips:input_type -> loci.trip.ListUserTripsRequest
-	54,  // 77: loci.trip.TripService.CopyTrip:input_type -> loci.trip.CopyTripRequest
-	57,  // 78: loci.trip.TripService.ReorderStops:input_type -> loci.trip.ReorderStopsRequest
-	58,  // 79: loci.trip.TripService.RenameStop:input_type -> loci.trip.RenameStopRequest
-	59,  // 80: loci.trip.TripService.EditStopDuration:input_type -> loci.trip.EditStopDurationRequest
-	60,  // 81: loci.trip.TripService.SetConstraint:input_type -> loci.trip.SetConstraintRequest
-	72,  // 82: loci.trip.TripService.AddStop:input_type -> loci.trip.AddStopRequest
-	75,  // 83: loci.trip.TripService.RemoveStop:input_type -> loci.trip.RemoveStopRequest
-	73,  // 84: loci.trip.TripService.MoveStop:input_type -> loci.trip.MoveStopRequest
-	76,  // 85: loci.trip.TripService.ReplaceStop:input_type -> loci.trip.ReplaceStopRequest
-	61,  // 86: loci.trip.TripService.SetTripDates:input_type -> loci.trip.SetTripDatesRequest
-	62,  // 87: loci.trip.TripService.SetStay:input_type -> loci.trip.SetStayRequest
-	63,  // 88: loci.trip.TripService.ClearStay:input_type -> loci.trip.ClearStayRequest
-	24,  // 89: loci.trip.TripService.GetStayTransport:input_type -> loci.trip.GetStayTransportRequest
-	64,  // 90: loci.trip.TripService.AddFlight:input_type -> loci.trip.AddFlightRequest
-	65,  // 91: loci.trip.TripService.RemoveFlight:input_type -> loci.trip.RemoveFlightRequest
-	66,  // 92: loci.trip.TripService.BuildFlightLinks:input_type -> loci.trip.BuildFlightLinksRequest
-	68,  // 93: loci.trip.TripService.SearchAirports:input_type -> loci.trip.SearchAirportsRequest
-	70,  // 94: loci.trip.TripService.ResolveFlightDestination:input_type -> loci.trip.ResolveFlightDestinationRequest
-	77,  // 95: loci.trip.TripService.ExportTrip:input_type -> loci.trip.ExportTripRequest
-	33,  // 96: loci.trip.TripService.SuggestPacking:input_type -> loci.trip.SuggestPackingRequest
-	36,  // 97: loci.trip.TripService.GetTripChecklist:input_type -> loci.trip.GetTripChecklistRequest
-	38,  // 98: loci.trip.TripService.UpsertChecklistItem:input_type -> loci.trip.UpsertChecklistItemRequest
-	39,  // 99: loci.trip.TripService.DeleteChecklistItem:input_type -> loci.trip.DeleteChecklistItemRequest
-	41,  // 100: loci.trip.TripService.DismissPackingSuggestion:input_type -> loci.trip.DismissPackingSuggestionRequest
-	89,  // 101: loci.trip.TripService.CreateTripInvite:input_type -> loci.trip.CreateTripInviteRequest
-	90,  // 102: loci.trip.TripService.GetTripInvite:input_type -> loci.trip.GetTripInviteRequest
-	91,  // 103: loci.trip.TripService.AcceptTripInvite:input_type -> loci.trip.AcceptTripInviteRequest
-	92,  // 104: loci.trip.TripService.RevokeTripInvite:input_type -> loci.trip.RevokeTripInviteRequest
-	93,  // 105: loci.trip.TripService.ListTripMembers:input_type -> loci.trip.ListTripMembersRequest
-	94,  // 106: loci.trip.TripService.RemoveTripMember:input_type -> loci.trip.RemoveTripMemberRequest
-	95,  // 107: loci.trip.TripService.SetTripPlanningRules:input_type -> loci.trip.SetTripPlanningRulesRequest
-	96,  // 108: loci.trip.TripService.AddTripComment:input_type -> loci.trip.AddTripCommentRequest
-	97,  // 109: loci.trip.TripService.ListTripComments:input_type -> loci.trip.ListTripCommentsRequest
-	98,  // 110: loci.trip.TripService.DeleteTripComment:input_type -> loci.trip.DeleteTripCommentRequest
-	99,  // 111: loci.trip.TripService.ReportTripComment:input_type -> loci.trip.ReportTripCommentRequest
-	100, // 112: loci.trip.TripService.ListReportedTripComments:input_type -> loci.trip.ListReportedTripCommentsRequest
-	101, // 113: loci.trip.TripService.ResolveTripCommentReport:input_type -> loci.trip.ResolveTripCommentReportRequest
-	30,  // 114: loci.trip.TripService.SaveTrip:output_type -> loci.trip.TripDraft
-	30,  // 115: loci.trip.TripService.GetTrip:output_type -> loci.trip.TripDraft
-	30,  // 116: loci.trip.TripService.GetTripForSession:output_type -> loci.trip.TripDraft
-	46,  // 117: loci.trip.TripService.ListTrips:output_type -> loci.trip.ListTripsResponse
-	56,  // 118: loci.trip.TripService.ShareTrip:output_type -> loci.trip.ShareTripResponse
-	49,  // 119: loci.trip.TripService.SetTripVisibility:output_type -> loci.trip.SetTripVisibilityResponse
-	30,  // 120: loci.trip.TripService.GetSharedTrip:output_type -> loci.trip.TripDraft
-	30,  // 121: loci.trip.TripService.GetFriendTrip:output_type -> loci.trip.TripDraft
-	46,  // 122: loci.trip.TripService.ListFriendTrips:output_type -> loci.trip.ListTripsResponse
-	46,  // 123: loci.trip.TripService.ListUserTrips:output_type -> loci.trip.ListTripsResponse
-	55,  // 124: loci.trip.TripService.CopyTrip:output_type -> loci.trip.CopyTripResponse
-	30,  // 125: loci.trip.TripService.ReorderStops:output_type -> loci.trip.TripDraft
-	30,  // 126: loci.trip.TripService.RenameStop:output_type -> loci.trip.TripDraft
-	30,  // 127: loci.trip.TripService.EditStopDuration:output_type -> loci.trip.TripDraft
-	30,  // 128: loci.trip.TripService.SetConstraint:output_type -> loci.trip.TripDraft
-	30,  // 129: loci.trip.TripService.AddStop:output_type -> loci.trip.TripDraft
-	30,  // 130: loci.trip.TripService.RemoveStop:output_type -> loci.trip.TripDraft
-	30,  // 131: loci.trip.TripService.MoveStop:output_type -> loci.trip.TripDraft
-	30,  // 132: loci.trip.TripService.ReplaceStop:output_type -> loci.trip.TripDraft
-	30,  // 133: loci.trip.TripService.SetTripDates:output_type -> loci.trip.TripDraft
-	30,  // 134: loci.trip.TripService.SetStay:output_type -> loci.trip.TripDraft
-	30,  // 135: loci.trip.TripService.ClearStay:output_type -> loci.trip.TripDraft
-	25,  // 136: loci.trip.TripService.GetStayTransport:output_type -> loci.trip.GetStayTransportResponse
-	30,  // 137: loci.trip.TripService.AddFlight:output_type -> loci.trip.TripDraft
-	30,  // 138: loci.trip.TripService.RemoveFlight:output_type -> loci.trip.TripDraft
-	67,  // 139: loci.trip.TripService.BuildFlightLinks:output_type -> loci.trip.BuildFlightLinksResponse
-	69,  // 140: loci.trip.TripService.SearchAirports:output_type -> loci.trip.SearchAirportsResponse
-	71,  // 141: loci.trip.TripService.ResolveFlightDestination:output_type -> loci.trip.ResolveFlightDestinationResponse
-	78,  // 142: loci.trip.TripService.ExportTrip:output_type -> loci.trip.ExportTripResponse
-	34,  // 143: loci.trip.TripService.SuggestPacking:output_type -> loci.trip.SuggestPackingResponse
-	37,  // 144: loci.trip.TripService.GetTripChecklist:output_type -> loci.trip.GetTripChecklistResponse
-	35,  // 145: loci.trip.TripService.UpsertChecklistItem:output_type -> loci.trip.ChecklistItem
-	40,  // 146: loci.trip.TripService.DeleteChecklistItem:output_type -> loci.trip.DeleteChecklistItemResponse
-	42,  // 147: loci.trip.TripService.DismissPackingSuggestion:output_type -> loci.trip.DismissPackingSuggestionResponse
-	102, // 148: loci.trip.TripService.CreateTripInvite:output_type -> loci.trip.TripInvite
-	103, // 149: loci.trip.TripService.GetTripInvite:output_type -> loci.trip.TripInvitePreview
-	104, // 150: loci.trip.TripService.AcceptTripInvite:output_type -> loci.trip.AcceptTripInviteResponse
-	105, // 151: loci.trip.TripService.RevokeTripInvite:output_type -> loci.trip.RevokeTripInviteResponse
-	106, // 152: loci.trip.TripService.ListTripMembers:output_type -> loci.trip.ListTripMembersResponse
-	107, // 153: loci.trip.TripService.RemoveTripMember:output_type -> loci.trip.RemoveTripMemberResponse
-	108, // 154: loci.trip.TripService.SetTripPlanningRules:output_type -> loci.trip.SetTripPlanningRulesResponse
-	109, // 155: loci.trip.TripService.AddTripComment:output_type -> loci.trip.TripComment
-	110, // 156: loci.trip.TripService.ListTripComments:output_type -> loci.trip.ListTripCommentsResponse
-	111, // 157: loci.trip.TripService.DeleteTripComment:output_type -> loci.trip.DeleteTripCommentResponse
-	112, // 158: loci.trip.TripService.ReportTripComment:output_type -> loci.trip.ReportTripCommentResponse
-	113, // 159: loci.trip.TripService.ListReportedTripComments:output_type -> loci.trip.ListReportedTripCommentsResponse
-	114, // 160: loci.trip.TripService.ResolveTripCommentReport:output_type -> loci.trip.ResolveTripCommentReportResponse
-	114, // [114:161] is the sub-list for method output_type
-	67,  // [67:114] is the sub-list for method input_type
-	67,  // [67:67] is the sub-list for extension type_name
-	67,  // [67:67] is the sub-list for extension extendee
-	0,   // [0:67] is the sub-list for field type_name
+	98,  // 34: loci.trip.TripDraft.owner:type_name -> loci.social.PublicUser
+	20,  // 35: loci.trip.TripDraft.stays:type_name -> loci.trip.TripStay
+	30,  // 36: loci.trip.TripDraft.flights:type_name -> loci.trip.TripFlight
+	99,  // 37: loci.trip.TripDraft.viewer_role:type_name -> loci.trip.TripRole
+	100, // 38: loci.trip.TripDraft.members:type_name -> loci.trip.TripMember
+	97,  // 39: loci.trip.TripDraft.saved_at:type_name -> google.protobuf.Timestamp
+	31,  // 40: loci.trip.TripSnapshot.trip:type_name -> loci.trip.TripDraft
+	97,  // 41: loci.trip.TripSnapshot.created_at:type_name -> google.protobuf.Timestamp
+	9,   // 42: loci.trip.PackingSuggestion.category:type_name -> loci.trip.PackingCategory
+	33,  // 43: loci.trip.SuggestPackingResponse.suggestions:type_name -> loci.trip.PackingSuggestion
+	10,  // 44: loci.trip.ChecklistItem.kind:type_name -> loci.trip.ChecklistItemKind
+	97,  // 45: loci.trip.ChecklistItem.updated_at:type_name -> google.protobuf.Timestamp
+	36,  // 46: loci.trip.GetTripChecklistResponse.items:type_name -> loci.trip.ChecklistItem
+	36,  // 47: loci.trip.UpsertChecklistItemRequest.item:type_name -> loci.trip.ChecklistItem
+	31,  // 48: loci.trip.SaveTripRequest.trip:type_name -> loci.trip.TripDraft
+	101, // 49: loci.trip.ListTripsRequest.pagination:type_name -> loci.common.PaginationRequest
+	11,  // 50: loci.trip.ListTripsRequest.filter:type_name -> loci.trip.TripListFilter
+	31,  // 51: loci.trip.ListTripsResponse.trips:type_name -> loci.trip.TripDraft
+	102, // 52: loci.trip.ListTripsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	0,   // 53: loci.trip.SetTripVisibilityRequest.visibility:type_name -> loci.trip.TripVisibility
+	0,   // 54: loci.trip.SetTripVisibilityResponse.visibility:type_name -> loci.trip.TripVisibility
+	101, // 55: loci.trip.ListFriendTripsRequest.pagination:type_name -> loci.common.PaginationRequest
+	101, // 56: loci.trip.ListUserTripsRequest.pagination:type_name -> loci.common.PaginationRequest
+	13,  // 57: loci.trip.SetConstraintRequest.constraints:type_name -> loci.trip.TripConstraint
+	20,  // 58: loci.trip.SetStayRequest.stay:type_name -> loci.trip.TripStay
+	30,  // 59: loci.trip.AddFlightRequest.flight:type_name -> loci.trip.TripFlight
+	27,  // 60: loci.trip.BuildFlightLinksRequest.origin:type_name -> loci.trip.FlightPlace
+	27,  // 61: loci.trip.BuildFlightLinksRequest.destination:type_name -> loci.trip.FlightPlace
+	7,   // 62: loci.trip.BuildFlightLinksRequest.cabin:type_name -> loci.trip.FlightCabin
+	28,  // 63: loci.trip.BuildFlightLinksResponse.links:type_name -> loci.trip.FlightLink
+	29,  // 64: loci.trip.SearchAirportsResponse.options:type_name -> loci.trip.FlightPlaceOption
+	29,  // 65: loci.trip.ResolveFlightDestinationResponse.destination:type_name -> loci.trip.FlightPlaceOption
+	14,  // 66: loci.trip.AddStopRequest.stop:type_name -> loci.trip.TripStop
+	14,  // 67: loci.trip.ReplaceStopRequest.replacement:type_name -> loci.trip.TripStop
+	97,  // 68: loci.trip.TripVersion.created_at:type_name -> google.protobuf.Timestamp
+	101, // 69: loci.trip.ListTripVersionsRequest.pagination:type_name -> loci.common.PaginationRequest
+	86,  // 70: loci.trip.ListTripVersionsResponse.versions:type_name -> loci.trip.TripVersion
+	102, // 71: loci.trip.ListTripVersionsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	12,  // 72: loci.trip.ExportTripRequest.format:type_name -> loci.trip.ExportFormat
+	44,  // 73: loci.trip.TripService.SaveTrip:input_type -> loci.trip.SaveTripRequest
+	45,  // 74: loci.trip.TripService.GetTrip:input_type -> loci.trip.GetTripRequest
+	75,  // 75: loci.trip.TripService.GetTripForSession:input_type -> loci.trip.GetTripForSessionRequest
+	46,  // 76: loci.trip.TripService.ListTrips:input_type -> loci.trip.ListTripsRequest
+	78,  // 77: loci.trip.TripService.SetTripKept:input_type -> loci.trip.SetTripKeptRequest
+	79,  // 78: loci.trip.TripService.RenameTrip:input_type -> loci.trip.RenameTripRequest
+	80,  // 79: loci.trip.TripService.DeleteTrip:input_type -> loci.trip.DeleteTripRequest
+	82,  // 80: loci.trip.TripService.RestoreDeletedTrip:input_type -> loci.trip.RestoreDeletedTripRequest
+	83,  // 81: loci.trip.TripService.AddDay:input_type -> loci.trip.AddDayRequest
+	84,  // 82: loci.trip.TripService.RemoveDay:input_type -> loci.trip.RemoveDayRequest
+	85,  // 83: loci.trip.TripService.SetStopNote:input_type -> loci.trip.SetStopNoteRequest
+	87,  // 84: loci.trip.TripService.ListTripVersions:input_type -> loci.trip.ListTripVersionsRequest
+	89,  // 85: loci.trip.TripService.GetTripVersion:input_type -> loci.trip.GetTripVersionRequest
+	90,  // 86: loci.trip.TripService.RestoreTripVersion:input_type -> loci.trip.RestoreTripVersionRequest
+	48,  // 87: loci.trip.TripService.ShareTrip:input_type -> loci.trip.ShareTripRequest
+	49,  // 88: loci.trip.TripService.SetTripVisibility:input_type -> loci.trip.SetTripVisibilityRequest
+	51,  // 89: loci.trip.TripService.GetSharedTrip:input_type -> loci.trip.GetSharedTripRequest
+	52,  // 90: loci.trip.TripService.GetFriendTrip:input_type -> loci.trip.GetFriendTripRequest
+	53,  // 91: loci.trip.TripService.ListFriendTrips:input_type -> loci.trip.ListFriendTripsRequest
+	54,  // 92: loci.trip.TripService.ListUserTrips:input_type -> loci.trip.ListUserTripsRequest
+	55,  // 93: loci.trip.TripService.CopyTrip:input_type -> loci.trip.CopyTripRequest
+	58,  // 94: loci.trip.TripService.ReorderStops:input_type -> loci.trip.ReorderStopsRequest
+	59,  // 95: loci.trip.TripService.RenameStop:input_type -> loci.trip.RenameStopRequest
+	60,  // 96: loci.trip.TripService.EditStopDuration:input_type -> loci.trip.EditStopDurationRequest
+	61,  // 97: loci.trip.TripService.SetConstraint:input_type -> loci.trip.SetConstraintRequest
+	73,  // 98: loci.trip.TripService.AddStop:input_type -> loci.trip.AddStopRequest
+	76,  // 99: loci.trip.TripService.RemoveStop:input_type -> loci.trip.RemoveStopRequest
+	74,  // 100: loci.trip.TripService.MoveStop:input_type -> loci.trip.MoveStopRequest
+	77,  // 101: loci.trip.TripService.ReplaceStop:input_type -> loci.trip.ReplaceStopRequest
+	62,  // 102: loci.trip.TripService.SetTripDates:input_type -> loci.trip.SetTripDatesRequest
+	63,  // 103: loci.trip.TripService.SetStay:input_type -> loci.trip.SetStayRequest
+	64,  // 104: loci.trip.TripService.ClearStay:input_type -> loci.trip.ClearStayRequest
+	25,  // 105: loci.trip.TripService.GetStayTransport:input_type -> loci.trip.GetStayTransportRequest
+	65,  // 106: loci.trip.TripService.AddFlight:input_type -> loci.trip.AddFlightRequest
+	66,  // 107: loci.trip.TripService.RemoveFlight:input_type -> loci.trip.RemoveFlightRequest
+	67,  // 108: loci.trip.TripService.BuildFlightLinks:input_type -> loci.trip.BuildFlightLinksRequest
+	69,  // 109: loci.trip.TripService.SearchAirports:input_type -> loci.trip.SearchAirportsRequest
+	71,  // 110: loci.trip.TripService.ResolveFlightDestination:input_type -> loci.trip.ResolveFlightDestinationRequest
+	91,  // 111: loci.trip.TripService.ExportTrip:input_type -> loci.trip.ExportTripRequest
+	34,  // 112: loci.trip.TripService.SuggestPacking:input_type -> loci.trip.SuggestPackingRequest
+	37,  // 113: loci.trip.TripService.GetTripChecklist:input_type -> loci.trip.GetTripChecklistRequest
+	39,  // 114: loci.trip.TripService.UpsertChecklistItem:input_type -> loci.trip.UpsertChecklistItemRequest
+	40,  // 115: loci.trip.TripService.DeleteChecklistItem:input_type -> loci.trip.DeleteChecklistItemRequest
+	42,  // 116: loci.trip.TripService.DismissPackingSuggestion:input_type -> loci.trip.DismissPackingSuggestionRequest
+	103, // 117: loci.trip.TripService.CreateTripInvite:input_type -> loci.trip.CreateTripInviteRequest
+	104, // 118: loci.trip.TripService.GetTripInvite:input_type -> loci.trip.GetTripInviteRequest
+	105, // 119: loci.trip.TripService.AcceptTripInvite:input_type -> loci.trip.AcceptTripInviteRequest
+	106, // 120: loci.trip.TripService.RevokeTripInvite:input_type -> loci.trip.RevokeTripInviteRequest
+	107, // 121: loci.trip.TripService.ListTripMembers:input_type -> loci.trip.ListTripMembersRequest
+	108, // 122: loci.trip.TripService.RemoveTripMember:input_type -> loci.trip.RemoveTripMemberRequest
+	109, // 123: loci.trip.TripService.SetTripPlanningRules:input_type -> loci.trip.SetTripPlanningRulesRequest
+	110, // 124: loci.trip.TripService.AddTripComment:input_type -> loci.trip.AddTripCommentRequest
+	111, // 125: loci.trip.TripService.ListTripComments:input_type -> loci.trip.ListTripCommentsRequest
+	112, // 126: loci.trip.TripService.DeleteTripComment:input_type -> loci.trip.DeleteTripCommentRequest
+	113, // 127: loci.trip.TripService.ReportTripComment:input_type -> loci.trip.ReportTripCommentRequest
+	114, // 128: loci.trip.TripService.ListReportedTripComments:input_type -> loci.trip.ListReportedTripCommentsRequest
+	115, // 129: loci.trip.TripService.ResolveTripCommentReport:input_type -> loci.trip.ResolveTripCommentReportRequest
+	31,  // 130: loci.trip.TripService.SaveTrip:output_type -> loci.trip.TripDraft
+	31,  // 131: loci.trip.TripService.GetTrip:output_type -> loci.trip.TripDraft
+	31,  // 132: loci.trip.TripService.GetTripForSession:output_type -> loci.trip.TripDraft
+	47,  // 133: loci.trip.TripService.ListTrips:output_type -> loci.trip.ListTripsResponse
+	31,  // 134: loci.trip.TripService.SetTripKept:output_type -> loci.trip.TripDraft
+	31,  // 135: loci.trip.TripService.RenameTrip:output_type -> loci.trip.TripDraft
+	81,  // 136: loci.trip.TripService.DeleteTrip:output_type -> loci.trip.DeleteTripResponse
+	31,  // 137: loci.trip.TripService.RestoreDeletedTrip:output_type -> loci.trip.TripDraft
+	31,  // 138: loci.trip.TripService.AddDay:output_type -> loci.trip.TripDraft
+	31,  // 139: loci.trip.TripService.RemoveDay:output_type -> loci.trip.TripDraft
+	31,  // 140: loci.trip.TripService.SetStopNote:output_type -> loci.trip.TripDraft
+	88,  // 141: loci.trip.TripService.ListTripVersions:output_type -> loci.trip.ListTripVersionsResponse
+	31,  // 142: loci.trip.TripService.GetTripVersion:output_type -> loci.trip.TripDraft
+	31,  // 143: loci.trip.TripService.RestoreTripVersion:output_type -> loci.trip.TripDraft
+	57,  // 144: loci.trip.TripService.ShareTrip:output_type -> loci.trip.ShareTripResponse
+	50,  // 145: loci.trip.TripService.SetTripVisibility:output_type -> loci.trip.SetTripVisibilityResponse
+	31,  // 146: loci.trip.TripService.GetSharedTrip:output_type -> loci.trip.TripDraft
+	31,  // 147: loci.trip.TripService.GetFriendTrip:output_type -> loci.trip.TripDraft
+	47,  // 148: loci.trip.TripService.ListFriendTrips:output_type -> loci.trip.ListTripsResponse
+	47,  // 149: loci.trip.TripService.ListUserTrips:output_type -> loci.trip.ListTripsResponse
+	56,  // 150: loci.trip.TripService.CopyTrip:output_type -> loci.trip.CopyTripResponse
+	31,  // 151: loci.trip.TripService.ReorderStops:output_type -> loci.trip.TripDraft
+	31,  // 152: loci.trip.TripService.RenameStop:output_type -> loci.trip.TripDraft
+	31,  // 153: loci.trip.TripService.EditStopDuration:output_type -> loci.trip.TripDraft
+	31,  // 154: loci.trip.TripService.SetConstraint:output_type -> loci.trip.TripDraft
+	31,  // 155: loci.trip.TripService.AddStop:output_type -> loci.trip.TripDraft
+	31,  // 156: loci.trip.TripService.RemoveStop:output_type -> loci.trip.TripDraft
+	31,  // 157: loci.trip.TripService.MoveStop:output_type -> loci.trip.TripDraft
+	31,  // 158: loci.trip.TripService.ReplaceStop:output_type -> loci.trip.TripDraft
+	31,  // 159: loci.trip.TripService.SetTripDates:output_type -> loci.trip.TripDraft
+	31,  // 160: loci.trip.TripService.SetStay:output_type -> loci.trip.TripDraft
+	31,  // 161: loci.trip.TripService.ClearStay:output_type -> loci.trip.TripDraft
+	26,  // 162: loci.trip.TripService.GetStayTransport:output_type -> loci.trip.GetStayTransportResponse
+	31,  // 163: loci.trip.TripService.AddFlight:output_type -> loci.trip.TripDraft
+	31,  // 164: loci.trip.TripService.RemoveFlight:output_type -> loci.trip.TripDraft
+	68,  // 165: loci.trip.TripService.BuildFlightLinks:output_type -> loci.trip.BuildFlightLinksResponse
+	70,  // 166: loci.trip.TripService.SearchAirports:output_type -> loci.trip.SearchAirportsResponse
+	72,  // 167: loci.trip.TripService.ResolveFlightDestination:output_type -> loci.trip.ResolveFlightDestinationResponse
+	92,  // 168: loci.trip.TripService.ExportTrip:output_type -> loci.trip.ExportTripResponse
+	35,  // 169: loci.trip.TripService.SuggestPacking:output_type -> loci.trip.SuggestPackingResponse
+	38,  // 170: loci.trip.TripService.GetTripChecklist:output_type -> loci.trip.GetTripChecklistResponse
+	36,  // 171: loci.trip.TripService.UpsertChecklistItem:output_type -> loci.trip.ChecklistItem
+	41,  // 172: loci.trip.TripService.DeleteChecklistItem:output_type -> loci.trip.DeleteChecklistItemResponse
+	43,  // 173: loci.trip.TripService.DismissPackingSuggestion:output_type -> loci.trip.DismissPackingSuggestionResponse
+	116, // 174: loci.trip.TripService.CreateTripInvite:output_type -> loci.trip.TripInvite
+	117, // 175: loci.trip.TripService.GetTripInvite:output_type -> loci.trip.TripInvitePreview
+	118, // 176: loci.trip.TripService.AcceptTripInvite:output_type -> loci.trip.AcceptTripInviteResponse
+	119, // 177: loci.trip.TripService.RevokeTripInvite:output_type -> loci.trip.RevokeTripInviteResponse
+	120, // 178: loci.trip.TripService.ListTripMembers:output_type -> loci.trip.ListTripMembersResponse
+	121, // 179: loci.trip.TripService.RemoveTripMember:output_type -> loci.trip.RemoveTripMemberResponse
+	122, // 180: loci.trip.TripService.SetTripPlanningRules:output_type -> loci.trip.SetTripPlanningRulesResponse
+	123, // 181: loci.trip.TripService.AddTripComment:output_type -> loci.trip.TripComment
+	124, // 182: loci.trip.TripService.ListTripComments:output_type -> loci.trip.ListTripCommentsResponse
+	125, // 183: loci.trip.TripService.DeleteTripComment:output_type -> loci.trip.DeleteTripCommentResponse
+	126, // 184: loci.trip.TripService.ReportTripComment:output_type -> loci.trip.ReportTripCommentResponse
+	127, // 185: loci.trip.TripService.ListReportedTripComments:output_type -> loci.trip.ListReportedTripCommentsResponse
+	128, // 186: loci.trip.TripService.ResolveTripCommentReport:output_type -> loci.trip.ResolveTripCommentReportResponse
+	130, // [130:187] is the sub-list for method output_type
+	73,  // [73:130] is the sub-list for method input_type
+	73,  // [73:73] is the sub-list for extension type_name
+	73,  // [73:73] is the sub-list for extension extendee
+	0,   // [0:73] is the sub-list for field type_name
 }
 
 func init() { file_loci_trip_trip_proto_init() }
@@ -6532,13 +7446,14 @@ func file_loci_trip_trip_proto_init() {
 	file_loci_trip_trip_proto_msgTypes[58].OneofWrappers = []any{}
 	file_loci_trip_trip_proto_msgTypes[59].OneofWrappers = []any{}
 	file_loci_trip_trip_proto_msgTypes[60].OneofWrappers = []any{}
+	file_loci_trip_trip_proto_msgTypes[70].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_loci_trip_trip_proto_rawDesc), len(file_loci_trip_trip_proto_rawDesc)),
-			NumEnums:      12,
-			NumMessages:   67,
+			NumEnums:      13,
+			NumMessages:   80,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
