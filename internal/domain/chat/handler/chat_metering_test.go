@@ -1,0 +1,452 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+
+	chatv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/common"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/resumebuf"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/service"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/hotelcompare"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/runs"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/subscription"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
+	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
+)
+
+// These tests drive the real StreamChat through the production interceptor
+// order (auth, run cap, search quota) with the real RouteTripTurn: only the
+// trip editor, the pipeline and the stores are fakes.
+
+const meterHotelLinks = "what do you think about https://www.booking.com/Share-gpcrrRv 385 euros vs https://www.booking.com/Share-6nDTCI 349"
+
+// meterEditor stands in for tripaction.Service.Edit, counting calls.
+type meterEditor struct {
+	mu    sync.Mutex
+	res   *tripaction.EditResult
+	err   error
+	calls int
+}
+
+func (e *meterEditor) Edit(context.Context, tripaction.EditRequest) (*tripaction.EditResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.calls++
+	return e.res, e.err
+}
+
+func (e *meterEditor) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.calls
+}
+
+func twoCards() *tripaction.EditResult {
+	return &tripaction.EditResult{Proposals: []tripaction.Proposal{
+		{ID: uuid.New(), Summary: "Set dates"}, {ID: uuid.New(), Summary: "Hotels"},
+	}}
+}
+
+// unusedComparer only makes the router see a comparison; the pipeline is a fake.
+type unusedComparer struct{}
+
+func (unusedComparer) Compare(context.Context, hotelcompare.Request, func(string)) (*hotelcompare.Report, error) {
+	return nil, errors.New("not in this test")
+}
+
+// meteringService is the real ServiceImpl's router with a fake pipeline that
+// counts its runs and answers like a search does: start, then complete.
+type meteringService struct {
+	*service.ServiceImpl
+	mu   sync.Mutex
+	runs int
+}
+
+func (s *meteringService) ProcessUnifiedChatMessageStream(cc common.ChatContext) error {
+	s.mu.Lock()
+	s.runs++
+	s.mu.Unlock()
+	sid := uuid.New()
+	cc.EventCh <- locitypes.StreamEvent{Type: locitypes.EventTypeStart, EventID: "p1", Data: map[string]any{
+		"domain": "itinerary", "city": "Lisbon", "session_id": sid.String(),
+	}}
+	cc.EventCh <- locitypes.StreamEvent{Type: locitypes.EventTypeComplete, EventID: "p2", IsFinal: true}
+	return nil
+}
+
+func (s *meteringService) pipelineRuns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runs
+}
+
+// countingQuota is the search quota: it counts every unit asked for.
+type countingQuota struct {
+	mu        sync.Mutex
+	calls     int
+	exhausted bool
+}
+
+func (q *countingQuota) ConsumeQuota(context.Context, uuid.UUID, string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.calls++
+	if q.exhausted {
+		return &subscription.QuotaExceededError{Plan: subscription.PlanFree, Limit: 10}
+	}
+	return nil
+}
+
+func (q *countingQuota) count() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.calls
+}
+
+func (*countingQuota) EffectivePlan(context.Context, uuid.UUID) (string, error) {
+	return subscription.PlanFree, nil
+}
+
+func (*countingQuota) InvalidatePlan(uuid.UUID) {}
+
+// meterRunStore counts what happens to run rows. A released reservation was
+// never claimed: the cap interceptor only releases unclaimed ones.
+type meterRunStore struct {
+	runs.Store
+	mu                                  sync.Mutex
+	owner                               uuid.UUID
+	ownedSession                        uuid.UUID
+	reserved, released, attached, ended int
+}
+
+func (s *meterRunStore) Reserve(context.Context, uuid.UUID) (uuid.UUID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reserved++
+	return uuid.New(), nil
+}
+
+func (s *meterRunStore) Release(context.Context, uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.released++
+	return nil
+}
+
+func (s *meterRunStore) Attach(context.Context, uuid.UUID, uuid.UUID, string, string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attached++
+	return nil
+}
+
+func (s *meterRunStore) Finish(_ context.Context, id uuid.UUID, st runs.Status, _ string) (runs.Run, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended++
+	return runs.Run{ID: id, Status: st}, true, nil
+}
+
+func (s *meterRunStore) FindBySession(_ context.Context, userID, sessionID uuid.UUID) (runs.Run, bool, error) {
+	if s.ownedSession == uuid.Nil || userID != s.owner || sessionID != s.ownedSession {
+		return runs.Run{}, false, nil
+	}
+	return runs.Run{UserID: userID, SessionID: sessionID, Status: runs.StatusRunning}, true, nil
+}
+
+type runCounts struct{ reserved, released, attached, ended int }
+
+func (s *meterRunStore) counts() runCounts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return runCounts{s.reserved, s.released, s.attached, s.ended}
+}
+
+type meterHarness struct {
+	userID uuid.UUID
+	editor *meterEditor
+	quota  *countingQuota
+	store  *meterRunStore
+	svc    *meteringService
+	h      *ChatHandler
+	client chatconnect.ChatServiceClient
+}
+
+func newMeterHarness(t *testing.T, editor *meterEditor, quota *countingQuota, withRuns bool) *meterHarness {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	impl := &service.ServiceImpl{}
+	impl.SetTripEditor(editor)
+	impl.SetHotelCompare(unusedComparer{}, nil)
+	svc := &meteringService{ServiceImpl: impl}
+	m := &meterHarness{userID: uuid.New(), editor: editor, quota: quota, svc: svc}
+	m.store = &meterRunStore{owner: m.userID}
+	m.h = NewChatHandler(svc, logger, nil)
+	m.h.resumeBuf = resumebuf.New()
+
+	interceptors := []connect.Interceptor{claimsInjector{userID: m.userID.String()}}
+	if withRuns {
+		m.h = m.h.WithRuns(m.store, nil)
+		interceptors = append(interceptors, runs.NewCapInterceptor(m.store, logger))
+	}
+	interceptors = append(interceptors, subscription.NewRateLimitInterceptor(quota))
+
+	mux := http.NewServeMux()
+	path, handler := chatconnect.NewChatServiceHandler(m.h, connect.WithInterceptors(interceptors...))
+	mux.Handle(path, handler)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	m.client = chatconnect.NewChatServiceClient(srv.Client(), srv.URL)
+	return m
+}
+
+func (m *meterHarness) stream(t *testing.T, msg *chatv1.ChatRequest) ([]*chatv1.StreamEvent, error) {
+	t.Helper()
+	return receiveAll(t, m.client, connect.NewRequest(msg))
+}
+
+// releasedNotClaimed waits for the cap interceptor's deferred release.
+func (m *meterHarness) releasedNotClaimed(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool { return m.store.counts().released == 1 }, 5*time.Second, 10*time.Millisecond,
+		"the reservation is released, not claimed")
+	c := m.store.counts()
+	require.Equal(t, 1, c.reserved)
+	require.Zero(t, c.attached)
+	require.Zero(t, c.ended, "no run was tracked")
+}
+
+func boundRequest(msg string) *chatv1.ChatRequest {
+	return &chatv1.ChatRequest{
+		Message:  msg,
+		CityName: proto.String("Lisbon"),
+		TripId:   proto.String(uuid.NewString()),
+	}
+}
+
+func eventTypes(evs []*chatv1.StreamEvent) []chatv1.StreamEventType {
+	out := make([]chatv1.StreamEventType, len(evs))
+	for i, ev := range evs {
+		out[i] = ev.GetEventType()
+	}
+	return out
+}
+
+var cardTurnEvents = []chatv1.StreamEventType{
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_ACTION_PROPOSAL,
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_ACTION_PROPOSAL,
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE,
+}
+
+var searchEvents = []chatv1.StreamEventType{
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_START,
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE,
+}
+
+// TestStreamChatCharges is rows 1 to 6 of the StreamChat charge matrix. The
+// edit unit itself is spent inside Edit, so "edits" here is how often the
+// router asked the editor; searches is every unit asked of the quota.
+func TestStreamChatCharges(t *testing.T) {
+	type row struct {
+		editor     *meterEditor
+		req        func(m *meterHarness) *chatv1.ChatRequest
+		wantSearch int
+		wantEdits  int
+		wantRun    bool
+		wantEvents []chatv1.StreamEventType
+	}
+	rows := map[string]row{
+		"1 resume replayed from the buffer": {
+			editor: &meterEditor{res: twoCards()},
+			req: func(m *meterHarness) *chatv1.ChatRequest {
+				sid := uuid.New()
+				m.store.ownedSession = sid
+				m.h.resumeBuf.Append(sid.String(), locitypes.StreamEvent{Type: locitypes.EventTypeStart, EventID: "e1"})
+				m.h.resumeBuf.Append(sid.String(), locitypes.StreamEvent{Type: locitypes.EventTypeComplete, EventID: "e2", IsFinal: true})
+				r := boundRequest("resume")
+				r.SessionId, r.ResumeToken = proto.String(sid.String()), proto.String("e1")
+				return r
+			},
+			wantEvents: []chatv1.StreamEventType{chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE},
+		},
+		"2 resume the buffer cannot serve, which generates": {
+			editor: &meterEditor{res: twoCards()},
+			req: func(*meterHarness) *chatv1.ChatRequest {
+				r := boundRequest("resume")
+				r.SessionId, r.ResumeToken = proto.String(uuid.NewString()), proto.String("e1")
+				return r
+			},
+			wantSearch: 1, wantRun: true, wantEvents: searchEvents,
+		},
+		"3 message with hotel links (comparison)": {
+			editor: &meterEditor{res: twoCards()},
+			req: func(*meterHarness) *chatv1.ChatRequest {
+				r := boundRequest(meterHotelLinks)
+				r.Capabilities = []chatv1.ClientCapability{chatv1.ClientCapability_CLIENT_CAPABILITY_HOTEL_COMPARISON}
+				return r
+			},
+			wantSearch: 1, wantRun: true, wantEvents: searchEvents,
+		},
+		"4 unbound turn, not routed": {
+			editor: &meterEditor{res: twoCards()},
+			req: func(*meterHarness) *chatv1.ChatRequest {
+				return &chatv1.ChatRequest{Message: "3 days in Lisbon", CityName: proto.String("Lisbon")}
+			},
+			wantSearch: 1, wantRun: true, wantEvents: searchEvents,
+		},
+		"5 trip turn answered as cards": {
+			editor:     &meterEditor{res: twoCards()},
+			req:        func(*meterHarness) *chatv1.ChatRequest { return boundRequest("12 to 17 Nov, 4-star hotels") },
+			wantEdits:  1,
+			wantEvents: cardTurnEvents,
+		},
+		"6 trip turn that falls through to a generated answer": {
+			editor:     &meterEditor{res: &tripaction.EditResult{}},
+			req:        func(*meterHarness) *chatv1.ChatRequest { return boundRequest("what's good for dinner?") },
+			wantSearch: 1, wantEdits: 1, wantRun: true, wantEvents: searchEvents,
+		},
+	}
+	for name, tc := range rows {
+		t.Run(name, func(t *testing.T) {
+			m := newMeterHarness(t, tc.editor, &countingQuota{}, true)
+			evs, err := m.stream(t, tc.req(m))
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEvents, eventTypes(evs))
+			require.Equal(t, tc.wantSearch, m.quota.count(), "search units")
+			require.Equal(t, tc.wantEdits, m.editor.count(), "edit turns")
+			require.Equal(t, tc.wantRun, m.svc.pipelineRuns() == 1, "pipeline ran")
+			require.LessOrEqual(t, m.svc.pipelineRuns(), 1)
+		})
+	}
+}
+
+// requireRefusal asserts a cap refusal with reason and returns its message.
+func requireRefusal(t *testing.T, err error, reason string) string {
+	t.Helper()
+	var ce *connect.Error
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, connect.CodeResourceExhausted, ce.Code())
+	require.Equal(t, reason, ce.Meta().Get(subscription.QuotaReasonHeader))
+	return ce.Message()
+}
+
+func TestStreamChatCapsAreIndependent(t *testing.T) {
+	editCap := func() *meterEditor {
+		return &meterEditor{err: &tripaction.LimitError{Unit: tripaction.UnitEdit, Plan: subscription.PlanFree, Limit: 20}}
+	}
+
+	t.Run("search quota exhausted, a card turn still gets its cards", func(t *testing.T) {
+		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{exhausted: true}, true)
+		evs, err := m.stream(t, boundRequest("12 to 17 Nov"))
+		require.NoError(t, err)
+		require.Equal(t, cardTurnEvents, eventTypes(evs))
+		require.Zero(t, m.quota.count(), "no search unit asked for")
+		require.Zero(t, m.svc.pipelineRuns())
+	})
+
+	t.Run("edit cap refuses with its own reason and copy", func(t *testing.T) {
+		m := newMeterHarness(t, editCap(), &countingQuota{}, true)
+		evs, err := m.stream(t, boundRequest("move dinner to day 2"))
+		msg := requireRefusal(t, err, subscription.QuotaReasonEditDaily)
+		require.Equal(t, "You've used today's 20 AI edits. Edit the trip by hand, or try again tomorrow.", msg)
+		require.Empty(t, evs)
+		require.Zero(t, m.quota.count(), "no search unit asked for")
+		require.Zero(t, m.svc.pipelineRuns())
+		m.releasedNotClaimed(t)
+	})
+
+	t.Run("both exhausted, a change is refused as an edit", func(t *testing.T) {
+		m := newMeterHarness(t, editCap(), &countingQuota{exhausted: true}, true)
+		evs, err := m.stream(t, boundRequest("move dinner to day 2"))
+		requireRefusal(t, err, subscription.QuotaReasonEditDaily)
+		require.Empty(t, evs)
+		require.Zero(t, m.quota.count(), "the search quota was not asked")
+	})
+
+	t.Run("edit meter exhausted but no change asked, the search answers", func(t *testing.T) {
+		// Edit charges nothing for a turn that asks for nothing, so a full
+		// edit meter never sees it: the editor just answers empty.
+		m := newMeterHarness(t, &meterEditor{res: &tripaction.EditResult{}}, &countingQuota{}, true)
+		evs, err := m.stream(t, boundRequest("what's good for dinner?"))
+		require.NoError(t, err)
+		require.Equal(t, searchEvents, eventTypes(evs))
+		require.Equal(t, 1, m.quota.count(), "exactly one search unit")
+		require.Equal(t, 1, m.svc.pipelineRuns())
+	})
+
+	t.Run("search quota exhausted on an unbound turn", func(t *testing.T) {
+		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{exhausted: true}, true)
+		evs, err := m.stream(t, &chatv1.ChatRequest{Message: "3 days in Lisbon", CityName: proto.String("Lisbon")})
+		requireRefusal(t, err, subscription.QuotaReasonFreeDaily)
+		require.Empty(t, evs)
+		require.Equal(t, 1, m.quota.count())
+		require.Zero(t, m.editor.count())
+		require.Zero(t, m.svc.pipelineRuns())
+		m.releasedNotClaimed(t)
+	})
+}
+
+func TestBoundSearchInsteadIsASearch(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{}, true)
+	req := boundRequest("12 to 17 Nov")
+	req.Intent = chatv1.ChatIntent_CHAT_INTENT_SEARCH
+	evs, err := m.stream(t, req)
+	require.NoError(t, err)
+	require.Equal(t, searchEvents, eventTypes(evs))
+	require.Zero(t, m.editor.count(), "\"Search instead\" is never an edit")
+	require.Equal(t, 1, m.svc.pipelineRuns())
+	require.Equal(t, 1, m.quota.count())
+}
+
+func TestCardTurnWritesNoSearchRecord(t *testing.T) {
+	t.Run("claims no run", func(t *testing.T) {
+		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{}, true)
+		evs, err := m.stream(t, boundRequest("12 to 17 Nov"))
+		require.NoError(t, err)
+		require.Equal(t, cardTurnEvents, eventTypes(evs))
+		require.Zero(t, m.svc.pipelineRuns())
+		m.releasedNotClaimed(t)
+	})
+
+	t.Run("appends nothing to the resume buffer", func(t *testing.T) {
+		// Without a run store the requested session keys the buffer from
+		// the first event, so any event of this turn that went through the
+		// live loop would land under sid.
+		m := newMeterHarness(t, &meterEditor{res: twoCards()}, &countingQuota{}, false)
+		sid := uuid.New()
+		req := boundRequest("12 to 17 Nov")
+		req.SessionId = proto.String(sid.String())
+		evs, err := m.stream(t, req)
+		require.NoError(t, err)
+		require.Equal(t, cardTurnEvents, eventTypes(evs))
+		require.Zero(t, m.svc.pipelineRuns())
+		_, buffered := m.h.resumeBuf.Replay(sid.String(), "")
+		require.False(t, buffered, "a card turn is not resumable; its request_id replays it")
+	})
+}
+
+// A trip service built without a meter is an outage, never free edits.
+func TestStreamChatNoMeterIsAnOutage(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{err: tripaction.ErrNoMeter}, &countingQuota{}, true)
+	evs, err := m.stream(t, boundRequest("move dinner to day 2"))
+	require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+	require.Empty(t, evs)
+	require.Zero(t, m.quota.count())
+	require.Zero(t, m.svc.pipelineRuns())
+	m.releasedNotClaimed(t)
+}

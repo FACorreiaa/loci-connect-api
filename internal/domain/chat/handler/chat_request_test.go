@@ -33,6 +33,10 @@ func (s capturingService) ProcessUnifiedChatMessageStream(cc common.ChatContext)
 	return nil
 }
 
+func (capturingService) RouteTripTurn(common.ChatContext) (common.TripTurn, error) {
+	return common.TripTurn{}, nil
+}
+
 func streamAndCapture(t *testing.T, msg *chatv1.ChatRequest) common.ChatContext {
 	t.Helper()
 	svc := capturingService{got: make(chan common.ChatContext, 1)}
@@ -76,7 +80,7 @@ func TestStreamChatReadsEditFields(t *testing.T) {
 		require.True(t, cc.TripEditCapable)
 		require.True(t, cc.SearchOnly)
 		require.Equal(t, "r1", cc.RequestID)
-		require.False(t, cc.TripTurnRouted)
+		require.True(t, cc.TripTurnRouted, "a turn that reaches the pipeline was routed as a search")
 	})
 	t.Run("unset", func(t *testing.T) {
 		cc := streamAndCapture(t, &chatv1.ChatRequest{

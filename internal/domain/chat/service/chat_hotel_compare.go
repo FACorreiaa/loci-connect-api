@@ -36,6 +36,14 @@ func (l *ServiceImpl) SetHotelCompare(c HotelComparer, stays StayChoiceProposer)
 	l.hotelCompare, l.stayChoices = c, stays
 }
 
+// isHotelComparison says compareHotels will answer the turn: a comparer is
+// set, the client renders reports, the turn is neither a resume nor a child
+// run, and the message has hotel links in it.
+func (l *ServiceImpl) isHotelComparison(cc common.ChatContext) bool {
+	return l.hotelCompare != nil && cc.HotelComparisonCapable && cc.ResumeToken == "" && !cc.StopRun &&
+		hotelcompare.HasLinks(cc.Message)
+}
+
 // compareBudget bounds a comparison: two redirects, a handful of lookups and
 // two model calls, one of which may search the web.
 const compareBudget = 80 * time.Second
@@ -48,8 +56,7 @@ const compareBudget = 80 * time.Second
 // Only a client that says it renders reports gets one, and a resumed turn
 // is replayed from its buffer, not compared again.
 func (l *ServiceImpl) compareHotels(cc common.ChatContext) bool {
-	if l.hotelCompare == nil || !cc.HotelComparisonCapable || cc.ResumeToken != "" || cc.StopRun ||
-		!hotelcompare.HasLinks(cc.Message) {
+	if !l.isHotelComparison(cc) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(cc.Ctx, compareBudget)

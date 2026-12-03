@@ -1297,7 +1297,7 @@ func (d *Dependencies) initHandlers() error {
 				Sessions:  d.ChatRepo,
 				Logger:    d.Logger,
 			})
-			chatImpl.SetTripActions(tripActions)
+			chatImpl.SetTripEditor(tripActions)
 			// Pasted hotel links, in both chats. Off unless switched on.
 			if cmp := d.newHotelCompare(stayMap); cmp != nil {
 				d.hotelCompare, d.stayChoices = cmp, tripActions

@@ -32,6 +32,10 @@ func (panickingService) ProcessUnifiedChatMessageStream(common.ChatContext) erro
 	panic("simulated pipeline panic")
 }
 
+func (panickingService) RouteTripTurn(common.ChatContext) (common.TripTurn, error) {
+	return common.TripTurn{}, nil
+}
+
 // claimsInjector simulates an authenticated request without running the JWT
 // interceptor, for both unary and streaming handlers.
 type claimsInjector struct{ userID string }

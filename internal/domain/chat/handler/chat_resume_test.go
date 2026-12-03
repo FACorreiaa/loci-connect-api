@@ -40,6 +40,10 @@ func (s noGenerateService) ProcessUnifiedChatMessageStream(common.ChatContext) e
 	return nil
 }
 
+func (noGenerateService) RouteTripTurn(common.ChatContext) (common.TripTurn, error) {
+	return common.TripTurn{}, nil
+}
+
 // sessionRunStore answers FindBySession with a fixed run.
 type sessionRunStore struct {
 	runs.Store
@@ -364,6 +368,10 @@ func (s *scriptedService) ProcessUnifiedChatMessageStream(cc common.ChatContext)
 		cc.EventCh <- ev
 	}
 	return nil
+}
+
+func (*scriptedService) RouteTripTurn(common.ChatContext) (common.TripTurn, error) {
+	return common.TripTurn{}, nil
 }
 
 func (s *scriptedService) callCount() int {

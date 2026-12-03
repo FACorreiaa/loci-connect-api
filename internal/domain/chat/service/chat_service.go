@@ -77,6 +77,9 @@ type LlmInteractiontService interface {
 	) error
 
 	ProcessUnifiedChatMessageStream(cc common.ChatContext) error
+	// RouteTripTurn decides whether a turn is answered as an edit of its
+	// bound trip, before the handler charges anything for it.
+	RouteTripTurn(cc common.ChatContext) (common.TripTurn, error)
 
 	// GetUserChatSessions Chat session management
 	GetUserChatSessions(ctx context.Context, userID uuid.UUID, page, limit int) (*locitypes.ChatSessionsResponse, error)
@@ -117,9 +120,10 @@ type ServiceImpl struct {
 	poiSvc    poi.Service // POI service for nearby queries with cache + DB + LLM fallback
 	listSvc   itinerarylist.Service
 	tripRepo  trip.Repository // auto-persist generated itineraries as editable trips
-	// Optional, attached with SetTripActions: turns bound to a trip propose
-	// changes to it (dates, hotels, re-plan, flights) instead of regenerating.
-	tripActions TripActionProposer
+	// Optional, attached with SetTripEditor: RouteTripTurn answers a turn
+	// bound to a trip with changes to it (dates, hotels, re-plan, flights)
+	// instead of a search.
+	tripEditor TripEditor
 	// Optional, attached with SetHotelCompare: a message with hotel listing
 	// links in it is answered with a comparison report instead of a plan.
 	hotelCompare HotelComparer

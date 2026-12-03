@@ -33,6 +33,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/hotelcompare"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/preference"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/runs"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/subscription"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
@@ -236,6 +237,34 @@ func (h *ChatHandler) StreamChat(
 		}
 	}
 
+	// The turn is decided before anything is charged: a trip turn answered
+	// as an edit costs one edit unit (spent inside Edit) and no search.
+	turn, err := h.service.RouteTripTurn(cc)
+	if err != nil {
+		llmCancel()
+		if ce := tripaction.LimitConnectError(err); ce != nil {
+			return ce
+		}
+		// ErrNoMeter, or anything else: a missed wire is an outage, never
+		// free edits.
+		return connect.NewError(connect.CodeInternal, err)
+	}
+	if turn.Handled {
+		// No run is claimed (the cap interceptor releases the reservation)
+		// and nothing is buffered for resume: a re-send with the same
+		// request_id replays the cards.
+		llmCancel()
+		return h.sendTripTurn(ctx, stream, userID, turn.Events)
+	}
+
+	// Everything from here generates: one search, charged on the request's
+	// own context, which the quota interceptor armed.
+	if err := subscription.ChargeSearch(ctx); err != nil {
+		llmCancel()
+		return err
+	}
+	cc.TripTurnRouted = true
+
 	var tracker *runs.Tracker
 	if h.runs != nil {
 		if res, ok := runs.ReservationFrom(ctx); ok {
@@ -362,6 +391,22 @@ func (h *ChatHandler) StreamChat(
 			return nil
 		}
 	}
+}
+
+// sendTripTurn sends the events of a turn answered as an edit, in order.
+func (h *ChatHandler) sendTripTurn(ctx context.Context, stream *connect.ServerStream[chatv1.StreamEvent], userID uuid.UUID, events []locitypes.StreamEvent) error {
+	for _, ev := range events {
+		resp, err := h.mapEventToProto(ctx, ev, userID)
+		if err != nil {
+			h.logger.Error("Failed to map event", "error", err)
+			continue
+		}
+		if err := stream.Send(resp); err != nil {
+			h.logger.Info("Client disconnected during a trip edit turn", "error", err)
+			return nil
+		}
+	}
+	return nil
 }
 
 // toConnectError converts an error to a Connect error.

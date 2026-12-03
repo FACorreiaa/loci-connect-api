@@ -228,6 +228,18 @@ type TripStopRequest struct {
 	CityID   string
 }
 
+// TripTurn is how a trip-bound turn was routed before anything was charged.
+type TripTurn struct {
+	// Handled: the turn was answered as an edit. The handler sends Events,
+	// charges no search and claims no run.
+	Handled bool
+	// Events go out in order; the last is terminal.
+	Events []locitypes.StreamEvent
+	// SessionTripID is the trip the turn's session already holds. Zero
+	// until session follow-ups are routed.
+	SessionTripID uuid.UUID
+}
+
 // ChatContext carries one chat turn through the pipeline.
 type ChatContext struct {
 	// Context for cancellation and timeouts

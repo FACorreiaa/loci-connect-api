@@ -665,23 +665,19 @@ func (l *ServiceImpl) handleSemanticAddPOIStreamed(ctx context.Context, message 
 // answered by running the single-city pipeline once per city; anything else
 // is exactly the single-city turn it always was.
 func (l *ServiceImpl) ProcessUnifiedChatMessageStream(cc common.ChatContext) error {
-	// A turn bound to a trip (ChatRequest.trip_id) is about that trip. When it
-	// asks for changes they are proposed, not regenerated; otherwise it is
-	// answered as usual, but never saved as a new trip, since the traveller
-	// is editing one. A resumed turn already proposed (its cards stand), and
-	// a bound turn is never planned as a new multi-city trip, which would
-	// save one.
+	// A turn bound to a trip (ChatRequest.trip_id) is about that trip. One
+	// that asks for changes never gets here: the handler answered it from
+	// RouteTripTurn. What does is answered as usual, but never saved as a new
+	// trip, since the traveller is editing one, and never planned as a new
+	// multi-city trip, which would save one.
 	// A message with hotel links in it asks which to book. That is answered
 	// from the links, whatever else the turn is bound to: planning a city or
 	// proposing trip changes would both miss the question.
 	if l.compareHotels(cc) {
 		return nil
 	}
-	bound := cc.TripID != uuid.Nil && l.tripActions != nil
+	bound := cc.TripID != uuid.Nil && l.tripEditor != nil
 	if bound {
-		if cc.ResumeToken == "" && l.proposeTripActions(cc) {
-			return nil
-		}
 		cc.SuppressTripSave = true
 	}
 	if !cc.StopRun && !bound {

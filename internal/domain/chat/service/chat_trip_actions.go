@@ -16,14 +16,15 @@ import (
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
 
-// TripActionProposer turns a message about a trip into proposed changes.
-type TripActionProposer interface {
-	Propose(ctx context.Context, userID, tripID, sessionID uuid.UUID, message string) ([]tripaction.Proposal, error)
+// TripEditor turns a message about a trip into changes to it
+// (*tripaction.Service), charging one edit unit for a turn that asks for any.
+type TripEditor interface {
+	Edit(ctx context.Context, req tripaction.EditRequest) (*tripaction.EditResult, error)
 }
 
-// SetTripActions lets turns bound to a trip propose changes to it instead of
-// regenerating. Nil (the default) answers every turn as before.
-func (l *ServiceImpl) SetTripActions(p TripActionProposer) { l.tripActions = p }
+// SetTripEditor lets RouteTripTurn answer a trip-bound turn as an edit. Nil
+// (the default) answers every turn as a search.
+func (l *ServiceImpl) SetTripEditor(e TripEditor) { l.tripEditor = e }
 
 // ActionLLM is the extraction call trip actions make: this service's model
 // chain, behind the same LLM slots every generation takes.
@@ -45,30 +46,54 @@ func (a actionLLM) GenerateText(ctx context.Context, prompt string) (string, err
 // can shorten it.
 var proposeTimeout = 20 * time.Second
 
-// proposeTripActions handles a trip-bound turn that asks for changes: one
-// action_proposal event per change, then completion. false means the
-// message asked for none, or extraction failed, and the turn is answered as
-// usual; extraction trouble never costs the traveller their answer.
-func (l *ServiceImpl) proposeTripActions(cc common.ChatContext) bool {
+// RouteTripTurn decides, before anything is charged, whether a turn is
+// answered as an edit of its bound trip. Handled means it was: one
+// action_proposal event per card, then completion, for the handler to send.
+// Otherwise the turn is a search.
+//
+// Edit owns the edit unit (spent and refunded there), so the only errors that
+// come back are a cap refusal (*tripaction.LimitError) and a service built
+// without a meter (tripaction.ErrNoMeter). Any other trouble answers the turn
+// as usual: extraction trouble never costs the traveller their answer.
+func (l *ServiceImpl) RouteTripTurn(cc common.ChatContext) (common.TripTurn, error) {
+	// A resume was routed the first time (its cards stand), "Search instead"
+	// is never an edit, and hotel links are a comparison wherever they are.
+	if l.tripEditor == nil || cc.ResumeToken != "" || cc.SearchOnly || l.isHotelComparison(cc) || cc.TripID == uuid.Nil {
+		return common.TripTurn{}, nil
+	}
 	ctx, cancel := context.WithTimeout(cc.Ctx, proposeTimeout)
 	defer cancel()
-	props, err := l.tripActions.Propose(ctx, cc.UserID, cc.TripID, cc.RequestedSessionID, cc.Message)
-	if err != nil {
-		l.logger.WarnContext(cc.Ctx, "trip actions: proposing failed; answering instead", slog.Any("error", err))
-		return false
+	res, err := l.tripEditor.Edit(ctx, tripaction.EditRequest{
+		UserID: cc.UserID, TripID: cc.TripID, SessionID: cc.RequestedSessionID,
+		Message: cc.Message, RequestID: cc.RequestID,
+	})
+	var limit *tripaction.LimitError
+	switch {
+	case errors.As(err, &limit), errors.Is(err, tripaction.ErrNoMeter):
+		return common.TripTurn{}, err
+	case err != nil:
+		l.logger.WarnContext(cc.Ctx, "trip edit failed; answering instead", slog.Any("error", err))
+		return common.TripTurn{}, nil
+	case res.Empty():
+		return common.TripTurn{}, nil
 	}
-	if len(props) == 0 {
-		return false
-	}
-	for _, p := range props {
-		l.sendEvent(cc.Ctx, cc.EventCh, locitypes.StreamEvent{
+	turn := common.TripTurn{Handled: true}
+	for _, p := range res.Proposals {
+		turn.Events = append(turn.Events, stampEvent(locitypes.StreamEvent{
 			Type: locitypes.EventTypeActionProposal, Message: p.Summary, Data: p,
-		}, 3)
+		}))
 	}
-	l.sendEvent(cc.Ctx, cc.EventCh, locitypes.StreamEvent{
+	turn.Events = append(turn.Events, stampEvent(locitypes.StreamEvent{
 		Type: locitypes.EventTypeComplete, Data: "Turn completed.", IsFinal: true,
-	}, 3)
-	return true
+	}))
+	return turn, nil
+}
+
+// stampEvent gives an event the id and time sendEvent would: these go out
+// from the handler, not through the event channel.
+func stampEvent(ev locitypes.StreamEvent) locitypes.StreamEvent {
+	ev.EventID, ev.Timestamp = uuid.NewString(), time.Now()
+	return ev
 }
 
 // GenerateDays plans days for city without saving a trip, for a confirmed

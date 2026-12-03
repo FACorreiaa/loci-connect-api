@@ -211,7 +211,9 @@ func TestInterceptorChain_StreamChatQuotaDenialReachesClient(t *testing.T) {
 // TestInterceptorChain_RunCapBeforeSubscriptionQuota guards the order this
 // task adds to the chain: auth, then the run cap, then subscription quota.
 // A capped request must never reach ConsumeQuota — the point of running the
-// cap check before quota is that a refused search costs nothing.
+// cap check before quota is that a refused search costs nothing. The stand-in
+// charges like the real handler does for a turn that generates, so the
+// assertion holds only because the cap refused before the handler ran.
 func TestInterceptorChain_RunCapBeforeSubscriptionQuota(t *testing.T) {
 	secret := []byte("test-secret")
 	subSvc := &recordingSubscriptionService{}
@@ -219,6 +221,9 @@ func TestInterceptorChain_RunCapBeforeSubscriptionQuota(t *testing.T) {
 	handler := connect.NewServerStreamHandler(
 		chatconnect.ChatServiceStreamChatProcedure,
 		func(ctx context.Context, _ *connect.Request[chatpb.ChatRequest], stream *connect.ServerStream[chatpb.StreamEvent]) error {
+			if err := subscription.ChargeSearch(ctx); err != nil {
+				return err
+			}
 			return stream.Send(&chatpb.StreamEvent{})
 		},
 		connect.WithInterceptors(
