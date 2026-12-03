@@ -45,6 +45,9 @@ type Service interface {
 	SearchPOIsSemantic(ctx context.Context, query string, limit int) ([]locitypes.POIDetailedInfo, error)
 	SearchPOIsSemanticByCity(ctx context.Context, query string, cityID uuid.UUID, limit int) ([]locitypes.POIDetailedInfo, error)
 	SearchPOIsByQueryAndCity(ctx context.Context, query, cityName string) ([]locitypes.POIDetailedInfo, error)
+	// FindPOIsInCity looks a place up in stored places only: no LLM fallback,
+	// no insert. No match, or an unknown city, is an empty result and nil.
+	FindPOIsInCity(ctx context.Context, query, cityName string) ([]locitypes.POIDetailedInfo, error)
 	SearchPOIsHybrid(ctx context.Context, filter locitypes.POIFilter, query string, semanticWeight float64) ([]locitypes.POIDetailedInfo, error)
 
 	// SearchPOIsFused answers a text query with a lexical lane and a
