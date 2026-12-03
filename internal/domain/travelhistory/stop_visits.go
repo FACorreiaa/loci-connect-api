@@ -198,6 +198,14 @@ type heldStopVisit struct {
 	Adopted bool
 }
 
+// doneStopAtPlace is whether visit v's trip has a stop at v's place that is
+// done as things stand: the check-off that relies on v, filed under it or not.
+const doneStopAtPlace = `EXISTS (
+	SELECT 1 FROM trip_stops s
+	JOIN trip_days d ON d.id = s.day_id
+	JOIN trip_stop_marks m ON m.stop_id = s.id
+	WHERE d.trip_id = v.trip_id AND s.poi_id = v.poi_id AND m.status = 2)`
+
 // stopVisitHeld looks for a visit that a stop's check-off already recorded
 // for in: one filed under a stop, to the same place on the same trip, on the
 // same day in the traveller's zone (LocalDay of the zone the points layer
@@ -215,6 +223,12 @@ type heldStopVisit struct {
 //
 // It is left filed under the stop in the one case where it cannot move: the
 // traveller already has a visit to the place at that very instant.
+//
+// A visit that is not filed under a stop (taken over by an earlier call, or
+// there before the check-off) holds in too while a stop at the place is done:
+// the traveller rates the stop, changes the rating, or the phone reports a
+// second arrival, and it is still the one visit. That visit is left as it is,
+// and CityRow is nil because there is nothing new to say about its city.
 func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (*heldStopVisit, error) {
 	zone, err := userZone(ctx, tx, userID)
 	if err != nil {
@@ -237,6 +251,18 @@ func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInp
 		LIMIT 1`, userID, in.POIID, in.TripID, start, end).
 		Scan(&id, &tickedAt, &held.CityRow, &firstWas, &lastWas)
 	if errors.Is(err, pgx.ErrNoRows) {
+		var repeat bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM user_visited_pois v
+				WHERE v.user_id = $1 AND v.poi_id = $2 AND v.trip_id = $3
+				  AND v.visited_at >= $4 AND v.visited_at < $5
+				  AND `+doneStopAtPlace+`)`, userID, in.POIID, in.TripID, start, end).Scan(&repeat); err != nil {
+			return nil, fmt.Errorf("check repeated visit: %w", err)
+		}
+		if repeat {
+			return &heldStopVisit{}, nil
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -308,16 +334,18 @@ func userZone(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (string, error) 
 	return zone, nil
 }
 
-// checkOffHolds reports whether a stop's check-off recorded a visit to the
-// place on the day at falls on in zone, on any trip.
+// checkOffHolds reports whether history holds a visit to the place on the day
+// at falls on in zone, on any trip, that a stop's check-off recorded or
+// relies on.
 func checkOffHolds(ctx context.Context, tx pgx.Tx, userID uuid.UUID, poiID string, at time.Time, zone string) (bool, error) {
 	start, end := LocalDay(at, zone)
 	var held bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM user_visited_pois
-			WHERE user_id = $1 AND poi_id = $2 AND trip_stop_id IS NOT NULL
-			  AND visited_at >= $3 AND visited_at < $4)`, userID, poiID, start, end).Scan(&held); err != nil {
+			SELECT 1 FROM user_visited_pois v
+			WHERE v.user_id = $1 AND v.poi_id = $2
+			  AND v.visited_at >= $3 AND v.visited_at < $4
+			  AND (v.trip_stop_id IS NOT NULL OR `+doneStopAtPlace+`))`, userID, poiID, start, end).Scan(&held); err != nil {
 		return false, fmt.Errorf("check stop visit: %w", err)
 	}
 	return held, nil

@@ -775,6 +775,61 @@ func (l *live) arrive(poi string, at time.Time) *uuid.UUID {
 	return id
 }
 
+// A stop that is done stands for one visit to its place that day, however many
+// times the app then says the traveller was there: rating it, changing the
+// rating, a second arrival signal. The first such call takes the check-off's
+// visit over, and the rule must go on holding after that.
+func TestRepeatVisitsAfterMarkStop(t *testing.T) {
+	for _, tickFirst := range []bool{true, false} {
+		name := "the app's visit, then the tick"
+		if tickFirst {
+			name = "the tick, then the app's visit"
+		}
+		t.Run(name, func(t *testing.T) {
+			l := newLive(t, true)
+			poi := seedPOI(t, l.pool, l.city, "Café Majestic", 41.1473, -8.6067)
+			stop := l.stop(l.day, "Coffee", poi, nil)
+			if tickFirst {
+				l.mark(l.trip, stop, StopDone, "UTC", nil)
+				l.arrive(poi, l.now.Add(time.Minute))
+			} else {
+				l.arrive(poi, l.now.Add(-time.Minute))
+				l.mark(l.trip, stop, StopDone, "UTC", nil)
+			}
+			for _, later := range []time.Duration{time.Hour, 2 * time.Hour} {
+				if id := l.arrive(poi, l.now.Add(later)); id != nil {
+					t.Fatalf("a visit %v later was recorded as another one", later)
+				}
+			}
+			if l.visits(poi) != 1 || l.cityCount(l.cityName()) != 1 {
+				t.Fatalf("%d visits, city count %d; want 1 and 1", l.visits(poi), l.cityCount(l.cityName()))
+			}
+
+			// Another day is another visit.
+			if l.arrive(poi, l.now.AddDate(0, 0, 1)) == nil || l.visits(poi) != 2 {
+				t.Fatalf("%d visits after going back the next day, want 2", l.visits(poi))
+			}
+
+			// The app's visits are the traveller's own: reopening keeps them.
+			l.mark(l.trip, stop, StopOpen, "UTC", nil)
+			if l.visits(poi) != 2 || l.cityCount(l.cityName()) != 2 {
+				t.Fatalf("after reopening: %d visits, city count %d; want 2 and 2", l.visits(poi), l.cityCount(l.cityName()))
+			}
+		})
+	}
+}
+
+// Without a stop that is done, two visits a day are two visits, as before.
+func TestRepeatVisitsWithNoStopDone(t *testing.T) {
+	l := newLive(t, true)
+	poi := seedPOI(t, l.pool, l.city, "Café Majestic", 41.1473, -8.6067)
+	l.stop(l.day, "Coffee", poi, nil)
+	l.arrive(poi, l.now)
+	if l.arrive(poi, l.now.Add(time.Hour)) == nil || l.visits(poi) != 2 {
+		t.Fatalf("%d visits, want 2", l.visits(poi))
+	}
+}
+
 // What reopening a stop leaves behind does not depend on which arrived
 // first, the tick or the app's own record of the visit. The app's visit is
 // the traveller's; the tick only ever takes back what it alone put there.

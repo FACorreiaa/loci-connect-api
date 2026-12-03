@@ -256,6 +256,14 @@ func TestDeleteStopVisit_KeepsTheCityDatesInOrder(t *testing.T) {
 // The one-time backfill does not add a place visit that a check-off already
 // recorded for the same place on the same day.
 func TestBackfill_SkipsAVisitACheckOffRecorded(t *testing.T) {
+	t.Run("filed under the stop", func(t *testing.T) { testBackfillSkipsCheckOff(t, false) })
+	// The app recorded the arrival after the tick, so the visit is its own
+	// now and only the stop's mark says it was checked off.
+	t.Run("taken over by the app", func(t *testing.T) { testBackfillSkipsCheckOff(t, true) })
+}
+
+func testBackfillSkipsCheckOff(t *testing.T, takenOver bool) {
+	t.Helper()
 	ctx := context.Background()
 	repo, pool := newTestRepo(t, stopVisitNoon)
 	user := seedTraveller(t, pool)
@@ -271,10 +279,21 @@ func TestBackfill_SkipsAVisitACheckOffRecorded(t *testing.T) {
 	}
 	ticked, other := place("Bolhão"), place("Lello")
 
-	v := stopVisit(trip, doneStop(t, pool, trip), ticked, stopVisitNoon)
-	v.Visit.CityID, v.Visit.CityName = &cityID, city
-	_, err := repo.RecordStopVisit(ctx, user, v)
+	stop := doneStop(t, pool, trip)
+	_, err := pool.Exec(ctx, `
+		WITH d AS (INSERT INTO trip_days (trip_id, day_number, city_name) VALUES ($1, 1, '') RETURNING id)
+		INSERT INTO trip_stops (id, day_id, name, poi_id, order_index) SELECT $2, d.id, 'Bolhão', $3, 0 FROM d`, trip, stop, ticked)
 	require.NoError(t, err)
+	v := stopVisit(trip, stop, ticked, stopVisitNoon)
+	v.Visit.CityID, v.Visit.CityName = &cityID, city
+	_, err = repo.RecordStopVisit(ctx, user, v)
+	require.NoError(t, err)
+	if takenOver {
+		in := v.Visit
+		in.Source, in.VisitedAt = SourceVisitEvent, stopVisitNoon.Add(time.Minute)
+		_, _, err = repo.RecordVisit(ctx, user, in)
+		require.NoError(t, err)
+	}
 
 	// The same morning the traveller confirmed both places in the old way,
 	// and the ticked one again the next day.

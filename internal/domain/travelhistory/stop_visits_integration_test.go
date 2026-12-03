@@ -52,7 +52,7 @@ func seedStopTrip(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) uuid.UUID 
 }
 
 // doneStop is a stop of the trip that the traveller has marked done. Only its
-// mark is seeded: nothing here reads the stop's own row.
+// mark is seeded; a test that needs the stop's own row adds it.
 func doneStop(t *testing.T, pool *pgxpool.Pool, trip uuid.UUID) uuid.UUID {
 	t.Helper()
 	stop := uuid.New()
