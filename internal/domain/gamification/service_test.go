@@ -65,6 +65,10 @@ func (r *fakeRepo) Totals(_ context.Context, id uuid.UUID) (Totals, error) {
 	return t, nil
 }
 
+func (r *fakeRepo) CityPaidByRow(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 func (r *fakeRepo) SetTimezone(_ context.Context, id uuid.UUID, tz string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

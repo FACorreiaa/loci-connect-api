@@ -342,22 +342,41 @@ func (r *repository) RecordVisit(ctx context.Context, userID uuid.UUID, in Visit
 	// recorded the visit (RecordStopVisit), so this is the same one: same
 	// place, same trip, same day where the traveller is.
 	if in.POIID != "" && in.TripID != nil {
-		held, err := stopVisitHeld(ctx, tx, userID, in)
+		held, cityRow, err := stopVisitHeld(ctx, tx, userID, in)
 		if err != nil {
 			return nil, nil, err
 		}
 		if held {
 			// Nothing new to record, but the held visit may have been
-			// promoted to one made on the spot.
+			// promoted to one made on the spot. The city it counted towards
+			// is returned as it stands: this is the app's first word of it.
+			var city *VisitedCity
+			if cityRow != nil {
+				city, err = scanVisitedCity(tx.QueryRow(ctx, `
+					SELECT `+visitedCityColumns+` FROM user_visited_cities WHERE id = $1 AND user_id = $2`, *cityRow, userID))
+				switch {
+				case errors.Is(err, pgx.ErrNoRows):
+					city = nil
+				case err != nil:
+					return nil, nil, fmt.Errorf("read visited city: %w", err)
+				default:
+					if err := markNewToTraveller(ctx, tx, userID, city, 0); err != nil {
+						return nil, nil, err
+					}
+				}
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return nil, nil, fmt.Errorf("commit: %w", err)
 			}
-			return nil, nil, nil
+			return city, nil, nil
 		}
 	}
 
 	city, err := upsertVisitedCity(ctx, tx, userID, in)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := markNewToTraveller(ctx, tx, userID, city, 1); err != nil {
 		return nil, nil, err
 	}
 

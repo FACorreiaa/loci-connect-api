@@ -234,7 +234,10 @@ func (h *Handler) RecordVisit(
 				ObservedAt: fix.GetObservedAt().AsTime(),
 			},
 		}
-		if city != nil && city.VisitCount == 1 {
+		// The first visit apart from stops checked off: a check-off puts
+		// the city on the globe first and pays nothing for it here. Paying
+		// again is the award's business (it is keyed by the city).
+		if city != nil && (city.VisitCount == 1 || city.NewToTraveller) {
 			v.NewCity = city
 		}
 		points = h.scorer.ScoreOnTheSpot(ctx, uid, v)

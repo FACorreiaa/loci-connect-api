@@ -27,6 +27,10 @@ func (s *Service) WithStopVisits(v StopVisits) *Service {
 	return s
 }
 
+// MaxLateTick is how far back a fix's own time is believed as the time of a
+// visit, for a stop ticked after the traveller was there.
+const MaxLateTick = 7 * 24 * time.Hour
+
 // logVisit records the visit behind a stop marked done, or takes it back when
 // the stop is reopened or skipped, and reports whether the traveller's
 // history holds the visit.
@@ -59,7 +63,8 @@ func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripStat
 		name = place.Name
 	}
 	now := s.now()
-	start, end := travelhistory.LocalDay(now, s.timezone(ctx, userID))
+	at := visitTime(fix, now)
+	start, end := travelhistory.LocalDay(at, s.timezone(ctx, userID))
 	tripID := trip.ID
 	held, err := s.visits.Record(ctx, userID, travelhistory.StopVisit{
 		StopID: stop.ID,
@@ -70,7 +75,7 @@ func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripStat
 			Longitude: lon,
 			Source:    visitSource(fix, now, lat, lon),
 			TripID:    &tripID,
-			VisitedAt: now,
+			VisitedAt: at,
 			POIID:     stop.POIID,
 			POIName:   name,
 		},
@@ -122,6 +127,20 @@ func visitCity(trip *TripState, day *DayState, place Place) (*uuid.UUID, string)
 		return trip.CityID, trip.CityName
 	}
 	return place.CityID, place.CityName
+}
+
+// visitTime is when the traveller was at a stop they are marking done: the
+// time of the fix the device sent, when it is not in the future and at most
+// MaxLateTick old, else now. A stop is often ticked after the fact, at
+// dinner or the next morning, and the phone's last fix there says when.
+//
+// A fix with no time arrives dated 1970 (an absent timestamp reads as the
+// Unix epoch), which the age limit turns away like any other old fix.
+func visitTime(fix *Fix, now time.Time) time.Time {
+	if fix == nil || fix.ObservedAt.IsZero() || fix.ObservedAt.After(now) || now.Sub(fix.ObservedAt) > MaxLateTick {
+		return now
+	}
+	return fix.ObservedAt
 }
 
 // visitSource is how a stop's visit is known: made on the spot when the

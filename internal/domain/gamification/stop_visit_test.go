@@ -148,8 +148,9 @@ func TestMarkStopDoneRecordsTheVisit(t *testing.T) {
 			if got.Visit.Latitude != tt.wantLat || got.Visit.Longitude != tt.wantLon {
 				t.Errorf("position = %v,%v, want %v,%v", got.Visit.Latitude, got.Visit.Longitude, tt.wantLat, tt.wantLon)
 			}
-			if !got.Visit.VisitedAt.Equal(noon) {
-				t.Errorf("visited at %v, want %v", got.Visit.VisitedAt, noon)
+			// The time is the fix's own when it has one (TestMarkStopVisitTime).
+			if want := visitTime(tt.fix, noon); !got.Visit.VisitedAt.Equal(want) {
+				t.Errorf("visited at %v, want %v", got.Visit.VisitedAt, want)
 			}
 			if !got.DayStart.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)) || !got.DayEnd.Equal(time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)) {
 				t.Errorf("local day = %v to %v, want 1 October in UTC", got.DayStart, got.DayEnd)
@@ -329,6 +330,56 @@ func TestVisitCity(t *testing.T) {
 			id, name := visitCity(&tt.trip, &tt.day, tt.place)
 			if name != tt.wantName || (id == nil) != (tt.wantID == nil) || (id != nil && *id != *tt.wantID) {
 				t.Fatalf("city = %v %q, want %v %q", id, name, tt.wantID, tt.wantName)
+			}
+		})
+	}
+}
+
+// The visit is dated by the fix's own time when the phone sent one that can
+// be believed: not in the future, and at most a week old.
+func TestMarkStopVisitTime(t *testing.T) {
+	at := func(d time.Duration) *Fix {
+		return &Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: 20, ObservedAt: noon.Add(d)}
+	}
+	day := func(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC) }
+	tests := []struct {
+		name       string
+		fix        *Fix
+		want       time.Time
+		wantSource travelhistory.Source
+	}{
+		{"no fix: now", nil, noon, travelhistory.SourceTrip},
+		{"a fix a minute old: then, and on the spot", at(-time.Minute), noon.Add(-time.Minute), travelhistory.SourceVisitEvent},
+		{"a fix from last night: then", at(-16 * time.Hour), noon.Add(-16 * time.Hour), travelhistory.SourceTrip},
+		{"a fix exactly a week old: then", at(-MaxLateTick), noon.Add(-MaxLateTick), travelhistory.SourceTrip},
+		{"a fix over a week old: now", at(-MaxLateTick - time.Second), noon, travelhistory.SourceTrip},
+		{"a fix from the future: now", at(time.Second), noon, travelhistory.SourceVisitEvent},
+		{"a fix with no time: now", &Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: 20}, noon, travelhistory.SourceTrip},
+		// An absent timestamp reaches here as the Unix epoch, not the zero time.
+		{"a fix dated 1970: now", &Fix{Latitude: 41.8986, Longitude: 12.4769, AccuracyM: 20, ObservedAt: time.Unix(0, 0).UTC()}, noon, travelhistory.SourceTrip},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeRepo()
+			visits := newFakeVisits()
+			s := newTestService(repo, nil, nil).WithStopVisits(visits)
+			u := uuid.New()
+			trip, stop := visitTrip(repo, u, 2)
+			if _, err := s.MarkStop(context.Background(), u, trip.ID.String(), stop.ID.String(), StopDone, "UTC", tt.fix); err != nil {
+				t.Fatal(err)
+			}
+			if len(visits.recorded) != 1 {
+				t.Fatalf("%d visits recorded, want 1", len(visits.recorded))
+			}
+			got := visits.recorded[0]
+			if !got.Visit.VisitedAt.Equal(tt.want) {
+				t.Errorf("visited at %v, want %v", got.Visit.VisitedAt, tt.want)
+			}
+			if !got.DayStart.Equal(day(tt.want)) || !got.DayEnd.Equal(day(tt.want).AddDate(0, 0, 1)) {
+				t.Errorf("day = %v to %v, want the day of %v", got.DayStart, got.DayEnd, tt.want)
+			}
+			if got.Visit.Source != tt.wantSource {
+				t.Errorf("source = %q, want %q", got.Visit.Source, tt.wantSource)
 			}
 		})
 	}

@@ -68,6 +68,11 @@ type VisitedCity struct {
 	FirstVisitAt time.Time
 	LastVisitAt  time.Time
 	VisitCount   int32
+	// NewToTraveller is set by RecordVisit when, check-offs aside, this is
+	// the traveller's first visit to the city. A stop checked off puts the
+	// city on the globe before the app's own visit arrives, so VisitCount
+	// alone no longer says whether the visit is the first. Not stored.
+	NewToTraveller bool
 }
 
 // VisitedPOI is a single confirmed stop. Stored per-visit rather than rolled up

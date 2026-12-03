@@ -163,32 +163,53 @@ func (r *repository) RecordStopVisit(ctx context.Context, userID uuid.UUID, v St
 // visit. When in says the traveller was on the spot, the held visit is
 // promoted to say so: the order of the two calls must not decide what
 // history remembers.
-func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (bool, error) {
+func stopVisitHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in VisitInput) (bool, *uuid.UUID, error) {
 	zone, err := userZone(ctx, tx, userID)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	start, end := LocalDay(in.VisitedAt, zone)
 
-	const held = `
+	var (
+		id      uuid.UUID
+		cityRow *uuid.UUID
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT id, visited_city_id
 		FROM user_visited_pois
 		WHERE user_id = $1 AND poi_id = $2 AND trip_id = $3 AND trip_stop_id IS NOT NULL
-		  AND visited_at >= $4 AND visited_at < $5`
-	var found bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 `+held+`)`,
-		userID, in.POIID, in.TripID, start, end).Scan(&found)
-	if err != nil {
-		return false, fmt.Errorf("check stop visit: %w", err)
+		  AND visited_at >= $4 AND visited_at < $5
+		ORDER BY visited_at, id
+		LIMIT 1`, userID, in.POIID, in.TripID, start, end).Scan(&id, &cityRow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
 	}
-	if found && in.Source == SourceVisitEvent {
+	if err != nil {
+		return false, nil, fmt.Errorf("check stop visit: %w", err)
+	}
+	if in.Source == SourceVisitEvent {
 		if _, err := tx.Exec(ctx, `
 			UPDATE user_visited_pois SET source = 'visit_event'
-			WHERE source <> 'visit_event' AND id IN (SELECT id `+held+`)`,
-			userID, in.POIID, in.TripID, start, end); err != nil {
-			return false, fmt.Errorf("promote stop visit: %w", err)
+			WHERE id = $1 AND source <> 'visit_event'`, id); err != nil {
+			return false, nil, fmt.Errorf("promote stop visit: %w", err)
 		}
 	}
-	return found, nil
+	return true, cityRow, nil
+}
+
+// markNewToTraveller sets city.NewToTraveller: whether the visits counted
+// towards the row, leaving out the ones check-offs put there, number exactly
+// own. own is 1 when the visit being recorded was just counted and 0 when it
+// is one a check-off already holds.
+func markNewToTraveller(ctx context.Context, tx pgx.Tx, userID uuid.UUID, city *VisitedCity, own int) error {
+	var checkOffs int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM user_visited_pois WHERE user_id = $1 AND visited_city_id = $2`,
+		userID, city.ID).Scan(&checkOffs); err != nil {
+		return fmt.Errorf("count stop visits: %w", err)
+	}
+	city.NewToTraveller = int(city.VisitCount)-checkOffs == own
+	return nil
 }
 
 // userZone is the IANA zone the points layer keeps for the traveller, "" when

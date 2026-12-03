@@ -39,7 +39,8 @@ type StopResult struct {
 //
 // A done stop is also a visit to its place, recorded in the traveller's
 // history whether or not points are on (see logVisit); fix, when the device
-// sent one, decides whether it counts as made on the spot. Reopening or
+// sent one, decides whether it counts as made on the spot, and dates the
+// visit when the stop is ticked after the fact (visitTime). Reopening or
 // skipping the stop takes that visit back. The visit earns nothing of its
 // own.
 func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix) (StopResult, error) {
@@ -149,7 +150,18 @@ func (s *Service) weekScore(ctx context.Context, userID uuid.UUID) (int64, error
 }
 
 // firstCity awards the first walked stop or visit in a city.
+//
+// The award is keyed by the shared city. A visit on the spot is keyed that
+// way too once the traveller's globe row knows its city, but one made before
+// that was paid under the row's own id, and the same city must not be paid
+// again here under its other key.
 func (s *Service) firstCity(ctx context.Context, userID, cityID uuid.UUID, name string) int {
+	if paid, err := s.repo.CityPaidByRow(ctx, userID, cityID); err != nil {
+		s.log.WarnContext(ctx, "new city check failed", slog.Any("error", err))
+		return 0
+	} else if paid {
+		return 0
+	}
 	label := "New city"
 	if name != "" {
 		label = "New city: " + name

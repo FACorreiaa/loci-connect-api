@@ -16,6 +16,10 @@ import (
 type Repository interface {
 	// Totals is the user's progress row; zero values when they have none.
 	Totals(ctx context.Context, userID uuid.UUID) (Totals, error)
+	// CityPaidByRow reports whether the user was paid "new city" for the
+	// city under their globe row's own id, as a visit on the spot is when
+	// the row does not yet know which shared city it is.
+	CityPaidByRow(ctx context.Context, userID, cityID uuid.UUID) (bool, error)
 	// SetTimezone records the zone the device reported.
 	SetTimezone(ctx context.Context, userID uuid.UUID, tz string) error
 	// Insert writes one ledger row and the totals it implies, in one
@@ -273,6 +277,20 @@ func (r *pgRepository) Totals(ctx context.Context, userID uuid.UUID) (Totals, er
 		return t, fmt.Errorf("read progress: %w", err)
 	}
 	return t, nil
+}
+
+func (r *pgRepository) CityPaidByRow(ctx context.Context, userID, cityID uuid.UUID) (bool, error) {
+	var paid bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM user_visited_cities c
+			JOIN points_events e ON e.user_id = c.user_id AND e.kind = $3 AND e.ref_key = 'city:' || c.id::text
+			WHERE c.user_id = $1 AND c.city_id = $2)`, userID, cityID, int(KindNewCity)).Scan(&paid)
+	if err != nil {
+		return false, fmt.Errorf("check city award: %w", err)
+	}
+	return paid, nil
 }
 
 func (r *pgRepository) SetTimezone(ctx context.Context, userID uuid.UUID, tz string) error {
