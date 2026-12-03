@@ -115,6 +115,9 @@ func (h *Handler) actionCaller(ctx context.Context, proposalID string) (userID, 
 // actionError matches what ApplyTripAction answers, so clients treat a card the
 // same whichever screen it is on.
 func (h *Handler) actionError(ctx context.Context, err error) error {
+	if ce := tripaction.LimitConnectError(err); ce != nil {
+		return ce
+	}
 	switch {
 	case errors.Is(err, tripaction.ErrNotFound), errors.Is(err, trip.ErrNotFound):
 		return connect.NewError(connect.CodeNotFound, err)

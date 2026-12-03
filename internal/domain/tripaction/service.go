@@ -453,11 +453,32 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 	if err != nil {
 		return nil, nil, err
 	}
+	// Only a re-plan costs anything to confirm. The unit is taken after the
+	// checks above and before the claim, so a refusal leaves the card pending,
+	// and it goes back on every failure below: only a re-plan that landed keeps it.
+	spent := false
+	if p.Action.Kind == KindRegenerateDays {
+		if s.d.Meter == nil {
+			return nil, nil, ErrNoMeter
+		}
+		if err := s.d.Meter.Spend(ctx, userID, UnitReplan); err != nil {
+			return nil, nil, err
+		}
+		spent = true
+	}
+	refund := func() {
+		if spent {
+			// The request's own context may be the reason for the failure.
+			s.d.Meter.Refund(context.WithoutCancel(ctx), userID, UnitReplan)
+		}
+	}
 	if err := s.d.Store.Transition(ctx, p.ID, StatusPending, StatusApplied); err != nil {
+		refund()
 		return nil, nil, err
 	}
 	t, err := s.apply(ctx, userID, p, opt, baseVersion)
 	if err != nil {
+		refund()
 		// The likeliest failure is the context itself (the client left, or
 		// the RPC deadline hit mid re-plan), so giving the proposal back
 		// cannot share it: a proposal stuck as applied could never be retried.

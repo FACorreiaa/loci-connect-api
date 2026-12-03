@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,6 +182,7 @@ func newFixture(t *testing.T, reply string, hotels []locitypes.POIDetailedInfo) 
 	f.svc = NewService(Deps{
 		LLM: &scripted{replies: []string{reply, reply, reply}}, Store: f.store, Trips: trips, Plans: f.plans,
 		Hotels: fakeHotels{found: hotels}, Places: fakePlaces{}, Regen: f.regen, Sessions: f.sessions,
+		Meter:  Unmetered,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return f.now },
 	})
 	return f
@@ -392,4 +394,219 @@ func TestApplyCurrent_UsesTheTripsVersionNow(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotPending, "still applied once")
 	_, _, err = f.svc.ApplyCurrent(context.Background(), uuid.New(), ps[1].ID, intp(0))
 	require.ErrorIs(t, err, ErrNotFound)
+}
+
+// --- re-plan metering ---
+
+// countingMeter records what was spent and refunded, and refuses a unit on demand.
+type countingMeter struct {
+	mu          sync.Mutex
+	spends      map[Unit]int
+	refunds     map[Unit]int
+	refuse      map[Unit]*LimitError
+	refundCtxOK bool
+}
+
+func newCountingMeter() *countingMeter {
+	return &countingMeter{spends: map[Unit]int{}, refunds: map[Unit]int{}, refuse: map[Unit]*LimitError{}, refundCtxOK: true}
+}
+
+func (m *countingMeter) Spend(_ context.Context, _ uuid.UUID, u Unit) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.spends[u]++
+	if le := m.refuse[u]; le != nil {
+		return le
+	}
+	return nil
+}
+
+func (m *countingMeter) Refund(ctx context.Context, _ uuid.UUID, u Unit) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refunds[u]++
+	if ctx.Err() != nil {
+		m.refundCtxOK = false
+	}
+}
+
+func (m *countingMeter) net(u Unit) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.spends[u] - m.refunds[u]
+}
+
+func replanFixture(t *testing.T) (*fixture, *countingMeter, *Proposal) {
+	t.Helper()
+	f := newFixture(t, `{"actions":[]}`, nil)
+	m := newCountingMeter()
+	f.svc.d.Meter = m
+	p := &Proposal{UserID: f.uid, TripID: f.tid, Action: Action{Kind: KindRegenerateDays, Days: 4}, ExpiresAt: f.now.Add(time.Hour)}
+	require.NoError(t, f.store.Create(context.Background(), p))
+	return f, m, p
+}
+
+func TestReplanAtTheCapIsRefused(t *testing.T) {
+	f, m, p := replanFixture(t)
+	m.refuse[UnitReplan] = &LimitError{Unit: UnitReplan, Limit: 3}
+	_, _, err := f.svc.Apply(context.Background(), f.uid, p.ID, nil, 3)
+	var le *LimitError
+	require.ErrorAs(t, err, &le)
+	require.Equal(t, StatusPending, f.store.byID[p.ID].Status, "a refusal leaves the card pending")
+	require.Zero(t, f.regen.calls)
+	require.Zero(t, m.refunds[UnitReplan], "nothing was taken, so nothing is given back")
+}
+
+func TestFailedReplanIsRefunded(t *testing.T) {
+	t.Run("generation error", func(t *testing.T) {
+		f, m, p := replanFixture(t)
+		f.regen.err = errors.New("model down")
+		_, _, err := f.svc.Apply(context.Background(), f.uid, p.ID, nil, 3)
+		require.Error(t, err)
+		require.Equal(t, 1, m.spends[UnitReplan])
+		require.Equal(t, 1, m.refunds[UnitReplan])
+		require.Equal(t, StatusPending, f.store.byID[p.ID].Status)
+	})
+	t.Run("stale base version", func(t *testing.T) {
+		f, m, p := replanFixture(t)
+		_, _, err := f.svc.Apply(context.Background(), f.uid, p.ID, nil, 2)
+		require.ErrorIs(t, err, trip.ErrVersionConflict)
+		require.Equal(t, 1, m.spends[UnitReplan])
+		require.Equal(t, 1, m.refunds[UnitReplan])
+		require.Equal(t, StatusPending, f.store.byID[p.ID].Status)
+	})
+	t.Run("multi-city trip", func(t *testing.T) {
+		f, m, p := replanFixture(t)
+		f.plans.trips.t.Cities = []trip.TripCity{{CityName: "Lisbon"}, {CityName: "Porto"}}
+		_, _, err := f.svc.Apply(context.Background(), f.uid, p.ID, nil, 3)
+		require.ErrorIs(t, err, trip.ErrInvalidEdit)
+		require.Zero(t, m.net(UnitReplan))
+	})
+	t.Run("cancelled request still gets the unit back", func(t *testing.T) {
+		f, m, p := replanFixture(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		f.regen.cancel = cancel
+		_, _, err := f.svc.Apply(ctx, f.uid, p.ID, nil, 3)
+		require.Error(t, err)
+		require.Equal(t, 1, m.refunds[UnitReplan])
+		require.True(t, m.refundCtxOK, "Refund must not see the cancelled request context")
+	})
+	t.Run("a success keeps the unit", func(t *testing.T) {
+		f, m, p := replanFixture(t)
+		_, _, err := f.svc.Apply(context.Background(), f.uid, p.ID, nil, 3)
+		require.NoError(t, err)
+		require.Equal(t, 1, m.net(UnitReplan))
+	})
+}
+
+// gatedStore makes concurrent Applies all read the proposal as pending before
+// any of them claims it, so exactly one wins the Transition.
+type gatedStore struct {
+	mu      sync.Mutex
+	inner   *memStore
+	arrived int
+	want    int
+	release chan struct{}
+}
+
+func (g *gatedStore) Create(ctx context.Context, p *Proposal) error { return g.inner.Create(ctx, p) }
+
+func (g *gatedStore) Get(ctx context.Context, id, userID uuid.UUID) (*Proposal, error) {
+	g.mu.Lock()
+	p, err := g.inner.Get(ctx, id, userID)
+	g.arrived++
+	if g.arrived == g.want {
+		close(g.release)
+	}
+	g.mu.Unlock()
+	<-g.release
+	return p, err
+}
+
+func (g *gatedStore) Transition(ctx context.Context, id uuid.UUID, from, to Status) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.inner.Transition(ctx, id, from, to)
+}
+
+func TestDoubleTappedReplanCostsOne(t *testing.T) {
+	f, m, p := replanFixture(t)
+	gate := &gatedStore{inner: f.store, want: 2, release: make(chan struct{})}
+	f.svc.d.Store = gate
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, errs[i] = f.svc.Apply(context.Background(), f.uid, p.ID, nil, 3)
+		}()
+	}
+	wg.Wait()
+	var failed int
+	for _, err := range errs {
+		if err != nil {
+			require.ErrorIs(t, err, ErrNotPending)
+			failed++
+		}
+	}
+	require.Equal(t, 1, failed)
+	require.Equal(t, 1, f.regen.calls, "the re-plan ran once")
+	require.Equal(t, 2, m.spends[UnitReplan])
+	require.Equal(t, 1, m.net(UnitReplan), "the loser's unit went back")
+}
+
+func TestReplanNilMeterFailsClosed(t *testing.T) {
+	f, _, p := replanFixture(t)
+	f.svc.d.Meter = nil
+	_, _, err := f.svc.Apply(context.Background(), f.uid, p.ID, nil, 3)
+	require.ErrorIs(t, err, ErrNoMeter)
+	require.Zero(t, f.regen.calls)
+	require.Equal(t, StatusPending, f.store.byID[p.ID].Status)
+
+	dayID := uuid.New()
+	add := &Proposal{
+		UserID: f.uid, TripID: f.tid, ExpiresAt: f.now.Add(time.Hour),
+		Action: Action{Kind: KindAddStop, DayID: dayID.String(), Stop: &trip.TripStop{Name: "Alfama"}},
+	}
+	require.NoError(t, f.store.Create(context.Background(), add))
+	_, _, err = f.svc.Apply(context.Background(), f.uid, add.ID, nil, 3)
+	require.NoError(t, err, "a card that costs nothing needs no meter")
+}
+
+func TestNilMeterFailsClosed(t *testing.T) {
+	f := newFixture(t, allFour, nil)
+	f.svc.d.Meter = nil
+	ps := proposeAll(t, f)
+	_, _, err := f.svc.Apply(context.Background(), f.uid, ps[2].ID, nil, 3)
+	require.ErrorIs(t, err, ErrNoMeter)
+	require.Zero(t, f.regen.calls)
+}
+
+func TestOtherCardsConfirmFreeOfReplan(t *testing.T) {
+	f := newFixture(t, allFour, nil)
+	m := newCountingMeter()
+	f.svc.d.Meter = m
+	ps := proposeAll(t, f)
+	ctx := context.Background()
+	add := &Proposal{
+		UserID: f.uid, TripID: f.tid, ExpiresAt: f.now.Add(time.Hour),
+		Action: Action{Kind: KindAddStop, DayID: uuid.NewString(), Stop: &trip.TripStop{Name: "Alfama"}},
+	}
+	require.NoError(t, f.store.Create(ctx, add))
+
+	v := int64(3)
+	_, _, err := f.svc.Apply(ctx, f.uid, add.ID, nil, v)
+	require.NoError(t, err)
+	v++
+	for _, p := range ps {
+		if p.Action.Kind != KindSetDates && p.Action.Kind != KindSearchFlights {
+			continue
+		}
+		_, _, err = f.svc.Apply(ctx, f.uid, p.ID, nil, v)
+		require.NoError(t, err, p.Action.Kind)
+		v++
+	}
+	require.Equal(t, []string{"add_stop:Alfama", "dates", "flight"}, f.plans.applied)
+	require.Empty(t, m.spends, "only a re-plan spends")
 }

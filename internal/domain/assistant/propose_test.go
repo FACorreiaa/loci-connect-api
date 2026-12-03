@@ -559,19 +559,37 @@ func TestHandler_SignedOutIsRefused(t *testing.T) {
 func TestActionError_MapsToWhatAClientActsOn(t *testing.T) {
 	h := NewHandler(NewService(Deps{Store: newMemStore()}), nil)
 	cases := map[error]connect.Code{
-		tripaction.ErrNotFound:        connect.CodeNotFound,
-		trip.ErrNotFound:              connect.CodeNotFound,
-		tripaction.ErrNotPending:      connect.CodeFailedPrecondition,
-		tripaction.ErrExpired:         connect.CodeFailedPrecondition,
-		trip.ErrVersionConflict:       connect.CodeFailedPrecondition,
-		tripaction.ErrNoOption:        connect.CodeInvalidArgument,
-		tripaction.ErrInvalid:         connect.CodeInvalidArgument,
-		trip.ErrInvalidEdit:           connect.CodeInvalidArgument,
-		tripaction.ErrForbidden:       connect.CodePermissionDenied,
-		errors.New("something broke"): connect.CodeInternal,
+		tripaction.ErrNotFound:   connect.CodeNotFound,
+		trip.ErrNotFound:         connect.CodeNotFound,
+		tripaction.ErrNotPending: connect.CodeFailedPrecondition,
+		tripaction.ErrExpired:    connect.CodeFailedPrecondition,
+		trip.ErrVersionConflict:  connect.CodeFailedPrecondition,
+		tripaction.ErrNoOption:   connect.CodeInvalidArgument,
+		tripaction.ErrInvalid:    connect.CodeInvalidArgument,
+		trip.ErrInvalidEdit:      connect.CodeInvalidArgument,
+		tripaction.ErrForbidden:  connect.CodePermissionDenied,
+		&tripaction.LimitError{Unit: tripaction.UnitReplan, Limit: 3}: connect.CodeResourceExhausted,
+		errors.New("something broke"):                                 connect.CodeInternal,
 	}
 	for in, want := range cases {
 		require.Equal(t, want, connect.CodeOf(h.actionError(context.Background(), in)), in.Error())
 	}
 	require.NotContains(t, h.actionError(context.Background(), errors.New("secret detail")).Error(), "secret detail")
+}
+
+func TestConfirmReplanLimitIsNotSuccess(t *testing.T) {
+	f := newProposeFixture(t)
+	f.proposer.applyErr = &tripaction.LimitError{Unit: tripaction.UnitReplan, Limit: 3}
+	res, err := f.svc.Confirm(context.Background(), f.user, uuid.New(), nil)
+	require.Nil(t, res)
+	var le *tripaction.LimitError
+	require.ErrorAs(t, err, &le)
+
+	h := NewHandler(f.svc, nil)
+	mapped := h.actionError(context.Background(), err)
+	require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(mapped))
+	var ce *connect.Error
+	require.ErrorAs(t, mapped, &ce)
+	require.Equal(t, "replan_daily_limit", ce.Meta().Get("X-Loci-Quota-Reason"))
+	require.Contains(t, ce.Message(), "You've used today's 3 AI re-plans. Try again tomorrow.")
 }
