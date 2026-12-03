@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
@@ -143,5 +144,92 @@ func TestFindPOIsInCityLexicalThenSemantic(t *testing.T) {
 		got, err := f.svc.FindPOIsInCity(ctx, "a quiet cafe", "Seville")
 		require.NoError(t, err)
 		require.Equal(t, []locitypes.POIDetailedInfo{other}, got)
+	})
+}
+
+func TestFindPOIsInCitySemanticErrorKeepsLexicalResults(t *testing.T) {
+	f := newFindFixture(&failingEmbedder{})
+	f.knownCity()
+	other := locitypes.POIDetailedInfo{ID: uuid.New(), Name: "Quiet Corner Cafe"}
+	f.repo.On("SearchPOIsLexical", mock.Anything, f.cityID, "a quiet cafe", 20).
+		Return([]LexicalHit{{POI: other}}, nil)
+
+	got, err := f.svc.FindPOIsInCity(context.Background(), "a quiet cafe", "Seville")
+	require.NoError(t, err)
+	require.Equal(t, []locitypes.POIDetailedInfo{other}, got)
+	f.requireNothingGenerated(t)
+}
+
+// trackRecorder reports each TrackSearch call's source on a channel (the
+// service calls it from a goroutine).
+type trackRecorder struct{ sources chan string }
+
+func (r trackRecorder) TrackSearch(_ context.Context, _ uuid.UUID, _, _, source string, _ int) error {
+	r.sources <- source
+	return nil
+}
+
+// These pin SearchPOIsByQueryAndCity as it was at 9076c21, before searchStored
+// was extracted: a name hit exits early without tracking, a semantic hit is
+// tracked as "database", and nothing stored reaches the LLM fallback.
+func TestSearchPOIsByQueryAndCityCharacterization(t *testing.T) {
+	ctx := context.Background()
+	named := locitypes.POIDetailedInfo{ID: uuid.New(), Name: "Bar El Rinconcillo"}
+	sem := locitypes.POIDetailedInfo{ID: uuid.New(), Name: "Semantic Pick"}
+	rec := func(f *findFixture) trackRecorder {
+		r := trackRecorder{sources: make(chan string, 4)}
+		f.svc.discoverRepo = r
+		return r
+	}
+
+	t.Run("name hit: lexical results, no tracking, no semantic lane", func(t *testing.T) {
+		f := newFindFixture(nil)
+		r := rec(f)
+		f.knownCity()
+		f.repo.On("SearchPOIsLexical", mock.Anything, f.cityID, "Rinconcillo", 20).
+			Return([]LexicalHit{{POI: named}}, nil)
+
+		got, err := f.svc.SearchPOIsByQueryAndCity(ctx, "Rinconcillo", "Seville")
+		require.NoError(t, err)
+		require.Equal(t, []locitypes.POIDetailedInfo{named}, got)
+		f.repo.AssertNotCalled(t, "FindSimilarPOIsByCity", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+		select {
+		case src := <-r.sources:
+			t.Fatalf("name hit was tracked as %q", src)
+		case <-time.After(100 * time.Millisecond):
+		}
+		require.Zero(t, f.llm.callCount())
+	})
+
+	t.Run("semantic hit is tracked as database", func(t *testing.T) {
+		f := newFindFixture(nil)
+		r := rec(f)
+		f.knownCity()
+		f.repo.On("SearchPOIsLexical", mock.Anything, f.cityID, "a quiet cafe", 20).Return(nil, nil)
+		f.repo.On("FindSimilarPOIsByCity", mock.Anything, mock.Anything, f.cityID, 20).
+			Return([]locitypes.POIDetailedInfo{sem}, nil)
+
+		got, err := f.svc.SearchPOIsByQueryAndCity(ctx, "a quiet cafe", "Seville")
+		require.NoError(t, err)
+		require.Equal(t, []locitypes.POIDetailedInfo{sem}, got)
+		select {
+		case src := <-r.sources:
+			require.Equal(t, "database", src)
+		case <-time.After(time.Second):
+			t.Fatal("semantic hit was not tracked")
+		}
+		require.Zero(t, f.llm.callCount())
+	})
+
+	t.Run("no stored match reaches the LLM fallback", func(t *testing.T) {
+		f := newFindFixture(nil)
+		f.llm.results = []fakeGenerateResult{{err: errors.New("llm down")}}
+		f.knownCity()
+		f.repo.On("SearchPOIsLexical", mock.Anything, f.cityID, "Nowhere Bar", 20).Return(nil, nil)
+		f.repo.On("FindSimilarPOIsByCity", mock.Anything, mock.Anything, f.cityID, 20).Return(nil, nil)
+
+		_, err := f.svc.SearchPOIsByQueryAndCity(ctx, "Nowhere Bar", "Seville")
+		require.Error(t, err)
+		require.Equal(t, 1, f.llm.callCount())
 	})
 }

@@ -148,7 +148,12 @@ func (s *ServiceImpl) SearchPOIsByQueryAndCity(ctx context.Context, query, cityN
 		slog.String("query", query),
 		slog.String("city", cityName))
 
-	pois, cityFound := s.searchStored(ctx, query, cityName)
+	pois, cityFound, byName := s.searchStored(ctx, query, cityName)
+	if byName {
+		span.SetAttributes(attribute.Int("results.count", len(pois)), attribute.String("source", "name"))
+		span.SetStatus(codes.Ok, "Search completed by name")
+		return pois, nil
+	}
 
 	// If we didn't find the city or got no POI results, fall back to LLM generation
 	if !cityFound || len(pois) == 0 {
@@ -234,7 +239,7 @@ func (s *ServiceImpl) FindPOIsInCity(ctx context.Context, query, cityName string
 	))
 	defer span.End()
 
-	pois, cityFound := s.searchStored(ctx, query, cityName)
+	pois, cityFound, _ := s.searchStored(ctx, query, cityName)
 	span.SetAttributes(attribute.Bool("city.found", cityFound), attribute.Int("results.count", len(pois)))
 	return pois, nil
 }
@@ -242,9 +247,10 @@ func (s *ServiceImpl) FindPOIsInCity(ctx context.Context, query, cityName string
 // searchStored looks a query up in the places we already hold: the name lane
 // first, and the semantic lane unless the name lane found the place the query
 // names. Lane errors are logged and treated as empty. It reports whether the
-// city exists; with no city there is nothing stored to search. It never
+// city exists, and whether the lexical lane alone answered (byName), which
+// SearchPOIsByQueryAndCity uses to keep its early exit: no tracking. It never
 // generates and never writes.
-func (s *ServiceImpl) searchStored(ctx context.Context, query, cityName string) (pois []locitypes.POIDetailedInfo, cityFound bool) {
+func (s *ServiceImpl) searchStored(ctx context.Context, query, cityName string) (pois []locitypes.POIDetailedInfo, cityFound, byName bool) {
 	l := s.logger.With(slog.String("method", "searchStored"))
 	span := trace.SpanFromContext(ctx)
 
@@ -254,10 +260,10 @@ func (s *ServiceImpl) searchStored(ctx context.Context, query, cityName string) 
 		l.WarnContext(ctx, "Failed to find city by name",
 			slog.Any("error", err),
 			slog.String("city_name", cityName))
-		return nil, false
+		return nil, false, false
 	}
 	if city == nil {
-		return nil, false
+		return nil, false, false
 	}
 
 	l.InfoContext(ctx, "City found in database",
@@ -283,9 +289,7 @@ func (s *ServiceImpl) searchStored(ctx context.Context, query, cityName string) 
 			slog.String("city_id", city.ID.String()))
 	}
 	if namesQuery(lexical, query) {
-		named := lexicalPOIs(lexical)
-		span.SetAttributes(attribute.Int("results.count", len(named)), attribute.String("source", "name"))
-		return named, true
+		return lexicalPOIs(lexical), true, true
 	}
 
 	// Use the semantic search by city method
@@ -300,7 +304,7 @@ func (s *ServiceImpl) searchStored(ctx context.Context, query, cityName string) 
 	if len(pois) == 0 {
 		pois = lexicalPOIs(lexical)
 	}
-	return pois, true
+	return pois, true, false
 }
 
 // generatePOIsWithLLM generates POIs using LLM when database search returns no results
