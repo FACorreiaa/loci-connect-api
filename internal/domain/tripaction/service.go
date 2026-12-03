@@ -93,9 +93,11 @@ type Deps struct {
 	Checker CheckerStore
 	// Meter counts the daily edit and re-plan caps. Nil fails closed with
 	// ErrNoMeter; tests that do not care pass Unmetered.
-	Meter  Meter
-	Logger *slog.Logger
-	Now    func() time.Time
+	Meter Meter
+	// EditLog dedupes a re-sent edit turn by request_id. Nil never dedupes (tests).
+	EditLog EditLog
+	Logger  *slog.Logger
+	Now     func() time.Time
 }
 
 // Service proposes, applies and dismisses the agent's trip actions.

@@ -1282,6 +1282,7 @@ func (d *Dependencies) initHandlers() error {
 					ReplanFree: envInt("TRIP_REPLAN_DAILY_LIMIT_FREE", 3),
 					ReplanPro:  envInt("TRIP_REPLAN_DAILY_LIMIT_PRO", 15),
 				}, d.Logger),
+				EditLog:   tripaction.NewEditLog(d.DB.Pool),
 				Store:     store,
 				Board:     store,
 				Members:   trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc),
