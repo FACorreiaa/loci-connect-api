@@ -285,6 +285,12 @@ const (
 	// EventTypeActionProposal carries a tripaction.Proposal: a change to the
 	// turn's trip the traveller can confirm with ApplyTripAction.
 	EventTypeActionProposal = "action_proposal"
+	// EventTypeTripEdit carries a *tripaction.EditResult: an edit to the
+	// turn's trip that was applied, or sent on to its owner.
+	EventTypeTripEdit = "trip_edit"
+	// EventTypeTripPick carries a []trip.TripSummary: the server asks which
+	// trip the message is about.
+	EventTypeTripPick = "trip_pick"
 	// EventTypeAccessibleRoute carries one day's walking legs for a traveller
 	// with access needs (StreamAccessibleRouteData), sent after the itinerary.
 	EventTypeAccessibleRoute = "accessible_route"

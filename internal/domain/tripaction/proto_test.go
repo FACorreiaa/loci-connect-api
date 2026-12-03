@@ -1,6 +1,7 @@
 package tripaction
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -68,4 +69,64 @@ func TestViewToProto(t *testing.T) {
 	require.Equal(t, int64(7), got.GetBaseVersion())
 	require.Equal(t, []int32{2, 1, -1}, []int32{got.GetUpVotes(), got.GetDownVotes(), got.GetMyReaction()})
 	require.NotNil(t, got.GetCreatedAt())
+}
+
+func TestEditToProto(t *testing.T) {
+	owner, other := uuid.New(), uuid.New()
+	a, b := uuid.New(), uuid.New()
+	r := &EditResult{
+		TripID: uuid.New(), Trip: &trip.Trip{ID: uuid.New(), UserID: owner, Title: "Lisbon", Version: 4},
+		PriorVersion: 3, AppliedVersion: 4,
+		AddedStopIDs: []uuid.UUID{a}, ChangedStopIDs: []uuid.UUID{b},
+		Summary:     "Added Time Out Market",
+		Unresolved:  []Unresolved{{Query: "the blue place", City: "Lisbon", Day: 2}, {Query: "x"}},
+		AwaitsOwner: true,
+	}
+	got := EditToProto(r, owner)
+	require.Equal(t, r.TripID.String(), got.GetTripId())
+	require.Equal(t, int64(3), got.GetPriorVersion())
+	require.Equal(t, int64(4), got.GetAppliedVersion())
+	require.Equal(t, []string{a.String()}, got.GetAddedStopIds())
+	require.Equal(t, []string{b.String()}, got.GetChangedStopIds())
+	require.Equal(t, "Added Time Out Market", got.GetSummary())
+	require.True(t, got.GetAwaitsOwner())
+	require.Len(t, got.GetUnresolved(), 2)
+	require.Equal(t, "the blue place", got.GetUnresolved()[0].GetQuery())
+	require.Equal(t, "Lisbon", got.GetUnresolved()[0].GetCityName())
+	require.Equal(t, int32(2), got.GetUnresolved()[0].GetDayNumber())
+	require.Equal(t, int32(0), got.GetUnresolved()[1].GetDayNumber())
+	require.Equal(t, "Lisbon", got.GetTrip().GetTitle())
+
+	require.Nil(t, EditToProto(r, other).GetTrip(), "a viewer who does not own the trip gets no draft")
+	require.Equal(t, r.TripID.String(), EditToProto(r, other).GetTripId())
+
+	none := EditToProto(&EditResult{TripID: r.TripID}, owner)
+	require.Nil(t, none.GetTrip())
+	require.Equal(t, r.TripID.String(), none.GetTripId())
+}
+
+func TestPicksToProto(t *testing.T) {
+	saved := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	var in []trip.TripSummary
+	for i := 0; i < 7; i++ {
+		s := trip.TripSummary{
+			ID: uuid.New(), Title: fmt.Sprintf("t%d", i), CityName: "Porto", Days: i + 1,
+			UpdatedAt: saved.Add(time.Duration(i) * time.Hour),
+		}
+		if i == 0 {
+			s.SavedAt = &saved
+		}
+		in = append(in, s)
+	}
+	got := PicksToProto(in).GetCandidates()
+	require.Len(t, got, 5)
+	for i, c := range got {
+		require.Equal(t, in[i].ID.String(), c.GetTripId())
+		require.Equal(t, in[i].Title, c.GetTitle())
+		require.Equal(t, "Porto", c.GetCityName())
+		require.Equal(t, int32(i+1), c.GetDayCount())
+		require.True(t, in[i].UpdatedAt.Equal(c.GetUpdatedAt().AsTime()))
+	}
+	require.True(t, saved.Equal(got[0].GetSavedAt().AsTime()))
+	require.Nil(t, got[1].GetSavedAt(), "a draft has no saved_at")
 }

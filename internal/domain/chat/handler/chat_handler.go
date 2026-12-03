@@ -35,6 +35,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/preference"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/runs"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/subscription"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
@@ -795,6 +796,20 @@ func (h *ChatHandler) mapEventToProto(ctx context.Context, event locitypes.Strea
 			Proposal: tripaction.ToProto(&p),
 		}}
 
+	case locitypes.EventTypeTripEdit:
+		var r tripaction.EditResult
+		if !decodeData(event.Data, &r) {
+			return nil, fmt.Errorf("trip edit event %q: undecodable data", event.EventID)
+		}
+		resp.Payload = &chatv1.StreamEvent_TripEdit{TripEdit: tripaction.EditToProto(&r, userID)}
+
+	case locitypes.EventTypeTripPick:
+		var picks []trip.TripSummary
+		if !decodeData(event.Data, &picks) {
+			return nil, fmt.Errorf("trip pick event %q: undecodable data", event.EventID)
+		}
+		resp.Payload = &chatv1.StreamEvent_TripPick{TripPick: tripaction.PicksToProto(picks)}
+
 	case "activities":
 		pois, gcd, sid := decodeDomainList(event.Data)
 		attributePOIs(pois, event, userID)
@@ -1020,6 +1035,10 @@ func eventTypeToProto(t string) chatv1.StreamEventType {
 		return chatv1.StreamEventType_STREAM_EVENT_TYPE_GASTRONOMY
 	case locitypes.EventTypeActionProposal:
 		return chatv1.StreamEventType_STREAM_EVENT_TYPE_ACTION_PROPOSAL
+	case locitypes.EventTypeTripEdit:
+		return chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_EDIT
+	case locitypes.EventTypeTripPick:
+		return chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_PICK
 	case locitypes.EventTypeAccessibleRoute:
 		return chatv1.StreamEventType_STREAM_EVENT_TYPE_ACCESSIBLE_ROUTE
 	case locitypes.EventTypeHotelComparison:
