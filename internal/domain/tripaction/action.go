@@ -91,6 +91,9 @@ type Action struct {
 	StopName   string `json:"stop_name,omitempty"`
 	PlaceQuery string `json:"place,omitempty"`
 	ToDay      int    `json:"to_day,omitempty"`
+	// Named: the message named a specific place, not a kind of place. Set
+	// only in edit mode, on add_stop and replace_stop.
+	Named bool `json:"named,omitempty"`
 }
 
 // maxPlaceQuery bounds the place a chat message asks to add.
@@ -99,10 +102,22 @@ const maxPlaceQuery = 120
 // normalizeStopEdit checks an extracted stop edit's shape against the trip's
 // day count. Whether the stop and place exist is resolveStopEdit's to find.
 func normalizeStopEdit(a Action, days int) (Action, error) {
+	return normalizeStopEditIn(a, days, false)
+}
+
+// normalizeStopEditIn is normalizeStopEdit with edit mode as a choice. In
+// edit mode an add_stop may omit its day (Day 0: the server chooses), a day
+// that is given must still be in range, and Named is kept on add and replace.
+func normalizeStopEditIn(a Action, days int, editMode bool) (Action, error) {
 	a.StopName, a.PlaceQuery = strings.TrimSpace(a.StopName), strings.TrimSpace(a.PlaceQuery)
 	a.DayID, a.StopID, a.ToDayID, a.Stop = "", "", "", nil // ids come from the trip, never the model
-	if a.Day < 1 || a.Day > days {
-		return a, bad("day %d of %d", a.Day, days)
+	if !editMode || a.Kind != KindAddStop || a.Day != 0 {
+		if a.Day < 1 || a.Day > days {
+			return a, bad("day %d of %d", a.Day, days)
+		}
+	}
+	if !editMode || (a.Kind != KindAddStop && a.Kind != KindReplaceStop) {
+		a.Named = false
 	}
 	needsStop := a.Kind != KindAddStop
 	needsPlace := a.Kind == KindAddStop || a.Kind == KindReplaceStop
