@@ -208,13 +208,11 @@ func TestInterceptorChain_StreamChatQuotaDenialReachesClient(t *testing.T) {
 	}
 }
 
-// TestInterceptorChain_RunCapBeforeSubscriptionQuota guards the order this
-// task adds to the chain: auth, then the run cap, then subscription quota.
-// A capped request must never reach ConsumeQuota — the point of running the
-// cap check before quota is that a refused search costs nothing. The stand-in
-// charges like the real handler does for a turn that generates, so the
-// assertion holds only because the cap refused before the handler ran.
-func TestInterceptorChain_RunCapBeforeSubscriptionQuota(t *testing.T) {
+// TestInterceptorChain_RunCapRefusalCostsNoSearch: a StreamChat refused at
+// the run cap never reaches the handler, so ChargeSearch never runs and the
+// refusal costs no search. The stand-in charges as the real handler does for
+// a turn that generates.
+func TestInterceptorChain_RunCapRefusalCostsNoSearch(t *testing.T) {
 	secret := []byte("test-secret")
 	subSvc := &recordingSubscriptionService{}
 
@@ -250,6 +248,6 @@ func TestInterceptorChain_RunCapBeforeSubscriptionQuota(t *testing.T) {
 		t.Fatalf("expected ResourceExhausted from the run cap, got %v (%v)", connect.CodeOf(err), err)
 	}
 	if subSvc.consumeCalled {
-		t.Fatal("ConsumeQuota should not run when the run cap already refused the request")
+		t.Fatal("a StreamChat refused at the run cap must cost no search")
 	}
 }

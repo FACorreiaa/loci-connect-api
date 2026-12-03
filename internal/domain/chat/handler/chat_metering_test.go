@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ type meterEditor struct {
 	mu    sync.Mutex
 	res   *tripaction.EditResult
 	err   error
+	panic bool
 	calls int
 }
 
@@ -47,6 +49,9 @@ func (e *meterEditor) Edit(context.Context, tripaction.EditRequest) (*tripaction
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls++
+	if e.panic {
+		panic("simulated editor panic")
+	}
 	return e.res, e.err
 }
 
@@ -178,19 +183,21 @@ func (s *meterRunStore) counts() runCounts {
 }
 
 type meterHarness struct {
-	userID uuid.UUID
-	editor *meterEditor
-	quota  *countingQuota
-	store  *meterRunStore
-	svc    *meteringService
-	h      *ChatHandler
-	client chatconnect.ChatServiceClient
+	userID     uuid.UUID
+	editor     *meterEditor
+	quota      *countingQuota
+	store      *meterRunStore
+	svc        *meteringService
+	h          *ChatHandler
+	httpClient *http.Client
+	client     chatconnect.ChatServiceClient
 }
 
 func newMeterHarness(t *testing.T, editor *meterEditor, quota *countingQuota, withRuns bool) *meterHarness {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	impl := &service.ServiceImpl{}
+	impl.SetLogger(logger)
 	impl.SetTripEditor(editor)
 	impl.SetHotelCompare(unusedComparer{}, nil)
 	svc := &meteringService{ServiceImpl: impl}
@@ -211,7 +218,8 @@ func newMeterHarness(t *testing.T, editor *meterEditor, quota *countingQuota, wi
 	mux.Handle(path, handler)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	m.client = chatconnect.NewChatServiceClient(srv.Client(), srv.URL)
+	m.httpClient = srv.Client()
+	m.client = chatconnect.NewChatServiceClient(m.httpClient, srv.URL)
 	return m
 }
 
@@ -449,4 +457,61 @@ func TestStreamChatNoMeterIsAnOutage(t *testing.T) {
 	require.Zero(t, m.quota.count())
 	require.Zero(t, m.svc.pipelineRuns())
 	m.releasedNotClaimed(t)
+}
+
+// Edit answers a turn whose later card writes failed with the cards it
+// stored and no error: that is a card turn, never a search on top.
+func TestStreamChatPartialEditIsACardTurn(t *testing.T) {
+	partial := &tripaction.EditResult{Proposals: []tripaction.Proposal{{ID: uuid.New(), Summary: "Add custard tarts"}}}
+	m := newMeterHarness(t, &meterEditor{res: partial}, &countingQuota{}, true)
+	evs, err := m.stream(t, boundRequest("custard tarts on day 1, and drop Belém Tower"))
+	require.NoError(t, err)
+	require.Equal(t, []chatv1.StreamEventType{
+		chatv1.StreamEventType_STREAM_EVENT_TYPE_ACTION_PROPOSAL,
+		chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE,
+	}, eventTypes(evs))
+	require.Zero(t, m.quota.count(), "no search unit")
+	require.Equal(t, 1, m.editor.count())
+	require.Zero(t, m.svc.pipelineRuns())
+	m.releasedNotClaimed(t)
+}
+
+// A panic while routing runs on the RPC goroutine, outside the pipeline's
+// recover: the client gets Internal, nothing is charged, nothing is left running.
+func TestStreamChatRoutingPanicIsInternal(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{panic: true}, &countingQuota{}, true)
+	refused := func() {
+		t.Helper()
+		evs, err := m.stream(t, boundRequest("move dinner to day 2"))
+		require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+		require.Empty(t, evs)
+	}
+	// idle is the goroutine count once the client's connections are closed
+	// and the server's side of them has gone.
+	idle := func() int {
+		m.httpClient.CloseIdleConnections()
+		time.Sleep(100 * time.Millisecond)
+		return runtime.NumGoroutine()
+	}
+	refused()
+	m.releasedNotClaimed(t)
+	require.Equal(t, 1, m.editor.count())
+	require.Zero(t, m.quota.count(), "no search unit")
+	require.Zero(t, m.svc.pipelineRuns())
+
+	// Nothing a refused turn starts outlives it: ten more leave the
+	// goroutine count where one left it.
+	baseline := idle()
+	for range 10 {
+		refused()
+	}
+	// Polled by hand: require.Eventually runs its condition on goroutines
+	// of its own, which this count would see.
+	after := idle()
+	for deadline := time.Now().Add(5 * time.Second); after > baseline && time.Now().Before(deadline); {
+		after = idle()
+	}
+	require.LessOrEqual(t, after, baseline, "no goroutine outlives a refused turn")
+	require.Zero(t, m.quota.count())
+	require.Zero(t, m.svc.pipelineRuns())
 }

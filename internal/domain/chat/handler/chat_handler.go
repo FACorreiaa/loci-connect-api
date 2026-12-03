@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -164,6 +165,14 @@ func (h *ChatHandler) StreamChat(
 	// city's budget per possible city of a multi-city trip; each city's
 	// generation is bounded to perCityBudget inside the pipeline.
 	llmCtx, llmCancel := context.WithTimeout(context.WithoutCancel(ctx), streamBudget())
+	// Every return before the pipeline goroutine takes llmCtx over cancels
+	// it, panics included.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			llmCancel()
+		}
+	}()
 
 	// Resume/trip context from the request. session_id asks the server to
 	// continue an existing session rather than mint a new one.
@@ -232,16 +241,14 @@ func (h *ChatHandler) StreamChat(
 	// produced while the client was gone and keeps receiving new ones.
 	if cc.ResumeToken != "" && requestedSessionID != uuid.Nil {
 		if handled, rErr := h.resume(ctx, stream, userID, requestedSessionID, cc.ResumeToken); handled {
-			llmCancel()
 			return rErr
 		}
 	}
 
 	// The turn is decided before anything is charged: a trip turn answered
 	// as an edit costs one edit unit (spent inside Edit) and no search.
-	turn, err := h.service.RouteTripTurn(cc)
+	turn, err := h.routeTripTurn(cc)
 	if err != nil {
-		llmCancel()
 		if ce := tripaction.LimitConnectError(err); ce != nil {
 			return ce
 		}
@@ -253,14 +260,12 @@ func (h *ChatHandler) StreamChat(
 		// No run is claimed (the cap interceptor releases the reservation)
 		// and nothing is buffered for resume: a re-send with the same
 		// request_id replays the cards.
-		llmCancel()
 		return h.sendTripTurn(ctx, stream, userID, turn.Events)
 	}
 
 	// Everything from here generates: one search, charged on the request's
 	// own context, which the quota interceptor armed.
 	if err := subscription.ChargeSearch(ctx); err != nil {
-		llmCancel()
 		return err
 	}
 	cc.TripTurnRouted = true
@@ -277,7 +282,6 @@ func (h *ChatHandler) StreamChat(
 			runID, rErr := h.runs.Reserve(ctx, userID)
 			switch {
 			case errors.Is(rErr, runs.ErrAtCapacity):
-				llmCancel()
 				return connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("%s", runs.CapMessage))
 			case rErr != nil:
 				// Same fail-open rule as the interceptor: a DB hiccup must
@@ -307,6 +311,7 @@ func (h *ChatHandler) StreamChat(
 		}
 	}
 
+	handedOff = true
 	go func() {
 		defer func() {
 			llmCancel()
@@ -391,6 +396,19 @@ func (h *ChatHandler) StreamChat(
 			return nil
 		}
 	}
+}
+
+// routeTripTurn is RouteTripTurn with a panic turned into an error. It runs
+// on the RPC goroutine, outside the pipeline's recover, and a panic there
+// must neither take the process down nor fall through to a search.
+func (h *ChatHandler) routeTripTurn(cc common.ChatContext) (turn common.TripTurn, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			h.logger.Error("trip turn routing panicked", "recover", r, "stack", string(debug.Stack()))
+			turn, err = common.TripTurn{}, errors.New("internal error")
+		}
+	}()
+	return h.service.RouteTripTurn(cc)
 }
 
 // sendTripTurn sends the events of a turn answered as an edit, in order.

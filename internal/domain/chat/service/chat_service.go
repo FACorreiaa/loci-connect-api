@@ -313,6 +313,10 @@ func NewLlmInteractiontService(interestRepo interests.Repository,
 	return service, nil
 }
 
+// SetLogger replaces the logger, for a service not built by
+// NewLlmInteractiontService (a zero value in another package's tests).
+func (l *ServiceImpl) SetLogger(logger *slog.Logger) { l.logger = logger }
+
 // SetPreferenceVectors enables preference-aware semantic POI ranking in chat.
 func (l *ServiceImpl) SetPreferenceVectors(r preference.VectorReader) {
 	if l != nil {
