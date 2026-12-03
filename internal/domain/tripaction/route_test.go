@@ -68,6 +68,8 @@ func TestRoute(t *testing.T) {
 		seven = append(seven, kept("Trip", "City", i+1))
 	}
 	boundID := uuid.New()
+	draftA, draftB := draft("A", "A", 1), draft("B", "B", 2)
+	belem := kept("Belém", "Lisbon", 1)
 
 	tests := []struct {
 		name    string
@@ -100,8 +102,8 @@ func TestRoute(t *testing.T) {
 			cands: []uuid.UUID{seven[0].ID, seven[1].ID, seven[2].ID, seven[3].ID, seven[4].ID},
 		},
 		{
-			name: "no kept: pick over all", msg: "remove the castle from my trip", owned: []trip.TripSummary{draft("A", "A", 1), draft("B", "B", 2)},
-			kind: RoutePick,
+			name: "no kept: pick over all", msg: "remove the castle from my trip", owned: []trip.TripSummary{draftA, draftB},
+			kind: RoutePick, cands: []uuid.UUID{draftA.ID, draftB.ID},
 		},
 		{name: "trip id set", msg: "what's the weather", tripID: boundID, kind: RouteEdit, edit: boundID},
 		{name: "session follow-up on", msg: "make it more relaxed", session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID, fromSes: true},
@@ -111,11 +113,27 @@ func TestRoute(t *testing.T) {
 			name: "latest saved beats session", msg: "add X to my latest saved itinerary", owned: []trip.TripSummary{lisbonNew},
 			session: sessionTrip, follow: true, kind: RouteEdit, edit: lisbonNew.ID,
 		},
-		{name: "latest saved, none kept: pick", msg: "add X to my latest saved itinerary", owned: []trip.TripSummary{draft("A", "A", 1)}, kind: RoutePick},
+		{name: "latest saved, none kept: pick", msg: "add X to my latest saved itinerary", owned: []trip.TripSummary{draftA}, kind: RoutePick, cands: []uuid.UUID{draftA.ID}},
 		{name: "no edit verb", msg: "Plan my trip to Rome", owned: []trip.TripSummary{rome}, kind: RouteSearch},
 		{name: "known false positive", msg: "put together a 3-day Lisbon trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "unowned city named: search", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
+		{name: "unowned city named, drafts too", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew, draft("Faro", "Faro", 0)}, kind: RouteSearch},
+		{name: "unowned city, session follow-ups on", msg: "add the Colosseum to my Rome trip", owned: []trip.TripSummary{lisbonNew}, session: sessionTrip, follow: true, kind: RouteSearch},
+		{name: "plan the trip to Rome, include", msg: "can you plan the trip to Rome and include the Vatican", owned: []trip.TripSummary{lisbonNew}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "filler word stays bare", msg: "add a museum to my upcoming trip", owned: []trip.TripSummary{porto}, kind: RouteEdit, edit: porto.ID},
+		{name: "default title Trip is no name", msg: "add a museum to my trip", owned: []trip.TripSummary{lisbonNew, draft("Trip", "", 0)}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "default title Trip, city named", msg: "add a museum to my Lisbon trip", owned: []trip.TripSummary{lisbonNew, draft("Trip", "", 0)}, kind: RouteEdit, edit: lisbonNew.ID},
+		{name: "title segment stop word", msg: "add one more museum on day 2", owned: []trip.TripSummary{lisbonNew, kept("One-day Sintra", "Sintra", 4)}, kind: RouteSearch},
+		{name: "stop-list title", msg: "add one more museum on day 2", owned: []trip.TripSummary{kept("One · 2 days", "", 1)}, kind: RouteSearch},
+		{name: "bare beats session, follow on", msg: "add the Belém Tower to the trip", owned: []trip.TripSummary{porto}, session: sessionTrip, follow: true, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "bare beats session, follow off", msg: "add the Belém Tower to the trip", owned: []trip.TripSummary{porto}, session: sessionTrip, kind: RouteEdit, edit: sessionTrip.ID},
+		{name: "latest saved with city", msg: "add a bar to my latest saved Lisbon trip", owned: []trip.TripSummary{porto, lisbonOld}, kind: RouteEdit, edit: lisbonOld.ID},
+		{name: "last saved elsewhere, city named", msg: "add the spot I last saved to my Lisbon trip", owned: []trip.TripSummary{porto, lisbonOld}, kind: RouteEdit, edit: lisbonOld.ID},
+		{name: "last saved without noun is no latest", msg: "add the spot I last saved to Lisbon", owned: []trip.TripSummary{porto, lisbonOld}, kind: RouteEdit, edit: lisbonOld.ID},
+		{name: "city match without reference skips drafts", msg: "add a nice rooftop bar", owned: []trip.TripSummary{draft("Nice", "Nice", 1)}, kind: RouteSearch},
+		{name: "city match with reference reaches drafts", msg: "add a rooftop bar to my Nice trip", owned: []trip.TripSummary{draft("Nice", "Nice", 1)}, kind: RouteEdit},
 		{name: "verb is a whole word", msg: "address my Lisbon trip", owned: []trip.TripSummary{lisbonNew}, kind: RouteSearch},
-		{name: "accent folded", msg: "remove the zoo from my Belem trip", owned: []trip.TripSummary{kept("Belém", "Lisbon", 1), porto}, kind: RouteEdit},
+		{name: "accent folded", msg: "remove the zoo from my Belem trip", owned: []trip.TripSummary{belem, porto}, kind: RouteEdit, edit: belem.ID},
 		{name: "short fragment never matches", msg: "add a bar in Li", owned: []trip.TripSummary{kept("Li", "Li", 1), porto}, kind: RouteSearch},
 	}
 	for _, tc := range tests {
@@ -156,7 +174,7 @@ func TestRouteWithoutDeps(t *testing.T) {
 
 func TestRouteDoesNotListTripsWithoutAVerb(t *testing.T) {
 	own := &fakeOwned{trips: []trip.TripSummary{kept("Rome", "Rome", 1)}}
-	s := NewService(Deps{Owned: own})
+	s := NewService(Deps{Owned: own, SessionTrips: fakeSessionTrips{}})
 	got, err := s.Route(context.Background(), RouteInput{UserID: uuid.New(), Message: "plan a trip to Rome"})
 	require.NoError(t, err)
 	assert.Equal(t, RouteSearch, got.Kind)

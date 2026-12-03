@@ -51,9 +51,21 @@ const (
 
 var (
 	editVerbs = []string{"add", "remove", "drop", "swap", "replace", "move", "put", "include"}
-	// "my/the [words] itinerary|trip|plan"; FoldName has dropped apostrophes and punctuation.
-	bareTripRef  = regexp.MustCompile(`\b(?:my|the)(?: [a-z0-9]+){0,3} (?:itinerary|trip|plan)\b`)
-	latestSavedR = regexp.MustCompile(`\b(?:latest|last) saved\b`)
+	// FoldName has dropped apostrophes and punctuation. A bare reference has
+	// nothing between my|the and the noun but a filler.
+	bareTripRef = regexp.MustCompile(`\b(?:my|the)(?: (?:current|upcoming|next|new|this|whole|saved))* (?:itinerary|trip|plan)\b`)
+	// A reference that says something more: "my Rome trip".
+	gapTripRef = regexp.MustCompile(`\b(?:my|the)(?: [a-z0-9]+){1,3} (?:itinerary|trip|plan)\b`)
+	// "latest saved" counts only as a name for a trip.
+	latestSavedRef = regexp.MustCompile(`\b(?:latest|last) saved(?: [a-z0-9]+){0,3} (?:itinerary|trip|plan)\b`)
+
+	refWords = []string{"trip", "itinerary", "plan"}
+	// notNames are folded words a title or city never matches on: the
+	// reference nouns, and what a default title like "One-day Sintra" starts with.
+	notNames = map[string]bool{
+		"trip": true, "itinerary": true, "plan": true, "my": true, "the": true, "a": true,
+		"day": true, "days": true, "one": true, "new": true, "next": true, "this": true,
+	}
 )
 
 // Route decides, without a model, whether a chat message edits one of the
@@ -67,20 +79,35 @@ func (s *Service) Route(ctx context.Context, in RouteInput) (Route, error) {
 	}
 	msg := FoldName(in.Message)
 	if hasEditVerb(msg) {
-		if r, ok, err := s.routeOwned(ctx, in.UserID, msg); err != nil || ok {
+		if r, ok, err := s.routeOwned(ctx, in, msg); err != nil || ok {
 			return r, err
 		}
 	}
-	if in.SessionFollowUps && in.SessionID != uuid.Nil {
-		t, err := s.d.SessionTrips.LatestForSession(ctx, in.UserID, in.SessionID)
-		switch {
-		case err == nil && t != nil && t.UserID == in.UserID:
+	if in.SessionFollowUps {
+		t, err := s.sessionTrip(ctx, in)
+		if err != nil {
+			return Route{}, err
+		}
+		if t != nil {
 			return Route{Kind: RouteEdit, TripID: t.ID, FromSession: true}, nil
-		case err != nil && !errors.Is(err, trip.ErrNotFound):
-			return Route{}, fmt.Errorf("session trip: %w", err)
 		}
 	}
 	return Route{Kind: RouteSearch}, nil
+}
+
+// sessionTrip is the caller's own trip of the session, or nil.
+func (s *Service) sessionTrip(ctx context.Context, in RouteInput) (*trip.Trip, error) {
+	if in.SessionID == uuid.Nil {
+		return nil, nil
+	}
+	t, err := s.d.SessionTrips.LatestForSession(ctx, in.UserID, in.SessionID)
+	switch {
+	case err == nil && t != nil && t.UserID == in.UserID:
+		return t, nil
+	case err != nil && !errors.Is(err, trip.ErrNotFound):
+		return nil, fmt.Errorf("session trip: %w", err)
+	}
+	return nil, nil
 }
 
 func hasEditVerb(folded string) bool {
@@ -92,12 +119,10 @@ func hasEditVerb(folded string) bool {
 	return false
 }
 
-// routeOwned is decision step 2; ok is false when the message names no trip
-// (or the caller owns none) and routing should go on.
-func (s *Service) routeOwned(ctx context.Context, userID uuid.UUID, msg string) (Route, bool, error) {
-	latest := latestSavedR.MatchString(msg)
-	bare := bareTripRef.MatchString(msg)
-	owned, err := s.d.Owned.ListTripSummaries(ctx, userID, ownedScan)
+// routeOwned is decision step 2; ok is false when routing should go on to
+// the session trip.
+func (s *Service) routeOwned(ctx context.Context, in RouteInput, msg string) (Route, bool, error) {
+	owned, err := s.d.Owned.ListTripSummaries(ctx, in.UserID, ownedScan)
 	if err != nil {
 		return Route{}, false, fmt.Errorf("list trips: %w", err)
 	}
@@ -107,17 +132,27 @@ func (s *Service) routeOwned(ctx context.Context, userID uuid.UUID, msg string) 
 	sortNewest(owned)
 	keptTrips := keptOf(owned)
 
-	if latest {
-		if len(keptTrips) == 0 {
-			return pickRoute(owned), true, nil
-		}
-		return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
+	// A name with no reference word ("add a nice rooftop bar") only counts
+	// against kept trips, never drafts.
+	hasRef := false
+	for _, w := range refWords {
+		hasRef = hasRef || holdsWords(msg, w)
 	}
 	var named []trip.TripSummary
 	for _, t := range owned {
-		if namesTrip(msg, t) {
+		if (hasRef || t.SavedAt != nil) && namesTrip(msg, t) {
 			named = append(named, t)
 		}
+	}
+
+	if latestSavedRef.MatchString(msg) {
+		switch {
+		case len(named) > 0 && len(keptOf(named)) > 0:
+			return Route{Kind: RouteEdit, TripID: keptOf(named)[0].ID}, true, nil
+		case len(keptTrips) > 0:
+			return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
+		}
+		return pickRoute(owned), true, nil
 	}
 	switch {
 	case len(named) == 1:
@@ -125,37 +160,43 @@ func (s *Service) routeOwned(ctx context.Context, userID uuid.UUID, msg string) 
 	case len(named) > 1:
 		return pickRoute(named), true, nil
 	}
-	if !bare {
-		return Route{}, false, nil
+	if bareTripRef.MatchString(msg) {
+		// Someone mid-session who says "the trip" means this session's.
+		t, err := s.sessionTrip(ctx, in)
+		if err != nil {
+			return Route{}, false, err
+		}
+		if t != nil {
+			return Route{Kind: RouteEdit, TripID: t.ID}, true, nil
+		}
+		switch len(keptTrips) {
+		case 0:
+			return pickRoute(owned), true, nil
+		case 1:
+			return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
+		}
+		return pickRoute(keptTrips), true, nil
 	}
-	switch len(keptTrips) {
-	case 0:
-		return pickRoute(owned), true, nil
-	case 1:
-		return Route{Kind: RouteEdit, TripID: keptTrips[0].ID}, true, nil
+	if gapTripRef.MatchString(msg) {
+		// They named a trip they do not have; a search is the safe answer.
+		return Route{Kind: RouteSearch}, true, nil
 	}
-	return pickRoute(keptTrips), true, nil
+	return Route{}, false, nil
 }
 
 // namesTrip reports whether the folded message holds the trip's title or
-// city as whole words. A "Lisbon · 3 days" title matches "my Lisbon trip"
-// through the title's city part: the title is matched as a whole and, split
-// at its separator, by its first segment.
+// city as whole words. A "Lisbon · 3 days" title (what chatTripTitle emits)
+// matches "my Lisbon trip" through its first segment. Words that name no
+// place (notNames) and fragments under minNameRunes never match.
 func namesTrip(msg string, t trip.TripSummary) bool {
-	for _, name := range []string{t.CityName, t.Title, firstSegment(t.Title)} {
+	seg, _, _ := strings.Cut(t.Title, " · ")
+	for _, name := range []string{t.CityName, t.Title, seg} {
 		f := FoldName(name)
-		if utf8.RuneCountInString(f) >= minNameRunes && holdsWords(msg, f) {
+		if utf8.RuneCountInString(f) >= minNameRunes && !notNames[f] && holdsWords(msg, f) {
 			return true
 		}
 	}
 	return false
-}
-
-func firstSegment(title string) string {
-	if i := strings.IndexAny(title, "·|•–—-:,"); i > 0 {
-		return title[:i]
-	}
-	return title
 }
 
 func keptOf(ts []trip.TripSummary) []trip.TripSummary {
