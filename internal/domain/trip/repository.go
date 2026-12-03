@@ -231,6 +231,10 @@ type Trip struct {
 type Repository interface {
 	GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, error)
 	ListTrips(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, int, error)
+	// ListTripSummaries is the caller's own live trips, newest first by
+	// COALESCE(saved_at, updated_at), at most limit. Trips they are only a
+	// member of are not included.
+	ListTripSummaries(ctx context.Context, userID uuid.UUID, limit int) ([]TripSummary, error)
 	SaveTrip(ctx context.Context, t *Trip, baseVersion int64) (*Trip, error)
 	SetShare(ctx context.Context, id, userID uuid.UUID, isPublic bool, shareCode string) (*Trip, error)
 }
@@ -379,6 +383,39 @@ func (r *repository) ListTripsFiltered(ctx context.Context, userID uuid.UUID, fi
 		}
 	}
 	return trips, total, nil
+}
+
+// TripSummary is a trip reduced to what picking one needs. (TripRef is a
+// different shape.)
+type TripSummary struct {
+	ID              uuid.UUID
+	Title, CityName string
+	Days            int
+	SavedAt         *time.Time
+	UpdatedAt       time.Time
+}
+
+func (r *repository) ListTripSummaries(ctx context.Context, userID uuid.UUID, limit int) ([]TripSummary, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT t.id, t.title, t.city_name, t.saved_at, t.updated_at,
+		       (SELECT COUNT(*) FROM trip_days d WHERE d.trip_id = t.id)
+		FROM trips t
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
+		ORDER BY COALESCE(t.saved_at, t.updated_at) DESC, t.id
+		LIMIT $2`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list trip summaries: %w", err)
+	}
+	defer rows.Close()
+	var out []TripSummary
+	for rows.Next() {
+		var s TripSummary
+		if err := rows.Scan(&s.ID, &s.Title, &s.CityName, &s.SavedAt, &s.UpdatedAt, &s.Days); err != nil {
+			return nil, fmt.Errorf("scan trip summary: %w", err)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // SetKept keeps or un-keeps a trip. It is not an edit: the version does not

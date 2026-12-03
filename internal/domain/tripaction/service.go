@@ -96,6 +96,10 @@ type Deps struct {
 	// Meter counts the daily edit and re-plan caps. Nil fails closed with
 	// ErrNoMeter; tests that do not care pass Unmetered.
 	Meter Meter
+	// Owned and SessionTrips feed Route. With either nil Route does no
+	// lookup: a set trip id edits, anything else searches.
+	Owned        Owned
+	SessionTrips trip.SessionTrips
 	// EditLog dedupes a re-sent edit turn by request_id. Nil never dedupes (tests).
 	EditLog EditLog
 	Logger  *slog.Logger

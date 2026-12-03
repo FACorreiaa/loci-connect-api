@@ -261,3 +261,7 @@ func TestSuggestPacking_RejectsABadTripID(t *testing.T) {
 		t.Fatalf("expected InvalidArgument, got %v", err)
 	}
 }
+
+func (f *fakeTripRepo) ListTripSummaries(context.Context, uuid.UUID, int) ([]TripSummary, error) {
+	return nil, nil
+}

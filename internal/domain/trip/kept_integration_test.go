@@ -336,3 +336,48 @@ func TestTripsForBookmarks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got[0])
 }
+
+func TestListTripSummariesSkipsDeletedAndOthers(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	uid := newTripUser(t, "sum-"+uuid.NewString()+"@loci.test")
+	other := newTripUser(t, "sum-other-"+uuid.NewString()+"@loci.test")
+	save := func(owner uuid.UUID, city string, days int) *Trip {
+		t.Helper()
+		var ds []TripDay
+		for i := 1; i <= days; i++ {
+			ds = append(ds, TripDay{DayNumber: int32(i), Stops: []TripStop{{Name: "S"}}})
+		}
+		tr, err := repo.SaveTrip(ctx, &Trip{UserID: owner, CityName: city, Title: city, Days: ds}, 0)
+		require.NoError(t, err)
+		return tr
+	}
+	setSaved := func(id uuid.UUID, ago time.Duration) {
+		_, err := testTripDB.Exec(ctx, `UPDATE trips SET saved_at = $2 WHERE id = $1`, id, time.Now().Add(-ago))
+		require.NoError(t, err)
+	}
+	older := save(uid, "Older", 3)
+	setSaved(older.ID, 48*time.Hour)
+	newer := save(uid, "Newer", 1)
+	setSaved(newer.ID, time.Hour)
+	draftTrip := newDraft(t, repo, uid) // saved_at NULL: ordered by updated_at, which is now
+	gone := save(uid, "Gone", 1)
+	require.NoError(t, repo.SoftDelete(ctx, gone.ID, uid))
+	save(other, "Theirs", 1)
+	member := save(other, "Member", 1)
+	_, err := testTripDB.Exec(ctx, `INSERT INTO trip_members (trip_id, user_id, role) VALUES ($1, $2, 'co_planner')`, member.ID, uid)
+	require.NoError(t, err)
+
+	got, err := repo.ListTripSummaries(ctx, uid, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, []uuid.UUID{draftTrip.ID, newer.ID, older.ID}, []uuid.UUID{got[0].ID, got[1].ID, got[2].ID})
+	assert.Equal(t, []int{1, 1, 3}, []int{got[0].Days, got[1].Days, got[2].Days})
+	assert.Nil(t, got[0].SavedAt)
+	require.NotNil(t, got[2].SavedAt)
+	assert.Equal(t, "Older", got[2].CityName)
+
+	limited, err := repo.ListTripSummaries(ctx, uid, 2)
+	require.NoError(t, err)
+	assert.Len(t, limited, 2)
+}

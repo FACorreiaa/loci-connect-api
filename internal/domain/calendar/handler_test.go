@@ -123,3 +123,7 @@ func TestGetTripCalendarFeedUrl(t *testing.T) {
 		t.Fatalf("url %q", res.Msg.Url)
 	}
 }
+
+func (f *fakeTripRepo) ListTripSummaries(context.Context, uuid.UUID, int) ([]trip.TripSummary, error) {
+	return nil, nil
+}

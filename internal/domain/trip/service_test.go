@@ -159,3 +159,7 @@ func TestService_ReplaceDaysRejects(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidEdit)
 	require.Zero(t, mem.saves)
 }
+
+func (m *memTrips) ListTripSummaries(context.Context, uuid.UUID, int) ([]TripSummary, error) {
+	return nil, nil
+}
