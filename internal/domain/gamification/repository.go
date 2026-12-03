@@ -20,8 +20,11 @@ type Repository interface {
 	// for a city. key is what the award would be keyed by: the shared
 	// city's id, or the id of the user's globe row when that row does not
 	// know its city. One city can have been paid under either, so both are
-	// looked for: the key itself, the globe rows of that city, and the city
-	// of that globe row.
+	// looked for: the key itself, the user's globe rows for that shared
+	// city, and the shared city of that globe row. A globe row with no city
+	// id is the shared city of the same name, where their countries do not
+	// disagree and the row lies within 200 km of the city (when the city
+	// has a position on file).
 	CityPaid(ctx context.Context, userID uuid.UUID, key string) (bool, error)
 	// SetTimezone records the zone the device reported.
 	SetTimezone(ctx context.Context, userID uuid.UUID, tz string) error
@@ -283,6 +286,16 @@ func (r *pgRepository) Totals(ctx context.Context, userID uuid.UUID) (Totals, er
 }
 
 func (r *pgRepository) CityPaid(ctx context.Context, userID uuid.UUID, key string) (bool, error) {
+	// same is whether globe row g is shared city c: by id, or for a row that
+	// has none by name, country and position. A globe row may be gone (a
+	// reopened stop takes its row with it); the award is what stays, which is
+	// why the awards are read here and not the rows alone.
+	const same = `(g.city_id = c.id OR (g.city_id IS NULL
+		AND LOWER(BTRIM(g.city_name)) = LOWER(BTRIM(c.name))
+		AND (BTRIM(g.country) = '' OR BTRIM(c.country) = '' OR LOWER(BTRIM(g.country)) = LOWER(BTRIM(c.country)))
+		AND (c.center_location IS NULL OR ST_DWithin(
+			c.center_location::geography,
+			ST_SetSRID(ST_MakePoint(g.longitude, g.latitude), 4326)::geography, 200000))))`
 	var paid bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -290,11 +303,13 @@ func (r *pgRepository) CityPaid(ctx context.Context, userID uuid.UUID, key strin
 			WHERE e.user_id = $1 AND e.kind = $3
 			  AND (e.ref_key = 'city:' || $2
 			    OR e.ref_key IN (
-			      SELECT 'city:' || c.id::text FROM user_visited_cities c
-			      WHERE c.user_id = $1 AND c.city_id::text = $2)
+			      SELECT 'city:' || g.id::text
+			      FROM cities c JOIN user_visited_cities g ON g.user_id = $1 AND `+same+`
+			      WHERE c.id::text = $2)
 			    OR e.ref_key IN (
-			      SELECT 'city:' || c.city_id::text FROM user_visited_cities c
-			      WHERE c.user_id = $1 AND c.id::text = $2 AND c.city_id IS NOT NULL)))`,
+			      SELECT 'city:' || c.id::text
+			      FROM user_visited_cities g JOIN cities c ON `+same+`
+			      WHERE g.user_id = $1 AND g.id::text = $2)))`,
 		userID, key, int(KindNewCity)).Scan(&paid)
 	if err != nil {
 		return false, fmt.Errorf("check city award: %w", err)

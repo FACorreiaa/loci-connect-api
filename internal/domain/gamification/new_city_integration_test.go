@@ -159,6 +159,82 @@ func TestNewCityIsPaidOnce(t *testing.T) {
 		}
 	})
 
+	// The tick pays for the city by its id and puts it on the globe. The
+	// reopen takes the globe row away and leaves the award. The app's
+	// arrival then names the city by name only, on a row of its own.
+	t.Run("a known city: ticked, reopened, then the app's arrival", func(t *testing.T) {
+		l := newLive(t, true)
+		stop := l.stop(l.day, "Sé", place(l, "Sé"), nil)
+		l.mark(l.trip, stop, StopDone, "UTC", nil)
+		l.mark(l.trip, stop, StopOpen, "UTC", nil)
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times for the first stop walked, want once", n)
+		}
+		l.onTheSpot(l.cityName(), place(l, "Bom Jesus"), nil, l.now.Add(time.Hour))
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times after the arrival, want once", n)
+		}
+	})
+
+	// A pasted pin has no place behind it, so its tick records no visit and
+	// never meets the globe row the arrival made.
+	t.Run("the app's arrival, then a stop with no place ticked", func(t *testing.T) {
+		l := newLive(t, true)
+		l.onTheSpot(l.cityName(), place(l, "Bom Jesus"), nil, l.now.Add(-time.Hour))
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times on arrival, want once", n)
+		}
+		pin := l.stop(l.day, "A pin", "", &[2]float64{portoLat, portoLon})
+		l.mark(l.trip, pin, StopDone, "UTC", nil)
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times after the pin was ticked, want once", n)
+		}
+	})
+
+	// The same, for a traveller whose globe row is from before rows learnt
+	// their city on arrival: it has no city id, and was paid under its own.
+	t.Run("a city paid under an old globe row, then a stop with no place ticked", func(t *testing.T) {
+		l := newLive(t, true)
+		var row uuid.UUID
+		if err := l.pool.QueryRow(context.Background(), `
+			INSERT INTO user_visited_cities (user_id, city_name, country, latitude, longitude, first_visit_at, last_visit_at)
+			VALUES ($1, $2, '', $3, $4, '2026-09-01Z', '2026-09-01Z') RETURNING id`, l.user, " "+l.cityName()+" ", portoLat, portoLon).Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.svc.Award(context.Background(), Award{UserID: l.user, Kind: KindNewCity, RefKey: "city:" + row.String(), Label: "New city"}); err != nil {
+			t.Fatal(err)
+		}
+		pin := l.stop(l.day, "A pin", "", &[2]float64{portoLat, portoLon})
+		l.mark(l.trip, pin, StopDone, "UTC", nil)
+		if n := l.newCities(); n != 1 {
+			t.Fatalf("paid %d times, want once", n)
+		}
+	})
+
+	// A real first visit is still paid when the traveller has been paid for
+	// another city of the same name.
+	t.Run("another city of the same name is still a new city", func(t *testing.T) {
+		l := newLive(t, true)
+		var row uuid.UUID
+		if err := l.pool.QueryRow(context.Background(), `
+			INSERT INTO user_visited_cities (user_id, city_name, country, latitude, longitude, first_visit_at, last_visit_at)
+			VALUES ($1, $2, 'Elsewhere', 33.66, -95.55, '2026-09-01Z', '2026-09-01Z') RETURNING id`, l.user, l.cityName()).Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.svc.Award(context.Background(), Award{UserID: l.user, Kind: KindNewCity, RefKey: "city:" + row.String(), Label: "New city"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.pool.Exec(context.Background(),
+			`UPDATE cities SET center_location = ST_SetSRID(ST_MakePoint($2, $3), 4326) WHERE id = $1`, l.city, portoLon, portoLat); err != nil {
+			t.Fatal(err)
+		}
+		stop := l.stop(l.day, "Sé", place(l, "Sé"), nil)
+		l.mark(l.trip, stop, StopDone, "UTC", nil)
+		if n := l.newCities(); n != 2 {
+			t.Fatalf("paid %d times, want the old city and this one", n)
+		}
+	})
+
 	t.Run("a mis-tap undone, then a visit", func(t *testing.T) {
 		l := newLive(t, true)
 		trip, day := l.newTrip(nil, "Braga", "")

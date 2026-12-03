@@ -446,6 +446,14 @@ func countVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Visit
 		in.Country = country
 	}
 
+	if in.CityID == nil {
+		cityID, err := cityIDFromCities(ctx, tx, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		in.CityID = cityID
+	}
+
 	id, was, err := findVisitedCity(ctx, tx, userID, in)
 	if err != nil {
 		return nil, nil, err
@@ -517,6 +525,45 @@ func countVisitedCity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Visit
 		return nil, nil, fmt.Errorf("upsert visited city: %w", err)
 	}
 	return city, nil, nil
+}
+
+// cityIDFromCities finds which shared city a visit named only by name and
+// position is in, nil when it cannot tell.
+//
+// The apps send RecordVisit that way, and a check-off names the city by id.
+// A row that knows its city from the start is found by either, and "new
+// city" is then keyed by the city however the traveller first reached it;
+// a row left without an id is keyed by itself, which is how one city came to
+// be paid twice.
+//
+// Only the name decides, never the nearest city: a visit to Sintra is not
+// one to Lisbon. The city must be within sameCityRadiusM, its country must
+// not contradict the visit's, and a city with no position on file is taken
+// only when it is the one city of that name.
+func cityIDFromCities(ctx context.Context, tx pgx.Tx, in VisitInput) (*uuid.UUID, error) {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		WITH here AS (
+			SELECT ST_SetSRID(ST_MakePoint($3::float8, $4::float8), 4326)::geography AS pt
+		), named AS (
+			SELECT c.id, c.center_location
+			FROM cities c
+			WHERE LOWER(BTRIM(c.name)) = LOWER(BTRIM($1))
+			  AND (BTRIM($2) = '' OR BTRIM(c.country) = '' OR LOWER(BTRIM(c.country)) = LOWER(BTRIM($2)))
+		)
+		SELECT n.id
+		FROM named n, here
+		WHERE (n.center_location IS NOT NULL AND ST_DWithin(n.center_location::geography, here.pt, $5))
+		   OR (n.center_location IS NULL AND (SELECT COUNT(*) FROM named) = 1)
+		ORDER BY n.center_location::geography <-> here.pt NULLS LAST, n.id
+		LIMIT 1`, in.CityName, in.Country, in.Longitude, in.Latitude, sameCityRadiusM).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve visit city: %w", err)
+	}
+	return &id, nil
 }
 
 // sameCityRadiusM is how far apart two positions given for one city name may
