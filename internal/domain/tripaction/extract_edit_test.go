@@ -105,3 +105,26 @@ func TestEditModeVetsTheCityOfAnAdd(t *testing.T) {
 	require.Equal(t, "Porto", got[0].City)
 	require.Equal(t, "", got[1].City)
 }
+
+// A session follow-up routes to the session's trip with no edit verb and no
+// trip named ("now do Rome" in a Lisbon session). other_city is the only
+// guard that it is not an edit: the edit prompt asks for it, a reply naming
+// another city is no change, and Edit answers it as empty, at no cost, so
+// the chat falls through to a search.
+func TestEditModeOtherCityIsAnEmptyEdit(t *testing.T) {
+	gen := &scripted{replies: []string{`{"other_city":"Rome","actions":[]}`}}
+	_, err := Extract(context.Background(), gen, "now plan 3 days in Rome", editSnap())
+	require.NoError(t, err)
+	require.Contains(t, gen.prompts[0], `Set "other_city" to the city when the message is about planning somewhere that is not one of the trip's cities`)
+	require.Contains(t, gen.prompts[0], "Message: now plan 3 days in Rome")
+
+	a := newApplyFixture(t, `{"other_city":"Rome","actions":[{"kind":"add_stop","place":"Colosseum","named":true}]}`, []string{"Alfama"})
+	res, err := a.svc.Edit(context.Background(), EditRequest{
+		UserID: a.uid, TripID: a.tid, Message: "now plan 3 days in Rome", RequestID: "r1", EditMode: true, AutoApply: true,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Empty(), "another city is no edit")
+	require.Equal(t, res.PriorVersion, res.AppliedVersion)
+	require.Zero(t, a.meter.spends[UnitEdit], "and costs no edit unit")
+	require.Empty(t, a.log.rows, "the claim is released, so a re-send runs again")
+}

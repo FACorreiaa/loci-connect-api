@@ -2,6 +2,7 @@ package tripaction
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -209,4 +210,35 @@ func TestRouteDoesNotListTripsWithoutAVerb(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RouteSearch, got.Kind)
 	assert.Zero(t, own.calls, "no edit verb: the trip list is never read")
+}
+
+// sessionTripsFailingAfter answers the first n lookups, then fails.
+type sessionTripsFailingAfter struct {
+	t     *trip.Trip
+	n     int
+	calls int
+}
+
+func (f *sessionTripsFailingAfter) LatestForSession(context.Context, uuid.UUID, uuid.UUID) (*trip.Trip, error) {
+	f.calls++
+	if f.calls > f.n {
+		return nil, errors.New("db down")
+	}
+	return f.t, nil
+}
+
+// An error from the conflict check is the whole answer: never a target
+// alongside it.
+func TestRouteErrorCarriesNoRoute(t *testing.T) {
+	user := uuid.New()
+	session := &trip.Trip{ID: uuid.New(), UserID: user, CityName: "Lisbon", Title: "Lisbon"}
+	own := &fakeOwned{trips: []trip.TripSummary{draft("Faro", "Faro", 0)}}
+	st := &sessionTripsFailingAfter{t: session, n: 1}
+	s := NewService(Deps{Owned: own, SessionTrips: st})
+	got, err := s.Route(context.Background(), RouteInput{
+		UserID: user, SessionID: uuid.New(), Message: "add the Faro beach", SessionFollowUps: true,
+	})
+	require.Error(t, err)
+	assert.Equal(t, 2, st.calls, "the second lookup is the conflict check's")
+	assert.Equal(t, Route{}, got)
 }

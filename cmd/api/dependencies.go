@@ -106,6 +106,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/pkg/speech"
 	"github.com/FACorreiaa/loci-connect-api/pkg/storage"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/payment/v1/paymentv1connect"
+	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
 	"github.com/google/uuid"
 )
 
@@ -1301,12 +1302,24 @@ func (d *Dependencies) initHandlers() error {
 				Logger:       d.Logger,
 			})
 			chatImpl.SetTripEditor(tripActions)
+			// Clients that render trip_edit and trip_pick get their turns
+			// routed, once the flags say so.
+			chatImpl.SetTripRouter(tripActions)
+			chatImpl.SetTripEdit(chatservice.TripEditConfig{
+				Routing:          envFlag("TRIP_EDIT_ROUTING_ENABLED", false),
+				AutoApply:        envFlag("TRIP_EDIT_AUTO_APPLY_ENABLED", false),
+				SessionFollowUps: envFlag("SESSION_FOLLOWUP_EDITS_ENABLED", false),
+			})
 			// Pasted hotel links, in both chats. Off unless switched on.
 			if cmp := d.newHotelCompare(stayMap); cmp != nil {
 				d.hotelCompare, d.stayChoices = cmp, tripActions
 				chatImpl.SetHotelCompare(cmp, tripActions)
 			}
-			d.ChatHandler = d.ChatHandler.WithTripActions(tripActions).WithTripProposals(tripActions)
+			d.ChatHandler = d.ChatHandler.WithTripActions(tripActions).WithTripProposals(tripActions).
+				// Read at call time: d.TripHandler gains options after this.
+				WithTripPresenter(func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft {
+					return d.TripHandler.PresentTrip(ctx, t)
+				})
 			if checkerOffers != nil {
 				d.TripHandler = d.TripHandler.WithStopFixes(tripActions)
 				d.Logger.Info("stop checks: offering moves for shut stops")

@@ -203,8 +203,11 @@ func (s *Service) noConflict(ctx context.Context, in RouteInput, msg string, own
 	if target == nil {
 		// The session's own trip, when the list did not hold it.
 		t, err := s.sessionTrip(ctx, in)
-		if err != nil || t == nil || t.ID != r.TripID {
-			return r, err
+		if err != nil {
+			return Route{}, err
+		}
+		if t == nil || t.ID != r.TripID {
+			return r, nil
 		}
 		target = &trip.TripSummary{ID: t.ID, Title: t.Title, CityName: t.CityName, Days: len(t.Days), SavedAt: t.SavedAt, UpdatedAt: t.UpdatedAt}
 	}

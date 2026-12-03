@@ -216,26 +216,51 @@ func TestBoundHotelLinksStillCompare(t *testing.T) {
 	require.True(t, l.isHotelComparison(cc))
 }
 
+// A bound turn the router declines goes on as a search the way StreamChat
+// runs it: RouteTripTurn asks the editor once, the handler marks the turn
+// routed, and the pipeline answers it without saving a new trip and without
+// asking the editor again. Both gates: the card branch and a routed turn.
 func TestBoundTurnStillSuppressesTripSave(t *testing.T) {
-	l := newStreamService(t, &TestLLMClient{})
-	ed := &fakeEditor{res: cards("must not be asked")}
-	l.SetTripEditor(ed)
-	var ran common.ChatContext
-	runs := 0
-	l.runCityFn = func(cc common.ChatContext) (*locitypes.AiCityResponse, error) {
-		runs++
-		ran = cc
-		return &locitypes.AiCityResponse{}, nil
+	for name, cfg := range map[string]TripEditConfig{
+		"gate closed": {},
+		"gate open":   {Routing: true, AutoApply: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStreamService(t, &TestLLMClient{})
+			ed := &fakeEditor{res: &tripaction.EditResult{}}
+			l.SetTripEditor(ed)
+			l.SetTripEdit(cfg)
+			ch := make(chan locitypes.StreamEvent, 10)
+			cc := boundTurn(ch, "what's good for dinner?")
+			cc.TripEditCapable = true
+			l.SetTripRouter(&fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: cc.TripID}})
+			var ran common.ChatContext
+			runs := 0
+			l.runCityFn = func(cc common.ChatContext) (*locitypes.AiCityResponse, error) {
+				runs++
+				ran = cc
+				return &locitypes.AiCityResponse{}, nil
+			}
+
+			turn, err := l.RouteTripTurn(cc)
+			require.NoError(t, err)
+			require.False(t, turn.Handled, "nothing asked: the turn is a search")
+			require.Equal(t, 1, ed.callCount(), "routing asked the editor")
+			require.Equal(t, cfg.Routing, ed.got.EditMode, "the gate decides the mode")
+
+			cc.TripTurnRouted = true // what StreamChat sets before the pipeline
+			require.NoError(t, l.ProcessUnifiedChatMessageStream(cc))
+			evs := drainEvents(ch)
+			require.Equal(t, 1, runs)
+			require.True(t, ran.SuppressTripSave, "a trip-bound turn never creates a trip")
+			require.Equal(t, cc.TripID, ran.TripID)
+			require.Equal(t, 1, ed.callCount(), "the pipeline never asks the editor again")
+			for _, ev := range evs {
+				require.NotEqual(t, locitypes.EventTypeActionProposal, ev.Type)
+				require.NotEqual(t, locitypes.EventTypeTripEdit, ev.Type)
+			}
+		})
 	}
-	ch := make(chan locitypes.StreamEvent, 10)
-	cc := boundTurn(ch, "what's good for dinner?")
-	cc.TripTurnRouted = true
-	require.NoError(t, l.ProcessUnifiedChatMessageStream(cc))
-	drainEvents(ch)
-	require.Equal(t, 1, runs)
-	require.True(t, ran.SuppressTripSave, "a trip-bound turn never creates a trip")
-	require.Equal(t, cc.TripID, ran.TripID)
-	require.Zero(t, ed.callCount(), "the pipeline never proposes")
 }
 
 func TestUnboundTurn_NeverAsksTheEditor(t *testing.T) {

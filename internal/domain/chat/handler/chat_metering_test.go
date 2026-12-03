@@ -18,6 +18,7 @@ import (
 
 	chatv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
+	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/common"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/resumebuf"
@@ -25,6 +26,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/hotelcompare"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/runs"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/subscription"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
@@ -42,12 +44,14 @@ type meterEditor struct {
 	err   error
 	panic bool
 	calls int
+	got   tripaction.EditRequest
 }
 
-func (e *meterEditor) Edit(context.Context, tripaction.EditRequest) (*tripaction.EditResult, error) {
+func (e *meterEditor) Edit(_ context.Context, req tripaction.EditRequest) (*tripaction.EditResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls++
+	e.got = req
 	if e.panic {
 		panic("simulated editor panic")
 	}
@@ -58,6 +62,61 @@ func (e *meterEditor) count() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.calls
+}
+
+func (e *meterEditor) request() tripaction.EditRequest {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.got
+}
+
+// meterRouter stands in for tripaction.Service.Route, counting calls.
+type meterRouter struct {
+	mu    sync.Mutex
+	route tripaction.Route
+	err   error
+	calls int
+}
+
+func (r *meterRouter) Route(context.Context, tripaction.RouteInput) (tripaction.Route, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return r.route, r.err
+}
+
+func (r *meterRouter) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// routeWith switches routing on with r as the router, as the flags do.
+func (m *meterHarness) routeWith(r *meterRouter) {
+	m.svc.SetTripRouter(r)
+	m.svc.SetTripEdit(service.TripEditConfig{Routing: true, AutoApply: true, SessionFollowUps: true})
+}
+
+var tripEditCapable = []chatv1.ClientCapability{chatv1.ClientCapability_CLIENT_CAPABILITY_TRIP_EDIT}
+
+// capableRequest is an unbound message from a client that renders trip_edit and trip_pick.
+func capableRequest(msg string) *chatv1.ChatRequest {
+	return &chatv1.ChatRequest{Message: msg, CityName: proto.String("Lisbon"), Capabilities: tripEditCapable}
+}
+
+// writtenEdit is an edit-mode turn that wrote the trip, owned by owner.
+func writtenEdit(owner uuid.UUID) *tripaction.EditResult {
+	id := uuid.New()
+	return &tripaction.EditResult{
+		TripID: id, Trip: &trip.Trip{ID: id, UserID: owner, Title: "Lisbon · 3 days", CityName: "Lisbon"},
+		PriorVersion: 3, AppliedVersion: 4, AddedStopIDs: []uuid.UUID{uuid.New()},
+		Summary: "Added Belém Tower to day 2.",
+	}
+}
+
+var tripEditEvents = []chatv1.StreamEventType{
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_EDIT,
+	chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE,
 }
 
 func twoCards() *tripaction.EditResult {
@@ -272,18 +331,26 @@ var searchEvents = []chatv1.StreamEventType{
 	chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE,
 }
 
-// TestStreamChatCharges is rows 1 to 6 of the StreamChat charge matrix. The
-// edit unit itself is spent inside Edit, so "edits" here is how often the
-// router asked the editor; searches is every unit asked of the quota.
+// TestStreamChatCharges is the StreamChat charge matrix. The edit unit
+// itself is spent (or, for a replay, not) inside Edit, whose own tests pin
+// it; so wantEditorCalls here is how often the turn asked the editor, and a
+// replayed turn asks it once for no unit. Searches is every unit asked of the
+// quota. A row with a router runs with routing on, as the flags turn it on.
 func TestStreamChatCharges(t *testing.T) {
 	type row struct {
-		editor     *meterEditor
-		req        func(m *meterHarness) *chatv1.ChatRequest
-		wantSearch int
-		wantEdits  int
-		wantRun    bool
-		wantEvents []chatv1.StreamEventType
+		editor          *meterEditor
+		router          *meterRouter
+		req             func(m *meterHarness) *chatv1.ChatRequest
+		wantSearch      int
+		wantEditorCalls int
+		wantRun         bool
+		wantUnclaimed   bool
+		wantEvents      []chatv1.StreamEventType
 	}
+	cardReplay := twoCards()
+	cardReplay.Replayed = true
+	editReplay := writtenEdit(uuid.New())
+	editReplay.Replayed = true
 	rows := map[string]row{
 		"1 resume replayed from the buffer": {
 			editor: &meterEditor{res: twoCards()},
@@ -324,27 +391,81 @@ func TestStreamChatCharges(t *testing.T) {
 			wantSearch: 1, wantRun: true, wantEvents: searchEvents,
 		},
 		"5 trip turn answered as cards": {
-			editor:     &meterEditor{res: twoCards()},
-			req:        func(*meterHarness) *chatv1.ChatRequest { return boundRequest("12 to 17 Nov, 4-star hotels") },
-			wantEdits:  1,
-			wantEvents: cardTurnEvents,
+			editor:          &meterEditor{res: twoCards()},
+			req:             func(*meterHarness) *chatv1.ChatRequest { return boundRequest("12 to 17 Nov, 4-star hotels") },
+			wantEditorCalls: 1,
+			wantEvents:      cardTurnEvents,
 		},
 		"6 trip turn that falls through to a generated answer": {
 			editor:     &meterEditor{res: &tripaction.EditResult{}},
 			req:        func(*meterHarness) *chatv1.ChatRequest { return boundRequest("what's good for dinner?") },
-			wantSearch: 1, wantEdits: 1, wantRun: true, wantEvents: searchEvents,
+			wantSearch: 1, wantEditorCalls: 1, wantRun: true, wantEvents: searchEvents,
+		},
+		"7 trip_pick turn (the server asks which trip)": {
+			editor: &meterEditor{res: twoCards()},
+			router: &meterRouter{route: tripaction.Route{Kind: tripaction.RoutePick, Candidates: []trip.TripSummary{
+				{ID: uuid.New(), Title: "Lisbon · 3 days", CityName: "Lisbon", Days: 3, UpdatedAt: time.Now()},
+				{ID: uuid.New(), Title: "Lisbon weekend", CityName: "Lisbon", Days: 2, UpdatedAt: time.Now()},
+			}}},
+			req:           func(*meterHarness) *chatv1.ChatRequest { return capableRequest("add a museum to my Lisbon trip") },
+			wantUnclaimed: true,
+			wantEvents: []chatv1.StreamEventType{
+				chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_PICK,
+				chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE,
+			},
+		},
+		"8 card turn replayed for a repeated request_id": {
+			editor: &meterEditor{res: cardReplay},
+			req: func(*meterHarness) *chatv1.ChatRequest {
+				r := boundRequest("12 to 17 Nov, 4-star hotels")
+				r.RequestId = proto.String("r1")
+				return r
+			},
+			wantEditorCalls: 1, wantUnclaimed: true, wantEvents: cardTurnEvents,
+		},
+		"8 trip_edit turn replayed for a repeated request_id": {
+			editor: &meterEditor{res: editReplay},
+			router: &meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: editReplay.TripID}},
+			req: func(*meterHarness) *chatv1.ChatRequest {
+				r := capableRequest("add Belém Tower to my trip")
+				r.RequestId = proto.String("r1")
+				return r
+			},
+			wantEditorCalls: 1, wantUnclaimed: true, wantEvents: tripEditEvents,
+		},
+		"routed trip turn answered as a trip_edit": {
+			editor:          &meterEditor{res: writtenEdit(uuid.New())},
+			router:          &meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: uuid.New()}},
+			req:             func(*meterHarness) *chatv1.ChatRequest { return capableRequest("add Belém Tower to my trip") },
+			wantEditorCalls: 1, wantUnclaimed: true, wantEvents: tripEditEvents,
+		},
+		"routed trip turn that falls through to a generated answer": {
+			editor:     &meterEditor{res: &tripaction.EditResult{}},
+			router:     &meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: uuid.New()}},
+			req:        func(*meterHarness) *chatv1.ChatRequest { return capableRequest("what's good near my trip?") },
+			wantSearch: 1, wantEditorCalls: 1, wantRun: true, wantEvents: searchEvents,
 		},
 	}
 	for name, tc := range rows {
 		t.Run(name, func(t *testing.T) {
 			m := newMeterHarness(t, tc.editor, &countingQuota{}, true)
+			if tc.router != nil {
+				m.routeWith(tc.router)
+			}
 			evs, err := m.stream(t, tc.req(m))
 			require.NoError(t, err)
 			require.Equal(t, tc.wantEvents, eventTypes(evs))
 			require.Equal(t, tc.wantSearch, m.quota.count(), "search units")
-			require.Equal(t, tc.wantEdits, m.editor.count(), "edit turns")
+			require.Equal(t, tc.wantEditorCalls, m.editor.count(), "editor asked")
 			require.Equal(t, tc.wantRun, m.svc.pipelineRuns() == 1, "pipeline ran")
 			require.LessOrEqual(t, m.svc.pipelineRuns(), 1)
+			if tc.router != nil && tc.wantEditorCalls == 1 {
+				require.True(t, m.editor.request().EditMode, "a routed turn edits in edit mode")
+				require.True(t, m.editor.request().AutoApply)
+			}
+			if tc.wantUnclaimed {
+				m.releasedNotClaimed(t)
+			}
 		})
 	}
 }
@@ -561,4 +682,124 @@ func TestStreamChatPipelineOutlivesTheHandler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the pipeline never reported")
 	}
+}
+
+// "Search instead" re-sends the same message with intent = SEARCH: a search,
+// whatever the router would have made of it.
+func TestSearchInsteadIsASearch(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{res: writtenEdit(uuid.New())}, &countingQuota{}, true)
+	r := &meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: uuid.New()}}
+	m.routeWith(r)
+	req := capableRequest("add Belém Tower to my trip")
+	req.Intent = chatv1.ChatIntent_CHAT_INTENT_SEARCH
+	evs, err := m.stream(t, req)
+	require.NoError(t, err)
+	require.Equal(t, searchEvents, eventTypes(evs))
+	require.Zero(t, r.count(), "never routed")
+	require.Zero(t, m.editor.count())
+	require.Equal(t, 1, m.svc.pipelineRuns())
+	require.Equal(t, 1, m.quota.count(), "exactly one search")
+}
+
+// On a routed turn an edit that fails is answered as an edit that changed
+// nothing, never as a search: with trip_id or without, it costs nothing.
+func TestRoutedEditFailureIsAnEditReply(t *testing.T) {
+	for _, bound := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unbound", true: "with trip_id"}[bound], func(t *testing.T) {
+			m := newMeterHarness(t, &meterEditor{err: errors.New("extraction failed: upstream 500")}, &countingQuota{}, true)
+			req := capableRequest("add Belém Tower to my trip")
+			target := uuid.New()
+			if bound {
+				req.TripId = proto.String(target.String())
+			}
+			m.routeWith(&meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: target}})
+			evs, err := m.stream(t, req)
+			require.NoError(t, err)
+			require.Equal(t, tripEditEvents, eventTypes(evs))
+			require.Equal(t, "I couldn't work that change out. Nothing was changed.", evs[0].GetMessage())
+			p := evs[0].GetTripEdit()
+			require.Equal(t, target.String(), p.GetTripId())
+			require.Equal(t, p.GetPriorVersion(), p.GetAppliedVersion())
+			require.Empty(t, p.GetSummary())
+			require.Nil(t, p.GetTrip())
+			require.Zero(t, m.quota.count(), "no search unit")
+			require.Zero(t, m.svc.pipelineRuns())
+			m.releasedNotClaimed(t)
+		})
+	}
+}
+
+// The trip rides on a trip_edit only for its owner, hydrated the way GetTrip
+// hydrates it; a co-planner gets the id and the summary.
+func TestRoutedTripEditCarriesTheTripOnlyForItsOwner(t *testing.T) {
+	presenter := func(calls *int) TripPresenter {
+		return func(_ context.Context, tr *trip.Trip) *tripv1.TripDraft {
+			*calls++
+			return &tripv1.TripDraft{Id: tr.ID.String(), Title: "hydrated " + tr.Title}
+		}
+	}
+	t.Run("owner", func(t *testing.T) {
+		calls := 0
+		m := newMeterHarness(t, &meterEditor{}, &countingQuota{}, true)
+		m.editor.res = writtenEdit(m.userID)
+		m.h = m.h.WithTripPresenter(presenter(&calls))
+		m.routeWith(&meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: m.editor.res.TripID}})
+		evs, err := m.stream(t, capableRequest("add Belém Tower to my trip"))
+		require.NoError(t, err)
+		require.Equal(t, tripEditEvents, eventTypes(evs))
+		require.Equal(t, "hydrated Lisbon · 3 days", evs[0].GetTripEdit().GetTrip().GetTitle())
+		require.Equal(t, 1, calls)
+	})
+	t.Run("co-planner", func(t *testing.T) {
+		calls := 0
+		m := newMeterHarness(t, &meterEditor{res: writtenEdit(uuid.New())}, &countingQuota{}, true)
+		m.h = m.h.WithTripPresenter(presenter(&calls))
+		m.routeWith(&meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: m.editor.res.TripID}})
+		evs, err := m.stream(t, capableRequest("add Belém Tower to our trip"))
+		require.NoError(t, err)
+		require.Equal(t, tripEditEvents, eventTypes(evs))
+		p := evs[0].GetTripEdit()
+		require.Nil(t, p.GetTrip(), "a co-planner never gets the owner's trip")
+		require.Equal(t, m.editor.res.TripID.String(), p.GetTripId())
+		require.Equal(t, "Added Belém Tower to day 2.", p.GetSummary())
+		require.Zero(t, calls, "the presenter runs only past the owner gate")
+	})
+	t.Run("without a presenter the owner gets the bare trip", func(t *testing.T) {
+		m := newMeterHarness(t, &meterEditor{}, &countingQuota{}, true)
+		m.editor.res = writtenEdit(m.userID)
+		m.routeWith(&meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: m.editor.res.TripID}})
+		evs, err := m.stream(t, capableRequest("add Belém Tower to my trip"))
+		require.NoError(t, err)
+		require.Equal(t, "Lisbon · 3 days", evs[0].GetTripEdit().GetTrip().GetTitle())
+	})
+}
+
+// A re-send with the same request_id replays what the first reply said:
+// the same trip_edit on the wire.
+func TestRoutedReplayIsTheSameTripEdit(t *testing.T) {
+	m := newMeterHarness(t, &meterEditor{}, &countingQuota{}, true)
+	first := writtenEdit(m.userID)
+	first.ChangedStopIDs = []uuid.UUID{uuid.New()}
+	first.Skipped = []string{"Alfama"}
+	first.Unresolved = []tripaction.Unresolved{{Query: "unicorn bar", City: "Lisbon", Day: 2}}
+	m.editor.res = first
+	m.routeWith(&meterRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: first.TripID}})
+	req := capableRequest("add Belém Tower to my trip")
+	req.RequestId = proto.String("r1")
+	a, err := m.stream(t, req)
+	require.NoError(t, err)
+
+	replay := *first
+	replay.Replayed = true
+	m.editor.mu.Lock()
+	m.editor.res = &replay
+	m.editor.mu.Unlock()
+	b, err := m.stream(t, req)
+	require.NoError(t, err)
+
+	require.Equal(t, tripEditEvents, eventTypes(a))
+	require.Equal(t, eventTypes(a), eventTypes(b))
+	require.Equal(t, a[0].GetMessage(), b[0].GetMessage())
+	require.True(t, proto.Equal(a[0].GetTripEdit(), b[0].GetTripEdit()), "the replay is the first reply")
+	require.Zero(t, m.quota.count())
 }

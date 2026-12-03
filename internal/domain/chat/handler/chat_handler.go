@@ -53,6 +53,18 @@ type ChatHandler struct {
 	tripActions TripActions
 	proposals   TripProposals
 	taste       preference.POIScorer
+	presentTrip TripPresenter
+}
+
+// TripPresenter is a trip as the trip API returns it to its owner: stops
+// hydrated with their places, checks and pictures (trip.Handler.PresentTrip).
+type TripPresenter func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft
+
+// WithTripPresenter hydrates the trip a trip_edit carries to its owner. Nil
+// (the default) sends the bare mapped trip.
+func (h *ChatHandler) WithTripPresenter(p TripPresenter) *ChatHandler {
+	h.presentTrip = p
+	return h
 }
 
 // AttributionIssuer persists the exact traces emitted to an authenticated user.
@@ -801,7 +813,12 @@ func (h *ChatHandler) mapEventToProto(ctx context.Context, event locitypes.Strea
 		if !decodeData(event.Data, &r) {
 			return nil, fmt.Errorf("trip edit event %q: undecodable data", event.EventID)
 		}
-		resp.Payload = &chatv1.StreamEvent_TripEdit{TripEdit: tripaction.EditToProto(&r, userID)}
+		p := tripaction.EditToProto(&r, userID)
+		// EditToProto set the trip only for its owner; only then is it hydrated.
+		if p.Trip != nil && h.presentTrip != nil {
+			p.Trip = h.presentTrip(ctx, r.Trip)
+		}
+		resp.Payload = &chatv1.StreamEvent_TripEdit{TripEdit: p}
 
 	case locitypes.EventTypeTripPick:
 		var picks []trip.TripSummary

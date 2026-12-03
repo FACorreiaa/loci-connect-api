@@ -140,3 +140,24 @@ func TestStopFromProtoTakesAWholePinOrNone(t *testing.T) {
 	require.Equal(t, "Rua Augusta 1", back.GetAddress())
 	require.Nil(t, StopToProto(half).Latitude)
 }
+
+// PresentTrip is the owner's response path for a trip handed out elsewhere
+// (a chat trip_edit): the same hydration GetTrip and the editor RPCs give.
+func TestPresentTripHydratesForTheOwner(t *testing.T) {
+	belem := uuid.New()
+	lookup := &fakePlaceLookup{places: map[uuid.UUID]*locitypes.POIDetailedInfo{
+		belem: {ID: belem, Name: "Belém Tower", Latitude: 38.6916, Longitude: -9.2160},
+	}}
+	h := NewHandler(nil, "", nil, nil).WithPlaces(lookup)
+	tr := &Trip{ID: uuid.New(), UserID: uuid.New(), Title: "Lisbon", Days: []TripDay{{
+		ID: uuid.New(), DayNumber: 1, Stops: []TripStop{{ID: uuid.New(), POIID: belem.String(), Name: "Belém Tower"}},
+	}}}
+
+	p := h.PresentTrip(context.Background(), tr)
+
+	require.Equal(t, tr.ID.String(), p.GetId())
+	require.Equal(t, tripv1.TripRole_TRIP_ROLE_OWNER, p.GetViewerRole())
+	poi := p.GetDays()[0].GetStops()[0].GetPoi()
+	require.NotNil(t, poi, "the stop carries its place, as GetTrip's does")
+	require.InDelta(t, 38.6916, poi.GetLatitude(), 1e-6)
+}

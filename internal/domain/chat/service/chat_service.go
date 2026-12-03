@@ -124,6 +124,11 @@ type ServiceImpl struct {
 	// bound to a trip with changes to it (dates, hotels, re-plan, flights)
 	// instead of a search.
 	tripEditor TripEditor
+	// tripRouter and tripEdit route the turns of clients that render
+	// trip_edit and trip_pick (SetTripRouter, SetTripEdit). Without a router,
+	// or with routing off, every bound turn is answered as cards.
+	tripRouter TripRouter
+	tripEdit   TripEditConfig
 	// Optional, attached with SetHotelCompare: a message with hotel listing
 	// links in it is answered with a comparison report instead of a plan.
 	hotelCompare HotelComparer

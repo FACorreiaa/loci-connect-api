@@ -33,6 +33,16 @@ func (h *Handler) respond(ctx context.Context, t *Trip) *tripv1.TripDraft {
 	return h.respondAll(ctx, []*Trip{t})[0]
 }
 
+// PresentTrip is t as GetTrip returns it to its owner, minus the members and
+// fix offers: stops hydrated with their places, checks and pictures. For a
+// caller outside this package that hands the owner their trip (a chat
+// trip_edit); it does no access check of its own.
+func (h *Handler) PresentTrip(ctx context.Context, t *Trip) *tripv1.TripDraft {
+	p := h.respond(ctx, t)
+	p.ViewerRole = tripv1.TripRole_TRIP_ROLE_OWNER
+	return p
+}
+
 // respondAll maps a page of trips. Pictures are looked up once for the whole
 // page rather than once per trip.
 func (h *Handler) respondAll(ctx context.Context, trips []*Trip) []*tripv1.TripDraft {
