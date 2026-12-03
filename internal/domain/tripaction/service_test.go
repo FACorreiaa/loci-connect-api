@@ -113,6 +113,10 @@ func (f *fakePlans) MoveStop(_ context.Context, _, _ uuid.UUID, base int64, _, _
 	return f.bump(base, fmt.Sprintf("move_stop:%d", to))
 }
 
+func (f *fakePlans) EditStops(_ context.Context, _, _ uuid.UUID, base int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error) {
+	return f.bump(base, fmt.Sprintf("edit_stops:%s:%d", meta.Source, len(ops)))
+}
+
 func (f *fakePlans) FlightLinks(q flights.Query) ([]flights.Link, error) {
 	return flights.DeepLinks{}.Links(q), nil
 }

@@ -45,6 +45,7 @@ type Plans interface {
 	RemoveStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID uuid.UUID) (*trip.Trip, error)
 	ReplaceStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID uuid.UUID, replacement trip.TripStop) (*trip.Trip, error)
 	MoveStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID, toDayID uuid.UUID, toIndex int) (*trip.Trip, error)
+	EditStops(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error)
 	FlightLinks(q flights.Query) ([]flights.Link, error)
 }
 
