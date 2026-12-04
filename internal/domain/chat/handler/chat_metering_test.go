@@ -733,8 +733,13 @@ func TestRoutedEditFailureIsAnEditReply(t *testing.T) {
 // hydrates it; a co-planner gets the id and the summary.
 func TestRoutedTripEditCarriesTheTripOnlyForItsOwner(t *testing.T) {
 	presenter := func(calls *int) TripPresenter {
-		return func(_ context.Context, tr *trip.Trip) *tripv1.TripDraft {
+		// Like trip.Handler.PresentTrip, it refuses a viewer who is not the
+		// owner, so the owner case shows the handler passes the right one.
+		return func(_ context.Context, viewer uuid.UUID, tr *trip.Trip) *tripv1.TripDraft {
 			*calls++
+			if viewer != tr.UserID {
+				return nil
+			}
 			return &tripv1.TripDraft{Id: tr.ID.String(), Title: "hydrated " + tr.Title}
 		}
 	}

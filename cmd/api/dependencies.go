@@ -703,8 +703,8 @@ func (d *Dependencies) initAssistant(members assistant.TripResolver, friends ass
 			// calls an ask).
 			Edits: edits, TripEditEnabled: envFlag("ASSISTANT_TRIP_EDIT_ENABLED", false),
 			// Read at call time: d.TripHandler gains options after this.
-			PresentTrip: func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft {
-				return d.TripHandler.PresentTrip(ctx, t)
+			PresentTrip: func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft {
+				return d.TripHandler.PresentTrip(ctx, viewer, t)
 			},
 		},
 	}
@@ -1338,8 +1338,8 @@ func (d *Dependencies) initHandlers() error {
 			}
 			d.ChatHandler = d.ChatHandler.WithTripActions(tripActions).WithTripProposals(tripActions).
 				// Read at call time: d.TripHandler gains options after this.
-				WithTripPresenter(func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft {
-					return d.TripHandler.PresentTrip(ctx, t)
+				WithTripPresenter(func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft {
+					return d.TripHandler.PresentTrip(ctx, viewer, t)
 				})
 			if checkerOffers != nil {
 				d.TripHandler = d.TripHandler.WithStopFixes(tripActions)

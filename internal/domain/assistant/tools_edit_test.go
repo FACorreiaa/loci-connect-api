@@ -180,7 +180,12 @@ func TestEditTripAppliesAndEmits(t *testing.T) {
 		Unresolved: []tripaction.Unresolved{{Query: "Jerónimos cloister cafe", City: "Lisbon"}},
 	}
 	hydrated := &tripv1.TripDraft{Title: "hydrated"}
-	f.svc.d.Sources.PresentTrip = func(context.Context, *trip.Trip) *tripv1.TripDraft { return hydrated }
+	f.svc.d.Sources.PresentTrip = func(_ context.Context, viewer uuid.UUID, tr *trip.Trip) *tripv1.TripDraft {
+		if viewer != tr.UserID {
+			return nil
+		}
+		return hydrated
+	}
 	f.svc = NewService(f.svc.d)
 
 	text := "add Pastéis de Belém, MAAT, the Belém Tower and Jerónimos cloister cafe to my Lisbon trip"

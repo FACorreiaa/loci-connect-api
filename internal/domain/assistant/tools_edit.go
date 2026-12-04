@@ -50,7 +50,8 @@ type TripEditor interface {
 
 // TripPresenter is a trip as the trip API returns it to its owner: stops
 // hydrated with their places, checks and pictures (trip.Handler.PresentTrip).
-type TripPresenter func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft
+// Nil when viewer is not the trip's owner.
+type TripPresenter func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft
 
 // askKey carries the ask's own text and capabilities to its tools, set once in
 // Ask, so a tool never takes either from the model.
@@ -185,9 +186,10 @@ func (s Sources) editTrip(ctx context.Context, userID uuid.UUID, input json.RawM
 		return offer{reply: editReply(res)}, nil
 	}
 	payload := tripaction.EditToProto(res, userID)
-	// EditToProto set the trip only for its owner; only then is it hydrated.
+	// EditToProto set the trip only for its owner; only then is it
+	// hydrated, and the presenter checks the owner again.
 	if payload.Trip != nil && s.PresentTrip != nil {
-		payload.Trip = s.PresentTrip(ctx, res.Trip)
+		payload.Trip = s.PresentTrip(ctx, userID, res.Trip)
 	}
 	return offer{
 		reply: editReply(res),

@@ -36,8 +36,12 @@ func (h *Handler) respond(ctx context.Context, t *Trip) *tripv1.TripDraft {
 // PresentTrip is t as GetTrip returns it to its owner, minus the members and
 // fix offers: stops hydrated with their places, checks and pictures. For a
 // caller outside this package that hands the owner their trip (a chat
-// trip_edit); it does no access check of its own.
-func (h *Handler) PresentTrip(ctx context.Context, t *Trip) *tripv1.TripDraft {
+// trip_edit). It checks for itself that viewer owns t, so a caller's own gate
+// is never the only one: for anyone else, or no trip, it is nil.
+func (h *Handler) PresentTrip(ctx context.Context, viewer uuid.UUID, t *Trip) *tripv1.TripDraft {
+	if t == nil || viewer == uuid.Nil || t.UserID != viewer {
+		return nil
+	}
 	p := h.respond(ctx, t)
 	p.ViewerRole = tripv1.TripRole_TRIP_ROLE_OWNER
 	return p
