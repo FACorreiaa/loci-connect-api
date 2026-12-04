@@ -264,12 +264,19 @@ func TestNamedPlaceNeedsItsName(t *testing.T) {
 			require.Equal(t, "Belém Tower", a.plans.edits[0].ops[0].Stop.Name)
 		})
 	}
-	t.Run("a kind of place takes the first result", func(t *testing.T) {
+	t.Run("a kind of place takes the first result that holds the ask", func(t *testing.T) {
 		a := newApplyFixture(t, addsReply(t, false, "a rooftop bar"), nil, nil)
-		a.finder.found["a rooftop bar"] = places("Park Bar", "Topo Chiado")
+		a.finder.found["a rooftop bar"] = places("Park Rooftop Bar", "Topo Rooftop Bar")
 		a.edit(t)
 		require.Len(t, a.plans.edits, 1)
-		require.Equal(t, "Park Bar", a.plans.edits[0].ops[0].Stop.Name)
+		require.Equal(t, "Park Rooftop Bar", a.plans.edits[0].ops[0].Stop.Name)
+	})
+	t.Run("a first result that does not hold the ask is not written", func(t *testing.T) {
+		a := newApplyFixture(t, addsReply(t, false, "a rooftop bar"), nil, nil)
+		a.finder.found["a rooftop bar"] = places("Park Bar", "Topo Chiado")
+		res := a.edit(t)
+		require.Empty(t, a.plans.edits, "a guess is a card (TestLooseAddIsACard)")
+		require.Len(t, res.Proposals, 1)
 	})
 }
 

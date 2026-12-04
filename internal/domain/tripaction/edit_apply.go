@@ -40,13 +40,15 @@ const (
 // it, and a line saying what it does. onDay is the day a new stop lands on
 // (an add's day, a replaced stop's day). unsure: the stop it names was not
 // matched surely enough to change without a confirm, so it is only ever a
-// card.
+// card. kept is the name of the locked stop it would change: set, the edit
+// is a card and the turn says the stop was kept.
 type stopEdit struct {
 	a       Action
 	op      trip.StopOp
 	summary string
 	onDay   uuid.UUID
 	unsure  bool
+	kept    string
 }
 
 // editTarget is a stop edit on its way to being resolved.
@@ -58,14 +60,19 @@ type editTarget struct {
 	cities  []string       // where to look the place up (add, replace)
 	place   *trip.TripStop // the place found
 	city    string         // the city it was found in
-	unsure  bool           // stop matched loosely or ambiguously (see editStop)
+	unsure  bool           // stop matched loosely or ambiguously (see editStop), or locked
+	locked  bool           // the stop is locked, so the edit is only ever a card
+	loose   bool           // the place is a guess, not what was asked for (see findIn)
 	missing *Unresolved    // what it names that is not there; set, it is left out
 }
 
-// foundPlace is a lookup's outcome: the place, and the city it was found in.
+// foundPlace is a lookup's outcome: the place, the city it was found in, and
+// whether it is only a guess (see findIn). It is kept for a retry, so a guess
+// stays a guess on the reloaded trip.
 type foundPlace struct {
 	place *trip.TripStop
 	city  string
+	loose bool
 }
 
 // editPlan is what an edit turn will do, decided before anything is written.
@@ -75,6 +82,7 @@ type editPlan struct {
 	otherCards []Proposal // unsaved: every other kind
 	skipped    []string   // places already on the trip
 	dropped    []string   // lines naming edits another edit of the turn overruled
+	kept       []string   // lines naming locked stops an edit would have changed
 	unresolved []Unresolved
 	// stops are the turn's edit-mode stop edits, and found their places by
 	// index in stops: looked up once a turn, so a retry places the edits on
@@ -95,11 +103,12 @@ func (p *editPlan) cards() []Proposal {
 
 // summary says what the turn wrote and what it left alone.
 func (p *editPlan) summary() string {
-	lines := make([]string, 0, len(p.edits)+len(p.dropped)+len(p.skipped))
+	lines := make([]string, 0, len(p.edits)+len(p.dropped)+len(p.kept)+len(p.skipped))
 	for _, e := range p.edits {
 		lines = append(lines, e.summary)
 	}
 	lines = append(lines, p.dropped...)
+	lines = append(lines, p.kept...)
 	for _, name := range p.skipped {
 		lines = append(lines, name+" is already on the trip.")
 	}
@@ -138,8 +147,13 @@ func (s *Service) planEdit(ctx context.Context, req EditRequest, t *trip.Trip, o
 // looked up the first time only; a second call, on a reloaded trip, reuses
 // what was found, except a place found in a city the edit no longer looks
 // in (another writer moved its day to another city): that is unresolved.
+//
+// When the turn may write (the owner, with AutoApply), two more things are
+// only ever cards: an edit of a locked stop, and a place that is only a
+// guess at what was asked for.
 func (s *Service) placeStops(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, p *editPlan) {
-	targets := editTargets(t, p.stops)
+	writes := req.AutoApply && owner
+	targets := editTargets(t, p.stops, writes)
 	if p.found == nil {
 		p.found = make([]foundPlace, len(p.stops))
 		s.findPlaces(ctx, targets, p.found, req.StrictNames)
@@ -149,17 +163,20 @@ func (s *Service) placeStops(ctx context.Context, req EditRequest, t *trip.Trip,
 		if f.place != nil && !slices.ContainsFunc(targets[i].cities, func(c string) bool { return strings.EqualFold(c, f.city) }) {
 			f = foundPlace{}
 		}
-		targets[i].place, targets[i].city = f.place, f.city
+		targets[i].place, targets[i].city, targets[i].loose = f.place, f.city, f.loose && writes
 	}
 	r := placeEdits(t, targets)
-	p.edits, p.skipped, p.dropped, p.unresolved = nil, r.skipped, nil, r.unresolved
+	p.edits, p.skipped, p.dropped, p.kept, p.unresolved = nil, r.skipped, nil, nil, r.unresolved
 	confirm := r.edits
-	if req.AutoApply && owner {
+	if writes {
 		// Only a turn that writes says what it overruled; a card turn
 		// simply offers no card for the losing edit.
 		p.dropped = r.dropped
 		confirm = nil
 		for _, e := range r.edits {
+			if e.kept != "" {
+				p.kept = append(p.kept, "Kept "+e.kept+": it's locked.")
+			}
 			if e.unsure {
 				confirm = append(confirm, e)
 			} else {
@@ -235,8 +252,9 @@ func (s *Service) stopCards(ctx context.Context, userID uuid.UUID, t *trip.Trip,
 // editTargets finds the day and stop each edit names, and the cities its
 // place is looked up in: the named day's city, else the add's own city,
 // else every trip city in order. A stop or day the trip does not have, or
-// an add on a trip with no days, is missing.
-func editTargets(t *trip.Trip, actions []Action) []editTarget {
+// an add on a trip with no days, is missing. With guardLocks, a locked stop
+// is unsure however surely it matched, so its edit is only ever a card.
+func editTargets(t *trip.Trip, actions []Action, guardLocks bool) []editTarget {
 	out := make([]editTarget, 0, len(actions))
 	for i, a := range actions {
 		e := editTarget{a: a, at: i}
@@ -265,6 +283,9 @@ func editTargets(t *trip.Trip, actions []Action) []editTarget {
 			if e.stop, e.unsure = editStop(t, e.day, a.StopName); e.stop == nil {
 				e.missing = &Unresolved{Query: a.StopName, City: cityOf(t, e.day), Day: a.Day}
 				break
+			}
+			if guardLocks && e.stop.Locked {
+				e.unsure, e.locked = true, true
 			}
 			if a.Kind == KindReplaceStop {
 				_, on := trip.FindStop(t, e.stop.ID)
@@ -384,8 +405,7 @@ func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []
 			continue
 		}
 		g.Go(func() error {
-			place, city := s.findPlace(ctx, e.a, e.cities, strict)
-			found[e.at] = foundPlace{place: place, city: city}
+			found[e.at] = s.findPlace(ctx, e.a, e.cities, strict)
 			return nil
 		})
 	}
@@ -395,39 +415,48 @@ func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []
 // findPlace looks a's place up in each city in turn, within one
 // lookupTimeout; the first city whose results hold the place wins. strict
 // is EditRequest.StrictNames.
-func (s *Service) findPlace(ctx context.Context, a Action, cities []string, strict bool) (*trip.TripStop, string) {
+func (s *Service) findPlace(ctx context.Context, a Action, cities []string, strict bool) foundPlace {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	for _, city := range cities {
 		if ctx.Err() != nil {
 			break
 		}
-		if stop := s.findIn(ctx, a, city, strict); stop != nil {
-			return stop, city
+		if stop, loose := s.findIn(ctx, a, city, strict); stop != nil {
+			return foundPlace{place: stop, city: city, loose: loose}
 		}
 	}
-	return nil, ""
+	return foundPlace{}
 }
 
-// findIn is the stored place in city that a asks for. A named place must be
-// found by its name (pickNamed); a kind of place takes the best result
-// (pickSpot); with strict, any place only by exactly its name (pickExact). Names
-// are compared folded.
-func (s *Service) findIn(ctx context.Context, a Action, city string, strict bool) *trip.TripStop {
+// findIn is the stored place in city that a asks for, and whether it is only
+// a guess. A named place must be found by its name (pickNamed); with strict,
+// any place only by exactly its name (pickExact). A kind of place ("named"
+// false, or left out by the model) takes the best result (pickSpot), which
+// may be nothing like the ask: the semantic lane always has a nearest place.
+// So that pick is sure only when its name holds every word asked for ("a
+// rooftop bar" in "Park Rooftop Bar"), else the first result that does is;
+// failing both, the pick is loose ("Colosseum" finding a Lisbon museum), and
+// a loose place is never written without a confirm. Names are compared
+// folded.
+func (s *Service) findIn(ctx context.Context, a Action, city string, strict bool) (*trip.TripStop, bool) {
 	if city == "" {
-		return nil
+		return nil, false
 	}
 	found, err := s.d.Finder.FindPOIsInCity(ctx, a.PlaceQuery, city)
 	if err != nil {
 		s.d.Logger.WarnContext(ctx, "trip edit: place lookup failed",
 			slog.String("query", a.PlaceQuery), slog.String("city", city), slog.Any("error", err))
-		return nil
+		return nil, false
 	}
 	names := make([]string, len(found))
 	for i := range found {
 		names[i] = found[i].Name
 	}
-	var i int
+	var (
+		i     int
+		loose bool
+	)
 	switch {
 	case strict:
 		// Named or not: a strict lookup never takes a best guess.
@@ -435,15 +464,23 @@ func (s *Service) findIn(ctx context.Context, a Action, city string, strict bool
 	case a.Named:
 		i = pickNamed(a.PlaceQuery, names)
 	default:
+		want := FoldName(a.PlaceQuery)
 		for j := range names {
 			names[j] = FoldName(names[j])
 		}
-		i = pickSpot(FoldName(a.PlaceQuery), names)
+		i = pickSpot(want, names)
+		if i >= 0 && !holdsEveryWord(names[i], want) {
+			if j := slices.IndexFunc(names, func(n string) bool { return holdsEveryWord(n, want) }); j >= 0 {
+				i = j
+			} else {
+				loose = true
+			}
+		}
 	}
 	if i < 0 {
-		return nil
+		return nil, false
 	}
-	return placeStop(found[i])
+	return placeStop(found[i]), loose
 }
 
 // placed is what placeEdits decided.
@@ -465,7 +502,7 @@ type placed struct {
 func editPasses(targets []editTarget) []func(*editTarget) bool {
 	swapping := map[uuid.UUID]bool{}
 	for _, e := range targets {
-		if e.a.Kind == KindReplaceStop && e.missing == nil && !e.unsure && e.place != nil {
+		if e.a.Kind == KindReplaceStop && e.missing == nil && !e.unsure && !e.loose && e.place != nil {
 			swapping[e.stop.ID] = true
 		}
 	}
@@ -565,6 +602,13 @@ func (b *editBatch) onTripExcept(leaving map[uuid.UUID]bool) {
 	}
 }
 
+// guessFits reports whether a loose place can be offered: not already on
+// the trip or written by the batch. A guess that is there was never what was
+// asked for, so it is not named in skipped.
+func (b *editBatch) guessFits(place *trip.TripStop) bool {
+	return !b.adding.holds(place) && !b.onTrip.holds(place)
+}
+
 // fresh reports whether place may be written: not already written by the
 // batch, and not on the trip (then it is named in skipped, once).
 func (b *editBatch) fresh(place *trip.TripStop) bool {
@@ -580,23 +624,26 @@ func (b *editBatch) fresh(place *trip.TripStop) bool {
 }
 
 // stale reports whether e is a card for a stop the batch surely changes,
-// or for swapping in a place the batch writes.
+// or for adding or swapping in a place the batch writes.
 func (b *editBatch) stale(e *stopEdit) bool {
-	return e.unsure && (b.touched[e.op.StopID] != "" || (e.op.Kind == trip.StopReplace && b.adding.holds(&e.op.Stop)))
+	brings := e.op.Kind == trip.StopReplace || e.op.Kind == trip.StopAdd
+	return e.unsure && (b.touched[e.op.StopID] != "" || (brings && b.adding.holds(&e.op.Stop)))
 }
 
 // change decides a remove, replace or move. A replace whose place was not
 // found, or a move whose day is gone, is missing. A sure edit of a stop the
-// batch already changes another way is named in dropped.
+// batch already changes another way is named in dropped. A replace with a
+// loose place is unsure, as is any edit of a locked stop.
 func (b *editBatch) change(e *editTarget) *stopEdit {
 	id := e.stop.ID
+	unsure := e.unsure || (e.a.Kind == KindReplaceStop && e.loose)
 	if won := b.touched[id]; won != "" {
-		if !e.unsure && won != e.a.Kind {
+		if !unsure && won != e.a.Kind {
 			b.dropped = append(b.dropped, e.stop.Name+" is "+doneAs[won]+", not "+doneAs[e.a.Kind]+".")
 		}
 		return nil
 	}
-	if e.unsure && b.carded[id] {
+	if unsure && b.carded[id] {
 		return nil
 	}
 	a := e.a
@@ -607,11 +654,11 @@ func (b *editBatch) change(e *editTarget) *stopEdit {
 	case KindRemoveStop:
 		op.Kind = trip.StopRemove
 	case KindReplaceStop:
-		if e.place == nil {
+		if e.place == nil || (e.loose && !b.guessFits(e.place)) {
 			e.missing = e.placeMissing(oneCity(e.cities))
 			return nil
 		}
-		if !b.fresh(e.place) {
+		if !e.loose && !b.fresh(e.place) {
 			return nil
 		}
 		_, on := trip.FindStop(b.t, id)
@@ -633,7 +680,11 @@ func (b *editBatch) change(e *editTarget) *stopEdit {
 	if err != nil {
 		return nil
 	}
-	if e.unsure {
+	var kept string
+	if e.locked {
+		kept, summary = e.stop.Name, summary+" It's locked."
+	}
+	if unsure {
 		b.carded[id] = true
 	} else {
 		b.touched[id] = a.Kind
@@ -641,17 +692,19 @@ func (b *editBatch) change(e *editTarget) *stopEdit {
 			b.adding.add(e.place)
 		}
 	}
-	return &stopEdit{a: a, op: op, summary: summary, onDay: onDay, unsure: e.unsure}
+	return &stopEdit{a: a, op: op, summary: summary, onDay: onDay, unsure: unsure, kept: kept}
 }
 
 // add decides an add, placing a day-less one. A place not found, or with
-// no day to go on, is missing.
+// no day to go on, is missing. An add of a loose place is a card: like any
+// unsure edit it reserves neither its place nor a day's room, and a guess
+// already on the trip is missing rather than skipped.
 func (b *editBatch) add(e *editTarget) *stopEdit {
-	if e.place == nil {
+	if e.place == nil || (e.loose && !b.guessFits(e.place)) {
 		e.missing = e.placeMissing(oneCity(e.cities))
 		return nil
 	}
-	if !b.fresh(e.place) {
+	if !e.loose && !b.fresh(e.place) {
 		return nil
 	}
 	day := e.day
@@ -671,9 +724,12 @@ func (b *editBatch) add(e *editTarget) *stopEdit {
 	if err != nil {
 		return nil
 	}
+	op := trip.StopOp{Kind: trip.StopAdd, DayID: day.ID, Stop: *e.place}
+	if e.loose {
+		return &stopEdit{a: a, op: op, summary: summary, onDay: day.ID, unsure: true}
+	}
 	b.pending[day.ID]++
 	b.adding.add(e.place)
-	op := trip.StopOp{Kind: trip.StopAdd, DayID: day.ID, Stop: *e.place}
 	return &stopEdit{a: a, op: op, summary: summary, onDay: day.ID}
 }
 

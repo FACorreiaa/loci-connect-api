@@ -82,3 +82,24 @@ func pickExact(query string, names []string) int {
 func holdsWords(got, want string) bool {
 	return want != "" && strings.Contains(" "+got+" ", " "+want+" ")
 }
+
+// holdsEveryWord reports whether the folded name got holds each word of the
+// folded ask want as a whole word, articles aside: "a rooftop bar" is in
+// "park rooftop bar", "colosseum" is not in "museu nacional do azulejo". An
+// ask of articles only holds nothing.
+func holdsEveryWord(got, want string) bool {
+	n := 0
+	for _, w := range strings.Fields(want) {
+		if articles[w] {
+			continue
+		}
+		if !holdsWords(got, w) {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// articles are the words holdsEveryWord does not ask a name to hold.
+var articles = map[string]bool{"a": true, "an": true, "the": true}
