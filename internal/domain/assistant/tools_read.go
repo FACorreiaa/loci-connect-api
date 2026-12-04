@@ -79,6 +79,14 @@ type Sources struct {
 	Proposals  TripProposer
 	Favourites FavouriteWriter
 	ListItems  ListWriter
+
+	// Edits adds the stops a caller typed to their own trip, through edit_trip,
+	// when TripEditEnabled (ASSISTANT_TRIP_EDIT_ENABLED) is on and the client
+	// renders trip_edited. PresentTrip hydrates the trip that event carries to
+	// its owner; nil sends it as bare mapped.
+	Edits           TripEditor
+	TripEditEnabled bool
+	PresentTrip     TripPresenter
 }
 
 // modelError is a failure worth telling the model, in words it can act on. Any
@@ -99,6 +107,9 @@ type tool struct {
 	offers bool
 	// timeout zero gets Limits.Tool.
 	timeout time.Duration
+	// tripEdit marks a tool listed only for a client that renders
+	// trip_edited; for any other the model is never offered it.
+	tripEdit bool
 }
 
 func objectProp(kind, description string) map[string]any {

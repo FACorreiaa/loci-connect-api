@@ -682,7 +682,7 @@ func (d *Dependencies) initIntegrations() {
 // Both of its provider links are Anthropic, direct: tools need it, and the answer
 // without tools stays on it, never the chat chain, because these prompts carry a
 // person's trips and free endpoints may log them.
-func (d *Dependencies) initAssistant(members assistant.TripResolver, friends assistant.FriendLister, mem assistant.MemoryReader, proposals assistant.TripProposer) error {
+func (d *Dependencies) initAssistant(members assistant.TripResolver, friends assistant.FriendLister, mem assistant.MemoryReader, proposals assistant.TripProposer, edits assistant.TripEditor) error {
 	if !d.Config.Assistant.Enabled {
 		return nil
 	}
@@ -693,6 +693,14 @@ func (d *Dependencies) initAssistant(members assistant.TripResolver, friends ass
 			Trips: d.TripRepo, Members: members, Lists: d.ListSvc, POIs: d.POISvc,
 			Memory: mem, Friends: friends, Visits: d.TravelHistoryRepo, Activity: d.RecentsSvc,
 			Proposals: proposals, Favourites: d.POISvc, ListItems: d.ListSvc,
+			// ASSISTANT_TRIP_EDIT_ENABLED (default off) adds edit_trip, for clients
+			// that render trip_edited: it adds places the caller typed to their
+			// own trip, one edit unit an ask.
+			Edits: edits, TripEditEnabled: envFlag("ASSISTANT_TRIP_EDIT_ENABLED", false),
+			// Read at call time: d.TripHandler gains options after this.
+			PresentTrip: func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft {
+				return d.TripHandler.PresentTrip(ctx, t)
+			},
 		},
 	}
 	if d.hotelCompare != nil {
@@ -1260,6 +1268,7 @@ func (d *Dependencies) initHandlers() error {
 		// Planning together: a trip's members see the same proposals, suggest
 		// stop edits, react, and the owner applies.
 		var assistantProposals assistant.TripProposer
+		var assistantEdits assistant.TripEditor
 		if chatImpl, ok := d.ChatService.(*chatservice.ServiceImpl); ok {
 			// A follow-up in a session that already has a trip keeps it
 			// rather than saving another.
@@ -1330,14 +1339,14 @@ func (d *Dependencies) initHandlers() error {
 				d.TripHandler = d.TripHandler.WithStopFixes(tripActions)
 				d.Logger.Info("stop checks: offering moves for shut stops")
 			}
-			assistantProposals = tripActions
+			assistantProposals, assistantEdits = tripActions, tripActions
 			// Telegram gets the same proposals as buttons. The bridge was built
 			// earlier (initMessaging); WithTripPlanner attaches to it in place.
 			if d.Messaging != nil {
 				d.Messaging.WithTripPlanner(tripcards.New(d.ChatService, trip.NewSessionTrips(d.DB.Pool, d.Logger), tripActions, d.Logger))
 			}
 		}
-		if err := d.initAssistant(trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc), socialdomain.NewRepository(d.DB.Pool), memorySvc, assistantProposals); err != nil {
+		if err := d.initAssistant(trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc), socialdomain.NewRepository(d.DB.Pool), memorySvc, assistantProposals, assistantEdits); err != nil {
 			return fmt.Errorf("assistant: %w", err)
 		}
 	}

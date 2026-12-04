@@ -3,7 +3,8 @@
 //
 // It owns a small tool loop on Anthropic directly. The tools read the caller's
 // own data or put a card in front of them; none of them writes, and only the
-// caller confirming a card does. If the tool loop cannot answer, one more call to
+// caller confirming a card does. The one exception is edit_trip (tools_edit.go),
+// which adds places the caller typed to their own trip. If the tool loop cannot answer, one more call to
 // Anthropic answers from a snapshot, without tools, and says it can change
 // nothing. The chat chain is never used here, because its free endpoints may log
 // prompts and these prompts carry a person's trips.
@@ -164,6 +165,7 @@ func NewService(d Deps) *Service {
 	}
 	tools := append(readTools(d.Sources), proposeTools(d.Sources, d.Store, d.Now)...)
 	tools = append(tools, searchWebTools(d.Model, d.WebSearch, d.Now)...)
+	tools = append(tools, editTools(d.Sources)...)
 	byName := make(map[string]tool, len(tools))
 	for _, t := range tools {
 		byName[t.def.Name] = t
@@ -188,6 +190,8 @@ func (s *Service) Ask(ctx context.Context, userID uuid.UUID, req *assistantv1.As
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	// The ask's own text and capabilities, for the tools that need them.
+	ctx, in := withAsk(ctx, req)
 
 	now := s.d.Now()
 	day := now.UTC().Truncate(24 * time.Hour)
@@ -224,7 +228,7 @@ func (s *Service) Ask(ctx context.Context, userID uuid.UUID, req *assistantv1.As
 
 	ask := &askRun{
 		s: s, ctx: ctx, userID: userID, req: req, emit: emit, day: day, now: now,
-		history: history, statuses: map[string]bool{},
+		history: history, statuses: map[string]bool{}, tripEdit: in.tripEdit,
 	}
 	outcome := ask.answer()
 	if outcome.gone != nil {
@@ -288,6 +292,8 @@ type askRun struct {
 	emit     Emit
 	day, now time.Time
 	history  []Turn
+	// tripEdit: the client renders trip_edited, so edit_trip is listed.
+	tripEdit bool
 
 	said     strings.Builder
 	spend    Spend
@@ -359,7 +365,9 @@ func (a *askRun) loop() outcome {
 
 	defs := make([]anthropic.ToolDef, 0, len(s.tools))
 	for _, t := range s.tools {
-		defs = append(defs, t.def)
+		if a.lists(t) {
+			defs = append(defs, t.def)
+		}
 	}
 
 	for call := 1; ; call++ {
@@ -439,7 +447,7 @@ func (a *askRun) runTools(uses []anthropic.ToolBlock) []anthropic.ToolBlock {
 
 		t, known := s.toolByName[use.ToolName]
 		switch {
-		case !known:
+		case !known || !a.lists(t):
 			results[i].Result = "no such tool"
 			continue
 		case a.toolsRun >= s.d.Limits.ToolCalls:
@@ -473,6 +481,12 @@ func (a *askRun) runTools(uses []anthropic.ToolBlock) []anthropic.ToolBlock {
 		}
 	}
 	return results
+}
+
+// lists reports whether this ask lists t: a tool only some clients can show
+// is neither listed nor run for the rest.
+func (a *askRun) lists(t tool) bool {
+	return !t.tripEdit || a.tripEdit
 }
 
 // sendStatus says what is happening, once per label per ask.
