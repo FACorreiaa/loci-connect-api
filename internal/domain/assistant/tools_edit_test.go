@@ -248,7 +248,7 @@ func TestEditTripIsHiddenWithoutCapabilityOrFlag(t *testing.T) {
 			if c.caps {
 				req = editAsk("add Belém Tower to my trip")
 			}
-			f.run(t, req)
+			events := f.run(t, req)
 
 			var names []string
 			for _, def := range f.model.reqs[0].Tools {
@@ -263,6 +263,9 @@ func TestEditTripIsHiddenWithoutCapabilityOrFlag(t *testing.T) {
 			require.NotContains(t, names, "edit_trip")
 			require.Empty(t, f.editor.reqs, "a tool the model was not offered does not run")
 			require.Equal(t, "no such tool", f.lastToolResult(t).Result)
+			for _, e := range events {
+				require.NotEqual(t, "Adding that to your trip", e.GetToolStatus().GetLabel(), "turned away before it starts")
+			}
 		})
 	}
 }

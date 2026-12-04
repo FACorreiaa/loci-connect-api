@@ -134,7 +134,7 @@ func (s Sources) editTrip(ctx context.Context, userID uuid.UUID, input json.RawM
 	places, untyped := typedPlaces(ask.text, in.Places)
 	if len(untyped) > 0 {
 		return nil, modelError(fmt.Sprintf(
-			"nothing was added: %s not in the user's own words in this message. Use propose_trip_change for it instead.",
+			"nothing was added: the user did not type %s in this message. Use propose_trip_change for it instead.",
 			strings.Join(untyped, ", ")))
 	}
 	t, _, err := s.readableTrip(ctx, userID, tripID)
