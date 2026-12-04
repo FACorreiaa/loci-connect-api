@@ -63,8 +63,10 @@ func (a actionLLM) GenerateText(ctx context.Context, prompt string) (string, err
 	return a.l.aiClient.GenerateText(ctx, prompt, &genai.GenerateContentConfig{Temperature: genai.Ptr[float32](0.1)})
 }
 
-// proposeTimeout bounds extraction: a hanging free model must not hold the
-// traveller's answer. Past it the turn is answered as usual. A var so tests
+// proposeTimeout bounds the edit on a turn that came with a trip_id: a
+// hanging free model must not hold the traveller's answer. Past it a card
+// turn (not routed) is answered as a search, and a routed turn as an edit
+// that changed nothing, with "Search instead" (routedTurn). A var so tests
 // can shorten it.
 var proposeTimeout = 20 * time.Second
 

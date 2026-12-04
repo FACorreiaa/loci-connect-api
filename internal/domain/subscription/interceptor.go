@@ -110,9 +110,11 @@ func (i *RateLimitInterceptor) WrapStreamingHandler(next connect.StreamingHandle
 	})
 }
 
-// consumeQuota spends one daily request up front (token-bucket style: a
-// failed downstream call still costs a token, which keeps parallel spam from
-// outrunning the counter) and maps service errors to Connect codes.
+// consumeQuota spends one daily request, before the handler runs for a
+// metered procedure and when the handler calls ChargeSearch for a deferred
+// one (token-bucket style: a failed downstream call still costs a token,
+// which keeps parallel spam from outrunning the counter), and maps service
+// errors to Connect codes.
 func (i *RateLimitInterceptor) consumeQuota(ctx context.Context) error {
 	userID, err := extractUser(ctx)
 	if err != nil {
