@@ -124,6 +124,34 @@ func TestOnlyChatSaves(t *testing.T) {
 				tr.ID, tr.Days[0].Stops[0].ID, uid)
 			require.NoError(t, err)
 		},
+		// The journal is written beside the trip too, keyed by day and stop
+		// ids a replaced plan no longer has.
+		"a day diary": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `INSERT INTO trip_day_diaries (day_id, trip_id, body) VALUES ($1, $2, 'sunset at the river')`,
+				tr.Days[0].ID, tr.ID)
+			require.NoError(t, err)
+		},
+		"a photo": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `
+				INSERT INTO trip_photos (user_id, trip_id, day_id, stop_id, object_key, content_type, size_bytes, status)
+				VALUES ($1, $2, $3, $4, $5, 'image/jpeg', 1024, 'ready')`,
+				uid, tr.ID, tr.Days[0].ID, tr.Days[0].Stops[0].ID, "trips/"+uuid.NewString()+".jpg")
+			require.NoError(t, err)
+		},
+		"a photo still uploading": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `
+				INSERT INTO trip_photos (user_id, trip_id, day_id, object_key, content_type, size_bytes)
+				VALUES ($1, $2, $3, $4, 'image/jpeg', 1024)`,
+				uid, tr.ID, tr.Days[0].ID, "trips/"+uuid.NewString()+".jpg")
+			require.NoError(t, err)
+		},
+		// A lock is saved with its own "lock" snapshot, so a locked draft is
+		// not a chat-only one.
+		"a locked stop": func(tr *Trip) {
+			h, _ := trackingHandler()
+			p := getDraft(t, h, uid, tr.ID.String())
+			lockStop(t, h, uid, p, tr.Days[0].Stops[0].ID.String(), true)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tr := newDraft(t, repo, uid)

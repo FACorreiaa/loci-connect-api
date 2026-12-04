@@ -1442,11 +1442,14 @@ func NewProvenance(db *pgxpool.Pool, logger *slog.Logger) Provenance {
 
 // OnlyChatSaves is true when every snapshot of the trip has source "chat"
 // and the traveller left nothing beside it: no marked stop, no walked day,
-// no comment. Those live outside the snapshots, and a save that replaces the
-// days loses them (a day's completed_at goes with its row; marks and
-// comments are keyed by stop id). A trip with no snapshots is not: there is
-// nothing to vouch for it. Snapshots from before migration 0141 read "save",
-// so they count as edits.
+// no comment, no journal diary, no photo. Those live outside the snapshots,
+// and a save that replaces the days loses them (a day's completed_at goes
+// with its row; marks, comments, diaries and photo pins are keyed by day or
+// stop id). A photo counts from its upload, before it is confirmed; photos
+// are deleted outright, so there is no deleted_at to skip. A lock needs no
+// clause: it is saved with its own "lock" snapshot. A trip with no
+// snapshots is not: there is nothing to vouch for it. Snapshots from before
+// migration 0141 read "save", so they count as edits.
 func (r *repository) OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error) {
 	var only bool
 	err := r.db.QueryRow(ctx, `
@@ -1454,7 +1457,9 @@ func (r *repository) OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool,
 		   AND NOT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1 AND source <> 'chat')
 		   AND NOT EXISTS (SELECT 1 FROM trip_stop_marks WHERE trip_id = $1)
 		   AND NOT EXISTS (SELECT 1 FROM trip_days WHERE trip_id = $1 AND completed_at IS NOT NULL)
-		   AND NOT EXISTS (SELECT 1 FROM trip_comments WHERE trip_id = $1)`,
+		   AND NOT EXISTS (SELECT 1 FROM trip_comments WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_day_diaries WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_photos WHERE trip_id = $1)`,
 		tripID).Scan(&only)
 	if err != nil {
 		return false, fmt.Errorf("trip provenance: %w", err)
