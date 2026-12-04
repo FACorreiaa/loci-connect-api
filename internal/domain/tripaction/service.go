@@ -434,6 +434,38 @@ func (s *Service) ProposeStayChoice(ctx context.Context, userID, tripID, session
 	return &p, nil
 }
 
+// ProposePlanReplace offers "Replace your plan with this" for days the chat
+// already generated. The days are stored on the card and stay on the server;
+// confirming applies them as they are and costs nothing, because generating
+// them was the search the turn paid for. Any pending replace_plan on the trip
+// is dismissed first, so one stands at a time.
+//
+// It answers nil, with no error, when there is nothing to offer: the caller
+// is not the trip's owner, or there are no days.
+func (s *Service) ProposePlanReplace(ctx context.Context, userID, tripID, sessionID uuid.UUID, days []trip.TripDay) (*Proposal, error) {
+	t, owner, err := s.proposer(ctx, userID, tripID)
+	if err != nil || t == nil || !owner || len(days) == 0 {
+		return nil, err
+	}
+	stops := 0
+	for _, d := range days {
+		stops += len(d.Stops)
+	}
+	p := Proposal{
+		UserID: userID, TripID: t.ID, SessionID: s.ownedSession(ctx, userID, sessionID),
+		Action:    Action{Kind: KindReplacePlan, PlanDays: days},
+		Summary:   fmt.Sprintf("Replace your plan with this: %d days, %d stops.", len(days), stops),
+		ExpiresAt: s.d.Now().Add(proposalTTL), Source: SourceChat,
+	}
+	if err := s.d.Store.DismissPending(ctx, t.ID, KindReplacePlan); err != nil {
+		return nil, err
+	}
+	if err := s.d.Store.Create(ctx, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
 func (s *Service) flightOption(a Action) (Option, error) {
 	depart, err := time.Parse(time.DateOnly, a.Depart)
 	if err != nil {
@@ -605,6 +637,12 @@ func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt 
 		return s.d.Plans.SetStay(ctx, userID, p.TripID, base, *opt.Stay)
 	case KindSearchFlights:
 		return s.d.Plans.AddFlight(ctx, userID, p.TripID, base, *opt.Flight)
+	case KindReplacePlan:
+		// The days were generated, and paid for, when the card was offered.
+		if len(a.PlanDays) == 0 {
+			return nil, fmt.Errorf("%w: the card has no plan", trip.ErrInvalidEdit)
+		}
+		return s.d.Plans.ReplaceDays(ctx, userID, p.TripID, base, a.PlanDays)
 	case KindRegenerateDays:
 		// Check before generating: a re-plan takes a minute of model time,
 		// and a stale or multi-city trip would only be refused at the end.
@@ -692,6 +730,8 @@ func (s *Service) confirm(ctx context.Context, p *Proposal, opt *Option) *locity
 		text = fmt.Sprintf("Staying at %s in %s.", opt.Stay.Name, opt.Stay.CityName)
 	case KindSearchFlights:
 		text = fmt.Sprintf("Flight search saved: %s → %s, %s.", p.Action.Origin.Name, p.Action.Destination.Name, flightDates(p.Action))
+	case KindReplacePlan:
+		text = "Plan replaced."
 	case KindRegenerateDays:
 		text = fmt.Sprintf("Itinerary re-planned as %d days.", p.Action.Days)
 	case KindAddStop, KindRemoveStop, KindReplaceStop, KindMoveStop:

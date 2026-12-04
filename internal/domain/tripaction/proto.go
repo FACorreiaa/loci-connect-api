@@ -108,6 +108,14 @@ func actionToProto(a Action) *chatv1.TripAction {
 		return &chatv1.TripAction{Kind: &chatv1.TripAction_ChooseStay{ChooseStay: &chatv1.ChooseStayAction{
 			CityName: a.City, ReportId: a.ReportID,
 		}}}
+	case KindReplacePlan:
+		stops := 0
+		for _, d := range a.PlanDays {
+			stops += len(d.Stops)
+		}
+		return &chatv1.TripAction{Kind: &chatv1.TripAction_ReplacePlan{ReplacePlan: &chatv1.ReplacePlanAction{
+			DayCount: int32(len(a.PlanDays)), StopCount: int32(stops),
+		}}}
 	case KindRegenerateDays:
 		return &chatv1.TripAction{Kind: &chatv1.TripAction_RegenerateDays{RegenerateDays: &chatv1.RegenerateDaysAction{
 			Days: int32(a.Days),

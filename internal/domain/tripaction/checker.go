@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"time"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
@@ -79,7 +80,7 @@ func (s *Service) OfferMoves(ctx context.Context, t *trip.Trip, moves []trip.Sto
 		case StatusPending:
 			// It stands only while it is the card that would be written
 			// now: same day, same place in the day, same hours in its text.
-			if wanted && p.Action == c.action && p.Summary == c.summary && now.Before(p.ExpiresAt) {
+			if wanted && reflect.DeepEqual(p.Action, c.action) && p.Summary == c.summary && now.Before(p.ExpiresAt) {
 				settled[p.Action.StopID] = true
 				open++
 				continue

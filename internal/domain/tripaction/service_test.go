@@ -51,6 +51,15 @@ func (m *memStore) Transition(ctx context.Context, id uuid.UUID, from, to Status
 	return nil
 }
 
+func (m *memStore) DismissPending(_ context.Context, tripID uuid.UUID, kind Kind) error {
+	for _, p := range m.byID {
+		if p.TripID == tripID && p.Status == StatusPending && p.Action.Kind == kind {
+			p.Status = StatusDismissed
+		}
+	}
+	return nil
+}
+
 type fakeTrips struct{ t *trip.Trip }
 
 func (f *fakeTrips) GetTrip(_ context.Context, id, userID uuid.UUID) (*trip.Trip, error) {
@@ -63,10 +72,11 @@ func (f *fakeTrips) GetTrip(_ context.Context, id, userID uuid.UUID) (*trip.Trip
 
 // fakePlans records what was applied; version moves like the real service.
 type fakePlans struct {
-	trips   *fakeTrips
-	applied []string
-	edits   []editCall
-	fail    error
+	trips    *fakeTrips
+	applied  []string
+	replaced [][]trip.TripDay // the days each ReplaceDays was given
+	edits    []editCall
+	fail     error
 }
 
 func (f *fakePlans) bump(base int64, what string) (*trip.Trip, error) {
@@ -94,7 +104,8 @@ func (f *fakePlans) AddFlight(_ context.Context, _, _ uuid.UUID, base int64, _ t
 	return f.bump(base, "flight")
 }
 
-func (f *fakePlans) ReplaceDays(_ context.Context, _, _ uuid.UUID, base int64, _ []trip.TripDay) (*trip.Trip, error) {
+func (f *fakePlans) ReplaceDays(_ context.Context, _, _ uuid.UUID, base int64, days []trip.TripDay) (*trip.Trip, error) {
+	f.replaced = append(f.replaced, days)
 	return f.bump(base, "days")
 }
 
@@ -600,6 +611,10 @@ func (g *gatedStore) Get(ctx context.Context, id, userID uuid.UUID) (*Proposal, 
 	g.mu.Unlock()
 	<-g.release
 	return p, err
+}
+
+func (g *gatedStore) DismissPending(ctx context.Context, tripID uuid.UUID, kind Kind) error {
+	return g.inner.DismissPending(ctx, tripID, kind)
 }
 
 func (g *gatedStore) Transition(ctx context.Context, id uuid.UUID, from, to Status) error {

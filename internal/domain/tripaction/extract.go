@@ -175,6 +175,7 @@ func vetActions(raw []Action, snap Snapshot) []Action {
 			n, verr = normalize(a, snap.Cities)
 		}
 		if verr == nil {
+			n.PlanDays = nil // only ProposePlanReplace sets it
 			out = append(out, n)
 		}
 		if len(out) == limit {

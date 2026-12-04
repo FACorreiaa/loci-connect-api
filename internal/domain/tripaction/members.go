@@ -131,6 +131,11 @@ func (s *Service) List(ctx context.Context, userID, tripID uuid.UUID, includeClo
 		if p.Status == StatusPending && !now.Before(p.ExpiresAt) {
 			continue
 		}
+		// A replace_plan card lives only in the stream that offered it: a
+		// client without the capability must never receive the kind.
+		if p.Action.Kind == KindReplacePlan {
+			continue
+		}
 		keep = append(keep, p)
 	}
 	return s.views(ctx, userID, keep)
