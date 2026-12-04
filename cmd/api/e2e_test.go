@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -368,12 +372,73 @@ func TestE2E_RecommendationFlywheel(t *testing.T) {
 	assert.Equal(t, likedPOI, ranked[0], "learned taste must move the liked place to rank one")
 }
 
+// loopbackOnly stands in for http.DefaultTransport while a test must not
+// reach the internet: a request to a loopback host goes through, any other is
+// refused and recorded, so the test can show nothing left the machine.
+type loopbackOnly struct {
+	next    http.RoundTripper
+	mu      sync.Mutex
+	refused []string
+}
+
+func (l *loopbackOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	host := r.URL.Hostname()
+	if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return l.next.RoundTrip(r)
+	}
+	l.mu.Lock()
+	l.refused = append(l.refused, r.URL.Host)
+	l.mu.Unlock()
+	return nil, fmt.Errorf("e2e: %s is off the machine", r.URL.Host)
+}
+
+func (l *loopbackOnly) hosts() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.refused)
+}
+
+// keepLocal makes http.DefaultTransport loopback-only for the rest of t, and
+// fails t if anything asked for another host. Call it before bootServer, so
+// every client the server builds sees it.
+func keepLocal(t *testing.T) {
+	t.Helper()
+	guard := &loopbackOnly{next: http.DefaultTransport}
+	http.DefaultTransport = guard
+	t.Cleanup(func() {
+		http.DefaultTransport = guard.next
+		assert.Empty(t, guard.hosts(), "no request leaves the machine")
+	})
+}
+
+// geminiStub points the Gemini clients the server builds at a local server
+// that refuses every call with a 400 (not retried), so a pipeline that
+// reaches for a model fails at once, here. It counts the calls. Call it
+// before bootServer: genai reads GOOGLE_GEMINI_BASE_URL when a client is
+// built.
+func geminiStub(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":400,"message":"e2e stub: no model here","status":"INVALID_ARGUMENT"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL+"/")
+	return &calls
+}
+
 // TestEditEngineIsWired proves the trip edit engine's meters are attached in
 // the fully built server. A missed meter is already loud (ErrNoMeter), but
-// only when something asks; this asks. The harness never calls a model, so the
-// bound half runs against the built tripaction.Service with the actions
-// already decided.
+// only when something asks; this asks. The harness has no model (geminiStub
+// refuses every call, and keepLocal fails the test if anything leaves the
+// machine), so the bound half runs against the built tripaction.Service with
+// the actions already decided.
 func TestEditEngineIsWired(t *testing.T) {
+	keepLocal(t)
+	modelCalls := geminiStub(t)
 	baseURL, deps, cleanup := bootServer(t)
 	defer cleanup()
 
@@ -394,9 +459,10 @@ func TestEditEngineIsWired(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("an unbound StreamChat costs one search", func(t *testing.T) {
-		// The quota interceptor spends the unit before the pipeline starts;
-		// the pipeline itself has no model here, so the stream's own outcome
-		// is not what is asserted.
+		// The handler spends the unit through ChargeSearch once it knows the
+		// turn is a search, before the pipeline starts. The pipeline's model
+		// is geminiStub, which refuses, so the stream's own outcome is not
+		// what is asserted.
 		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		req := connect.NewRequest(&chatv1.ChatRequest{Message: "add Belém Tower to my latest saved itinerary", CityName: proto.String("Lisbon")})
@@ -405,6 +471,8 @@ func TestEditEngineIsWired(t *testing.T) {
 		require.NoError(t, err)
 		stream.Receive() // the first event or the failure: the unit is already spent
 		_ = stream.Close()
+		require.Eventually(t, func() bool { return modelCalls.Load() > 0 }, 15*time.Second, 50*time.Millisecond,
+			"the pipeline asked the local stub, not Gemini")
 
 		var searches int
 		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
