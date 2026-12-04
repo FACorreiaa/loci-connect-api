@@ -105,6 +105,35 @@ func TestOnlyChatSaves(t *testing.T) {
 	require.False(t, only(d.ID), "a later chat save does not wash the edit out")
 
 	require.False(t, only(uuid.New()), "no history vouches for nothing")
+
+	// Progress is stored beside the trip, not in its snapshots, and a save
+	// that replaces the days loses it: a marked stop, a walked day or a
+	// comment makes a chat-only draft the traveller's.
+	for name, touch := range map[string]func(tr *Trip){
+		"a marked stop": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, 2)`,
+				tr.Days[0].Stops[0].ID, tr.ID)
+			require.NoError(t, err)
+		},
+		"a completed day": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `UPDATE trip_days SET completed_at = NOW() WHERE id = $1`, tr.Days[0].ID)
+			require.NoError(t, err)
+		},
+		"a comment": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `INSERT INTO trip_comments (trip_id, stop_id, author_id, body) VALUES ($1, $2, $3, 'book ahead')`,
+				tr.ID, tr.Days[0].Stops[0].ID, uid)
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := newDraft(t, repo, uid)
+			require.NotEqual(t, uuid.Nil, tr.Days[0].ID)
+			require.NotEqual(t, uuid.Nil, tr.Days[0].Stops[0].ID)
+			require.True(t, only(tr.ID), "chat-only before")
+			touch(tr)
+			require.False(t, only(tr.ID), "touched: not untouched any more")
+		})
+	}
 }
 
 func TestUserNoteRoundTrips(t *testing.T) {

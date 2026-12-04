@@ -1430,8 +1430,8 @@ type SessionTrips interface {
 // saved_at alone cannot: un-keeping a trip (SetKept false, removing a legacy
 // bookmark) sets it back to NULL whatever was done to the trip meanwhile.
 type Provenance interface {
-	// OnlyChatSaves reports whether the trip has versions and every one of
-	// them is a "chat" save.
+	// OnlyChatSaves reports whether the trip has versions, every one of them
+	// a "chat" save, and no marks, walked days or comments.
 	OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error)
 }
 
@@ -1440,14 +1440,21 @@ func NewProvenance(db *pgxpool.Pool, logger *slog.Logger) Provenance {
 	return &repository{db: db, logger: logger.With(slog.String("component", "trip-provenance"))}
 }
 
-// OnlyChatSaves is true when every snapshot of the trip has source "chat".
-// A trip with no snapshots is not: there is nothing to vouch for it.
-// Snapshots from before migration 0141 read "save", so they count as edits.
+// OnlyChatSaves is true when every snapshot of the trip has source "chat"
+// and the traveller left nothing beside it: no marked stop, no walked day,
+// no comment. Those live outside the snapshots, and a save that replaces the
+// days loses them (a day's completed_at goes with its row; marks and
+// comments are keyed by stop id). A trip with no snapshots is not: there is
+// nothing to vouch for it. Snapshots from before migration 0141 read "save",
+// so they count as edits.
 func (r *repository) OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error) {
 	var only bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1)
-		   AND NOT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1 AND source <> 'chat')`,
+		   AND NOT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1 AND source <> 'chat')
+		   AND NOT EXISTS (SELECT 1 FROM trip_stop_marks WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_days WHERE trip_id = $1 AND completed_at IS NOT NULL)
+		   AND NOT EXISTS (SELECT 1 FROM trip_comments WHERE trip_id = $1)`,
 		tripID).Scan(&only)
 	if err != nil {
 		return false, fmt.Errorf("trip provenance: %w", err)
