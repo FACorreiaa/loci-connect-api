@@ -7,14 +7,20 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	authpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/auth"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/auth/authconnect"
+	chatv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
 	recommendationpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation/recommendationconnect"
 	userpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/user"
@@ -22,9 +28,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/preference"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	"github.com/FACorreiaa/loci-connect-api/internal/testsupport"
 	"github.com/FACorreiaa/loci-connect-api/pkg/config"
 )
@@ -84,6 +92,9 @@ func bootServer(t *testing.T) (string, *Dependencies, func()) {
 			AdminEmail:      "",
 		},
 		Observability: config.ObservabilityConfig{MetricsEnabled: false},
+		// Hand-built config, so no config.Load defaults: at zero every free
+		// request is refused as over quota.
+		Subscription: config.SubscriptionConfig{FreeDailyLLMLimit: 10, ProDailyLLMLimit: 100},
 		// Dummy Gemini creds: genai.NewClient only builds a client (no network),
 		// so InitDependencies boots; the e2e flow never calls LLM endpoints.
 		AI: config.AIConfig{
@@ -359,4 +370,143 @@ func TestE2E_RecommendationFlywheel(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ranked, 3)
 	assert.Equal(t, likedPOI, ranked[0], "learned taste must move the liked place to rank one")
+}
+
+// loopbackOnly stands in for http.DefaultTransport while a test must not
+// reach the internet: a request to a loopback host goes through, any other is
+// refused and recorded, so the test can show nothing left the machine.
+type loopbackOnly struct {
+	next    http.RoundTripper
+	mu      sync.Mutex
+	refused []string
+}
+
+func (l *loopbackOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	host := r.URL.Hostname()
+	if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return l.next.RoundTrip(r)
+	}
+	l.mu.Lock()
+	l.refused = append(l.refused, r.URL.Host)
+	l.mu.Unlock()
+	return nil, fmt.Errorf("e2e: %s is off the machine", r.URL.Host)
+}
+
+func (l *loopbackOnly) hosts() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.refused)
+}
+
+// keepLocal makes http.DefaultTransport loopback-only for the rest of t, and
+// fails t if anything asked for another host. Call it before bootServer, so
+// every client the server builds sees it.
+func keepLocal(t *testing.T) {
+	t.Helper()
+	guard := &loopbackOnly{next: http.DefaultTransport}
+	http.DefaultTransport = guard
+	t.Cleanup(func() {
+		http.DefaultTransport = guard.next
+		assert.Empty(t, guard.hosts(), "no request leaves the machine")
+	})
+}
+
+// geminiStub points the Gemini clients the server builds at a local server
+// that refuses every call with a 400 (not retried), so a pipeline that
+// reaches for a model fails at once, here. It counts the calls. Call it
+// before bootServer: genai reads GOOGLE_GEMINI_BASE_URL when a client is
+// built.
+func geminiStub(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":400,"message":"e2e stub: no model here","status":"INVALID_ARGUMENT"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL+"/")
+	return &calls
+}
+
+// TestEditEngineIsWired proves the trip edit engine's meters are attached in
+// the fully built server. A missed meter is already loud (ErrNoMeter), but
+// only when something asks; this asks. The harness has no model (geminiStub
+// refuses every call, and keepLocal fails the test if anything leaves the
+// machine), so the bound half runs against the built tripaction.Service with
+// the actions already decided.
+func TestEditEngineIsWired(t *testing.T) {
+	keepLocal(t)
+	modelCalls := geminiStub(t)
+	baseURL, deps, cleanup := bootServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	authClient := authconnect.NewAuthServiceClient(httpClient, baseURL)
+	chatClient := chatconnect.NewChatServiceClient(httpClient, baseURL)
+
+	email := fmt.Sprintf("edit-wired-%s@example.com", uuid.NewString())
+	const password = "Sup3rStr0ngP@ss!"
+	_, err := authClient.Register(ctx, connect.NewRequest(&authpb.RegisterRequest{
+		Email: email, Username: "wired" + uuid.NewString()[:8], Password: password,
+	}))
+	require.NoError(t, err)
+	login, err := authClient.Login(ctx, connect.NewRequest(&authpb.LoginRequest{Email: email, Password: password}))
+	require.NoError(t, err)
+	userID, err := uuid.Parse(login.Msg.GetUserId())
+	require.NoError(t, err)
+
+	t.Run("an unbound StreamChat costs one search", func(t *testing.T) {
+		// The handler spends the unit through ChargeSearch once it knows the
+		// turn is a search, before the pipeline starts. The pipeline's model
+		// is geminiStub, which refuses, so the stream's own outcome is not
+		// what is asserted.
+		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		req := connect.NewRequest(&chatv1.ChatRequest{Message: "add Belém Tower to my latest saved itinerary", CityName: proto.String("Lisbon")})
+		req.Header().Set("Authorization", "Bearer "+login.Msg.GetAccessToken())
+		stream, err := chatClient.StreamChat(callCtx, req)
+		require.NoError(t, err)
+		stream.Receive() // the first event or the failure: the unit is already spent
+		_ = stream.Close()
+		require.Eventually(t, func() bool { return modelCalls.Load() > 0 }, 15*time.Second, 50*time.Millisecond,
+			"the pipeline asked the local stub, not Gemini")
+
+		var searches int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT COALESCE(SUM(request_count), 0) FROM user_daily_usage WHERE user_id = $1`, userID).Scan(&searches))
+		assert.Equal(t, 1, searches, "an unbound turn adds one to user_daily_usage")
+		var edits int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM trip_edit_daily_usage WHERE user_id = $1`, userID).Scan(&edits))
+		assert.Zero(t, edits, "and nothing to trip_edit_daily_usage")
+	})
+
+	t.Run("a bound edit is metered by the built service", func(t *testing.T) {
+		require.NotNil(t, deps.tripActions, "the chat is wired to a trip edit service")
+		var tripID uuid.UUID
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`INSERT INTO trips (user_id, city_name, title, constraints, version) VALUES ($1, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
+			userID).Scan(&tripID))
+
+		res, err := deps.tripActions.Edit(ctx, tripaction.EditRequest{
+			UserID: userID, TripID: tripID, RequestID: "wired-1",
+			Actions: []tripaction.Action{{Kind: tripaction.KindSetDates, StartDate: "2030-11-12", EndDate: "2030-11-17"}},
+		})
+		require.NotErrorIs(t, err, tripaction.ErrNoMeter, "Deps.Meter is set")
+		require.NoError(t, err)
+		require.Len(t, res.Proposals, 1, "the turn was answered as a card")
+
+		var edits, replans int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT edits, replans FROM trip_edit_daily_usage WHERE user_id = $1 AND day = CURRENT_DATE`, userID).Scan(&edits, &replans))
+		assert.Equal(t, 1, edits, "one edit unit")
+		assert.Zero(t, replans)
+		var logged int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM trip_edit_requests WHERE user_id = $1 AND request_id = 'wired-1' AND finished_at IS NOT NULL`, userID).Scan(&logged))
+		assert.Equal(t, 1, logged, "the turn is in the edit log, so a re-send replays")
+	})
 }

@@ -228,6 +228,18 @@ type TripStopRequest struct {
 	CityID   string
 }
 
+// TripTurn is how a trip-bound turn was routed before anything was charged.
+type TripTurn struct {
+	// Handled: the turn was answered as an edit. The handler sends Events,
+	// charges no search and claims no run.
+	Handled bool
+	// Events go out in order; the last is terminal.
+	Events []locitypes.StreamEvent
+	// SessionTripID is the trip the turn's session already holds. Zero
+	// until session follow-ups are routed.
+	SessionTripID uuid.UUID
+}
+
 // ChatContext carries one chat turn through the pipeline.
 type ChatContext struct {
 	// Context for cancellation and timeouts
@@ -254,6 +266,19 @@ type ChatContext struct {
 	// answered with one for such a caller; an older one gets the answer it
 	// always got.
 	HotelComparisonCapable bool
+	// TripEditCapable says the caller renders trip_edit and trip_pick events
+	// (ChatRequest.capabilities lists CLIENT_CAPABILITY_TRIP_EDIT).
+	TripEditCapable bool
+	// SearchOnly is ChatRequest.intent == CHAT_INTENT_SEARCH: the user asked
+	// for a search, never an edit of the bound trip.
+	SearchOnly bool
+	// RequestID is ChatRequest.request_id, the client's idempotency key for
+	// replaying an edit turn.
+	RequestID string
+	// FollowUpTripID is the session's trip this generation should refresh: a
+	// session follow-up the edit path found nothing to change in. Set only by
+	// the handler, from TripTurn.SessionTripID.
+	FollowUpTripID uuid.UUID
 
 	// Stops is a multi-city trip from the stop builder (ChatRequest.stops).
 	// Two or more skip city extraction.

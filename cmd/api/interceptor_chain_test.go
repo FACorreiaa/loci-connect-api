@@ -17,8 +17,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// fullRunStore always reports the caller at capacity, so the chain-order
-// test below can prove a capped request never reaches ConsumeQuota.
+// fullRunStore always reports the caller at capacity, so the run-cap
+// refusal test below can prove a capped StreamChat costs no search.
 type fullRunStore struct{ runs.Store }
 
 func (fullRunStore) Reserve(context.Context, uuid.UUID) (uuid.UUID, error) {
@@ -136,11 +136,16 @@ func TestInterceptorChain_SubscriptionBeforeAuthReturnsUnauthenticated(t *testin
 
 // streamChatHandler serves the real server-streaming StreamChat procedure
 // through the auth + quota interceptors, guarding against the pre-fix bug
-// where StreamChat bypassed the daily quota entirely.
+// where StreamChat bypassed the daily quota entirely. The interceptor now only
+// arms the context; the handler charges, so this stand-in does what the real
+// handler does for a turn that generates.
 func streamChatHandler(secret []byte, subSvc subscription.Service) http.Handler {
 	return connect.NewServerStreamHandler(
 		chatconnect.ChatServiceStreamChatProcedure,
 		func(ctx context.Context, _ *connect.Request[chatpb.ChatRequest], stream *connect.ServerStream[chatpb.StreamEvent]) error {
+			if err := subscription.ChargeSearch(ctx); err != nil {
+				return err
+			}
 			return stream.Send(&chatpb.StreamEvent{})
 		},
 		connect.WithInterceptors(
@@ -203,17 +208,20 @@ func TestInterceptorChain_StreamChatQuotaDenialReachesClient(t *testing.T) {
 	}
 }
 
-// TestInterceptorChain_RunCapBeforeSubscriptionQuota guards the order this
-// task adds to the chain: auth, then the run cap, then subscription quota.
-// A capped request must never reach ConsumeQuota — the point of running the
-// cap check before quota is that a refused search costs nothing.
-func TestInterceptorChain_RunCapBeforeSubscriptionQuota(t *testing.T) {
+// TestInterceptorChain_RunCapRefusalCostsNoSearch: a StreamChat refused at
+// the run cap never reaches the handler, so ChargeSearch never runs and the
+// refusal costs no search. The stand-in charges as the real handler does for
+// a turn that generates.
+func TestInterceptorChain_RunCapRefusalCostsNoSearch(t *testing.T) {
 	secret := []byte("test-secret")
 	subSvc := &recordingSubscriptionService{}
 
 	handler := connect.NewServerStreamHandler(
 		chatconnect.ChatServiceStreamChatProcedure,
 		func(ctx context.Context, _ *connect.Request[chatpb.ChatRequest], stream *connect.ServerStream[chatpb.StreamEvent]) error {
+			if err := subscription.ChargeSearch(ctx); err != nil {
+				return err
+			}
 			return stream.Send(&chatpb.StreamEvent{})
 		},
 		connect.WithInterceptors(
@@ -240,6 +248,6 @@ func TestInterceptorChain_RunCapBeforeSubscriptionQuota(t *testing.T) {
 		t.Fatalf("expected ResourceExhausted from the run cap, got %v (%v)", connect.CodeOf(err), err)
 	}
 	if subSvc.consumeCalled {
-		t.Fatal("ConsumeQuota should not run when the run cap already refused the request")
+		t.Fatal("a StreamChat refused at the run cap must cost no search")
 	}
 }

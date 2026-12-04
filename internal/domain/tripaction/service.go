@@ -45,6 +45,7 @@ type Plans interface {
 	RemoveStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID uuid.UUID) (*trip.Trip, error)
 	ReplaceStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID uuid.UUID, replacement trip.TripStop) (*trip.Trip, error)
 	MoveStop(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, stopID, toDayID uuid.UUID, toIndex int) (*trip.Trip, error)
+	EditStops(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error)
 	FlightLinks(q flights.Query) ([]flights.Link, error)
 }
 
@@ -80,6 +81,7 @@ type Deps struct {
 	Hotels   Hotels
 	Places   geocode.Forward
 	Spots    Spots
+	Finder   Finder // stored places only, for edit mode; nil finds nothing
 	Regen    Regenerator
 	Sessions Sessions
 	// Planning together; all optional. Without Members and Board a proposal
@@ -91,6 +93,15 @@ type Deps struct {
 	// Checker keeps the stop checker's offers; optional. Without it (and
 	// Board) OfferMoves does nothing.
 	Checker CheckerStore
+	// Meter counts the daily edit and re-plan caps. Nil fails closed with
+	// ErrNoMeter; tests that do not care pass Unmetered.
+	Meter Meter
+	// Owned and SessionTrips feed Route. With either nil Route does no
+	// lookup: a set trip id edits, anything else searches.
+	Owned        Owned
+	SessionTrips trip.SessionTrips
+	// EditLog dedupes a re-sent edit turn by request_id. Nil never dedupes (tests).
+	EditLog EditLog
 	Logger  *slog.Logger
 	Now     func() time.Time
 }
@@ -145,13 +156,24 @@ func (s *Service) ProposeActions(ctx context.Context, userID, tripID, sessionID 
 // storeActions turns vetted actions into stored proposals on t and tells the
 // owner about a co-planner's.
 func (s *Service) storeActions(ctx context.Context, userID uuid.UUID, t *trip.Trip, owner bool, sessionID uuid.UUID, actions []Action) ([]Proposal, error) {
+	out := s.resolveActions(ctx, userID, t, owner, sessionID, actions)
+	for i := range out {
+		if err := s.d.Store.Create(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	s.proposed(ctx, userID, t, owner, out)
+	return out, nil
+}
+
+// resolveActions does every lookup and check for vetted actions and returns
+// the proposals they become, unsaved. An action that cannot be offered is
+// left out.
+func (s *Service) resolveActions(ctx context.Context, userID uuid.UUID, t *trip.Trip, owner bool, sessionID uuid.UUID, actions []Action) []Proposal {
 	now := s.d.Now()
 	sessionID = s.ownedSession(ctx, userID, sessionID)
 
-	ttl := proposalTTL
-	if !owner {
-		ttl = memberProposalTTL
-	}
+	ttl := cardTTL(owner)
 	out := make([]Proposal, 0, len(actions))
 	for _, a := range actions {
 		// A multi-city trip cannot be re-planned from chat yet; a card that
@@ -174,13 +196,18 @@ func (s *Service) storeActions(ctx context.Context, userID uuid.UUID, t *trip.Tr
 		} else {
 			s.resolve(ctx, userID, &p)
 		}
-		if err := s.d.Store.Create(ctx, &p); err != nil {
-			return nil, err
-		}
 		out = append(out, p)
 	}
-	s.proposed(ctx, userID, t, owner, out)
-	return out, nil
+	return out
+}
+
+// cardTTL is how long a card stays open: a co-planner's suggestion waits
+// for the owner longer.
+func cardTTL(owner bool) time.Duration {
+	if owner {
+		return proposalTTL
+	}
+	return memberProposalTTL
 }
 
 // proposer is the trip a chat message may propose changes to, and whether
@@ -202,17 +229,24 @@ func (s *Service) proposer(ctx context.Context, userID, tripID uuid.UUID) (*trip
 }
 
 func snapshotOf(t *trip.Trip, now time.Time) Snapshot {
-	snap := Snapshot{Days: len(t.Days), Today: now, Itinerary: itinerary(t)}
-	for _, c := range t.Cities {
-		snap.Cities = append(snap.Cities, c.CityName)
-	}
-	if len(snap.Cities) == 0 && t.CityName != "" {
-		snap.Cities = []string{t.CityName}
-	}
+	snap := Snapshot{Days: len(t.Days), Today: now, Itinerary: itinerary(t), Cities: tripCities(t)}
 	if t.StartDate != nil && t.EndDate != nil {
 		snap.StartDate, snap.EndDate = t.StartDate.Format(time.DateOnly), t.EndDate.Format(time.DateOnly)
 	}
 	return snap
+}
+
+// tripCities are the trip's cities in trip order; a one-city trip without
+// city rows is its own city.
+func tripCities(t *trip.Trip) []string {
+	var cities []string
+	for _, c := range t.Cities {
+		cities = append(cities, c.CityName)
+	}
+	if len(cities) == 0 && t.CityName != "" {
+		cities = []string{t.CityName}
+	}
+	return cities
 }
 
 // itinerary lists the trip's stops by day for the extractor.
@@ -400,6 +434,38 @@ func (s *Service) ProposeStayChoice(ctx context.Context, userID, tripID, session
 	return &p, nil
 }
 
+// ProposePlanReplace offers "Replace your plan with this" for days the chat
+// already generated. The days are stored on the card and stay on the server;
+// confirming applies them as they are and costs nothing, because generating
+// them was the search the turn paid for. Any pending replace_plan on the trip
+// is dismissed first, so one stands at a time.
+//
+// It answers nil, with no error, when there is nothing to offer: the caller
+// is not the trip's owner, or there are no days.
+func (s *Service) ProposePlanReplace(ctx context.Context, userID, tripID, sessionID uuid.UUID, days []trip.TripDay) (*Proposal, error) {
+	t, owner, err := s.proposer(ctx, userID, tripID)
+	if err != nil || t == nil || !owner || len(days) == 0 {
+		return nil, err
+	}
+	stops := 0
+	for _, d := range days {
+		stops += len(d.Stops)
+	}
+	p := Proposal{
+		UserID: userID, TripID: t.ID, SessionID: s.ownedSession(ctx, userID, sessionID),
+		Action:    Action{Kind: KindReplacePlan, PlanDays: days},
+		Summary:   fmt.Sprintf("Replace your plan with this: %d days, %d stops.", len(days), stops),
+		ExpiresAt: s.d.Now().Add(proposalTTL), Source: SourceChat,
+	}
+	if err := s.d.Store.DismissPending(ctx, t.ID, KindReplacePlan); err != nil {
+		return nil, err
+	}
+	if err := s.d.Store.Create(ctx, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
 func (s *Service) flightOption(a Action) (Option, error) {
 	depart, err := time.Parse(time.DateOnly, a.Depart)
 	if err != nil {
@@ -450,11 +516,32 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 	if err != nil {
 		return nil, nil, err
 	}
+	// Only a re-plan costs anything to confirm. The unit is taken after the
+	// checks above and before the claim, so a refusal leaves the card pending,
+	// and it goes back on every failure below: only a re-plan that landed keeps it.
+	spent := false
+	if p.Action.Kind == KindRegenerateDays {
+		if s.d.Meter == nil {
+			return nil, nil, ErrNoMeter
+		}
+		if err := s.d.Meter.Spend(ctx, userID, UnitReplan); err != nil {
+			return nil, nil, err
+		}
+		spent = true
+	}
+	refund := func() {
+		if spent {
+			// The request's own context may be the reason for the failure.
+			s.d.Meter.Refund(context.WithoutCancel(ctx), userID, UnitReplan)
+		}
+	}
 	if err := s.d.Store.Transition(ctx, p.ID, StatusPending, StatusApplied); err != nil {
+		refund()
 		return nil, nil, err
 	}
 	t, err := s.apply(ctx, userID, p, opt, baseVersion)
 	if err != nil {
+		refund()
 		// The likeliest failure is the context itself (the client left, or
 		// the RPC deadline hit mid re-plan), so giving the proposal back
 		// cannot share it: a proposal stuck as applied could never be retried.
@@ -550,6 +637,12 @@ func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt 
 		return s.d.Plans.SetStay(ctx, userID, p.TripID, base, *opt.Stay)
 	case KindSearchFlights:
 		return s.d.Plans.AddFlight(ctx, userID, p.TripID, base, *opt.Flight)
+	case KindReplacePlan:
+		// The days were generated, and paid for, when the card was offered.
+		if len(a.PlanDays) == 0 {
+			return nil, fmt.Errorf("%w: the card has no plan", trip.ErrInvalidEdit)
+		}
+		return s.d.Plans.ReplaceDays(ctx, userID, p.TripID, base, a.PlanDays)
 	case KindRegenerateDays:
 		// Check before generating: a re-plan takes a minute of model time,
 		// and a stale or multi-city trip would only be refused at the end.
@@ -637,6 +730,8 @@ func (s *Service) confirm(ctx context.Context, p *Proposal, opt *Option) *locity
 		text = fmt.Sprintf("Staying at %s in %s.", opt.Stay.Name, opt.Stay.CityName)
 	case KindSearchFlights:
 		text = fmt.Sprintf("Flight search saved: %s → %s, %s.", p.Action.Origin.Name, p.Action.Destination.Name, flightDates(p.Action))
+	case KindReplacePlan:
+		text = "Plan replaced."
 	case KindRegenerateDays:
 		text = fmt.Sprintf("Itinerary re-planned as %d days.", p.Action.Days)
 	case KindAddStop, KindRemoveStop, KindReplaceStop, KindMoveStop:

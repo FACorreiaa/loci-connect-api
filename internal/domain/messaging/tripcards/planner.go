@@ -150,6 +150,7 @@ func card(p tripaction.Proposal) messaging.TripCard {
 // failed change back), where pressing again can still work.
 func (p *Planner) Apply(ctx context.Context, userID uuid.UUID, email string, proposalID uuid.UUID, option *int) (string, bool) {
 	_, msg, err := p.actions.ApplyCurrent(asUser(ctx, userID, email), userID, proposalID, option)
+	var limit *tripaction.LimitError
 	switch {
 	case err == nil:
 		if msg != nil && msg.Content != "" {
@@ -164,6 +165,9 @@ func (p *Planner) Apply(ctx context.Context, userID uuid.UUID, email string, pro
 		return "I can't find that suggestion any more.", true
 	case errors.Is(err, trip.ErrInvalidEdit):
 		return "That change can't be made to this trip.", true
+	case errors.As(err, &limit):
+		// Nothing was taken and the card is still pending: the button works tomorrow.
+		return limit.Error(), false
 	case errors.Is(err, tripaction.ErrNoOption):
 		return "Pick one of the options first.", false
 	case errors.Is(err, trip.ErrVersionConflict):

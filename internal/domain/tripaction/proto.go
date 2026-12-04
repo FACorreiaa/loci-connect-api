@@ -108,6 +108,14 @@ func actionToProto(a Action) *chatv1.TripAction {
 		return &chatv1.TripAction{Kind: &chatv1.TripAction_ChooseStay{ChooseStay: &chatv1.ChooseStayAction{
 			CityName: a.City, ReportId: a.ReportID,
 		}}}
+	case KindReplacePlan:
+		stops := 0
+		for _, d := range a.PlanDays {
+			stops += len(d.Stops)
+		}
+		return &chatv1.TripAction{Kind: &chatv1.TripAction_ReplacePlan{ReplacePlan: &chatv1.ReplacePlanAction{
+			DayCount: int32(len(a.PlanDays)), StopCount: int32(stops),
+		}}}
 	case KindRegenerateDays:
 		return &chatv1.TripAction{Kind: &chatv1.TripAction_RegenerateDays{RegenerateDays: &chatv1.RegenerateDaysAction{
 			Days: int32(a.Days),
@@ -135,4 +143,48 @@ func actionToProto(a Action) *chatv1.TripAction {
 		}}}
 	}
 	return &chatv1.TripAction{}
+}
+
+// EditToProto is the trip_edit payload for r. The trip rides along only for
+// its owner; anyone else gets the id and the summary.
+func EditToProto(r *EditResult, viewer uuid.UUID) *chatv1.TripEditPayload {
+	out := &chatv1.TripEditPayload{
+		TripId: r.TripID.String(), Summary: r.Summary,
+		PriorVersion: r.PriorVersion, AppliedVersion: r.AppliedVersion,
+		AwaitsOwner: r.AwaitsOwner,
+	}
+	if r.Trip != nil && r.Trip.UserID == viewer {
+		out.Trip = trip.ToProto(r.Trip)
+	}
+	for _, id := range r.AddedStopIDs {
+		out.AddedStopIds = append(out.AddedStopIds, id.String())
+	}
+	for _, id := range r.ChangedStopIDs {
+		out.ChangedStopIds = append(out.ChangedStopIds, id.String())
+	}
+	for _, u := range r.Unresolved {
+		out.Unresolved = append(out.Unresolved, &chatv1.UnresolvedPlace{
+			Query: u.Query, CityName: u.City, DayNumber: int32(u.Day),
+		})
+	}
+	return out
+}
+
+// PicksToProto is the trip_pick payload: at most five trips, in the order given.
+func PicksToProto(c []trip.TripSummary) *chatv1.TripPickPayload {
+	if len(c) > maxPickCandidates {
+		c = c[:maxPickCandidates]
+	}
+	out := &chatv1.TripPickPayload{}
+	for _, s := range c {
+		pc := &chatv1.TripCandidate{
+			TripId: s.ID.String(), Title: s.Title, CityName: s.CityName,
+			DayCount: int32(s.Days), UpdatedAt: timestamppb.New(s.UpdatedAt),
+		}
+		if s.SavedAt != nil {
+			pc.SavedAt = timestamppb.New(*s.SavedAt)
+		}
+		out.Candidates = append(out.Candidates, pc)
+	}
+	return out
 }

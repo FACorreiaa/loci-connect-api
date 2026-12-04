@@ -91,3 +91,13 @@ func TestTripActionErrorCodes(t *testing.T) {
 		connect.NewRequest(&chatv1.DismissTripActionRequest{ProposalId: uuid.NewString()}))
 	require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
 }
+
+func TestApplyTripActionReplanLimit(t *testing.T) {
+	h := (&ChatHandler{}).WithTripActions(fakeTripActions{err: &tripaction.LimitError{Unit: tripaction.UnitReplan, Limit: 3}})
+	_, err := h.ApplyTripAction(signedIn(), connect.NewRequest(&chatv1.ApplyTripActionRequest{ProposalId: uuid.NewString()}))
+	require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+	var ce *connect.Error
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, "replan_daily_limit", ce.Meta().Get("X-Loci-Quota-Reason"))
+	require.Equal(t, "resource_exhausted: You've used today's 3 AI re-plans. Try again tomorrow.", ce.Error())
+}

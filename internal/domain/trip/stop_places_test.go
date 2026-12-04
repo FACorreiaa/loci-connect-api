@@ -140,3 +140,36 @@ func TestStopFromProtoTakesAWholePinOrNone(t *testing.T) {
 	require.Equal(t, "Rua Augusta 1", back.GetAddress())
 	require.Nil(t, StopToProto(half).Latitude)
 }
+
+// PresentTrip is the owner's response path for a trip handed out elsewhere
+// (a chat trip_edit): the same hydration GetTrip and the editor RPCs give.
+func TestPresentTripHydratesForTheOwner(t *testing.T) {
+	belem := uuid.New()
+	lookup := &fakePlaceLookup{places: map[uuid.UUID]*locitypes.POIDetailedInfo{
+		belem: {ID: belem, Name: "Belém Tower", Latitude: 38.6916, Longitude: -9.2160},
+	}}
+	h := NewHandler(nil, "", nil, nil).WithPlaces(lookup)
+	tr := &Trip{ID: uuid.New(), UserID: uuid.New(), Title: "Lisbon", Days: []TripDay{{
+		ID: uuid.New(), DayNumber: 1, Stops: []TripStop{{ID: uuid.New(), POIID: belem.String(), Name: "Belém Tower"}},
+	}}}
+
+	p := h.PresentTrip(context.Background(), tr.UserID, tr)
+
+	require.Equal(t, tr.ID.String(), p.GetId())
+	require.Equal(t, tripv1.TripRole_TRIP_ROLE_OWNER, p.GetViewerRole())
+	poi := p.GetDays()[0].GetStops()[0].GetPoi()
+	require.NotNil(t, poi, "the stop carries its place, as GetTrip's does")
+	require.InDelta(t, 38.6916, poi.GetLatitude(), 1e-6)
+}
+
+// PresentTrip does its own owner check: whatever a caller decided, a viewer
+// who is not the owner (a co-planner, anyone) is never shown the trip as its
+// owner, and no trip shows nothing.
+func TestPresentTripShowsOnlyTheOwner(t *testing.T) {
+	h := NewHandler(nil, "", nil, nil)
+	tr := &Trip{ID: uuid.New(), UserID: uuid.New(), Title: "Lisbon"}
+	require.Nil(t, h.PresentTrip(context.Background(), uuid.New(), tr), "a co-planner or anyone else")
+	require.Nil(t, h.PresentTrip(context.Background(), uuid.Nil, tr), "no viewer")
+	require.Nil(t, h.PresentTrip(context.Background(), tr.UserID, nil), "no trip")
+	require.NotNil(t, h.PresentTrip(context.Background(), tr.UserID, tr))
+}

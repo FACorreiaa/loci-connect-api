@@ -172,7 +172,7 @@ func TestHotelLinks_BoundTripGivesTheCityAndDates(t *testing.T) {
 	bound := &trip.Trip{ID: uuid.New(), UserID: uid, CityName: "Barcelona", StartDate: &start, EndDate: &end}
 	l := newStreamService(t, &TestLLMClient{})
 	l.tripRepo = fakeTripRepo{trips: []*trip.Trip{bound, {ID: uuid.New(), UserID: uid, CityName: "Barcelona"}}}
-	l.SetTripActions(&fakeProposer{out: []tripaction.Proposal{{Summary: "must not be asked"}}})
+	l.SetTripEditor(&fakeEditor{res: cards("must not be asked")})
 	neverPlans(t, l)
 	cmp, stays := &fakeComparer{rep: barcelonaReport()}, &fakeStayChoices{}
 	l.SetHotelCompare(cmp, stays)

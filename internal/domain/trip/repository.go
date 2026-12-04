@@ -231,6 +231,10 @@ type Trip struct {
 type Repository interface {
 	GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, error)
 	ListTrips(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Trip, int, error)
+	// ListTripSummaries is the caller's own live trips, newest first by
+	// COALESCE(saved_at, updated_at), at most limit. Trips they are only a
+	// member of are not included.
+	ListTripSummaries(ctx context.Context, userID uuid.UUID, limit int) ([]TripSummary, error)
 	SaveTrip(ctx context.Context, t *Trip, baseVersion int64) (*Trip, error)
 	SetShare(ctx context.Context, id, userID uuid.UUID, isPublic bool, shareCode string) (*Trip, error)
 }
@@ -379,6 +383,39 @@ func (r *repository) ListTripsFiltered(ctx context.Context, userID uuid.UUID, fi
 		}
 	}
 	return trips, total, nil
+}
+
+// TripSummary is a trip reduced to what picking one needs. (TripRef is a
+// different shape.)
+type TripSummary struct {
+	ID              uuid.UUID
+	Title, CityName string
+	Days            int
+	SavedAt         *time.Time
+	UpdatedAt       time.Time
+}
+
+func (r *repository) ListTripSummaries(ctx context.Context, userID uuid.UUID, limit int) ([]TripSummary, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT t.id, t.title, t.city_name, t.saved_at, t.updated_at,
+		       (SELECT COUNT(*) FROM trip_days d WHERE d.trip_id = t.id)
+		FROM trips t
+		WHERE t.user_id = $1 AND t.deleted_at IS NULL
+		ORDER BY COALESCE(t.saved_at, t.updated_at) DESC, t.id
+		LIMIT $2`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list trip summaries: %w", err)
+	}
+	defer rows.Close()
+	var out []TripSummary
+	for rows.Next() {
+		var s TripSummary
+		if err := rows.Scan(&s.ID, &s.Title, &s.CityName, &s.SavedAt, &s.UpdatedAt, &s.Days); err != nil {
+			return nil, fmt.Errorf("scan trip summary: %w", err)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // SetKept keeps or un-keeps a trip. It is not an edit: the version does not
@@ -1387,6 +1424,47 @@ func rebuildFlightLinks(fs []TripFlight, p flights.Provider) {
 // platform that knows the conversation but not the trip (Telegram).
 type SessionTrips interface {
 	LatestForSession(ctx context.Context, userID, sessionID uuid.UUID) (*Trip, error)
+}
+
+// Provenance tells a chat draft nobody touched from a trip someone edited.
+// saved_at alone cannot: un-keeping a trip (SetKept false, removing a legacy
+// bookmark) sets it back to NULL whatever was done to the trip meanwhile.
+type Provenance interface {
+	// OnlyChatSaves reports whether the trip has versions, every one of them
+	// a "chat" save, and no marks, walked days or comments.
+	OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error)
+}
+
+// NewProvenance is the Postgres Provenance.
+func NewProvenance(db *pgxpool.Pool, logger *slog.Logger) Provenance {
+	return &repository{db: db, logger: logger.With(slog.String("component", "trip-provenance"))}
+}
+
+// OnlyChatSaves is true when every snapshot of the trip has source "chat"
+// and the traveller left nothing beside it: no marked stop, no walked day,
+// no comment, no journal diary, no photo. Those live outside the snapshots,
+// and a save that replaces the days loses them (a day's completed_at goes
+// with its row; marks, comments, diaries and photo pins are keyed by day or
+// stop id). A photo counts from its upload, before it is confirmed; photos
+// are deleted outright, so there is no deleted_at to skip. A lock needs no
+// clause: it is saved with its own "lock" snapshot. A trip with no
+// snapshots is not: there is nothing to vouch for it. Snapshots from before
+// migration 0141 read "save", so they count as edits.
+func (r *repository) OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error) {
+	var only bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1 AND source <> 'chat')
+		   AND NOT EXISTS (SELECT 1 FROM trip_stop_marks WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_days WHERE trip_id = $1 AND completed_at IS NOT NULL)
+		   AND NOT EXISTS (SELECT 1 FROM trip_comments WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_day_diaries WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_photos WHERE trip_id = $1)`,
+		tripID).Scan(&only)
+	if err != nil {
+		return false, fmt.Errorf("trip provenance: %w", err)
+	}
+	return only, nil
 }
 
 // NewSessionTrips is the Postgres SessionTrips.

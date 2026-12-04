@@ -29,6 +29,10 @@ const (
 	// (Service.ProposeStayChoice): the extractor cannot ask for it, and
 	// normalize refuses it, so a model never gets to name a hotel to save.
 	KindChooseStay Kind = "choose_stay"
+	// KindReplacePlan offers days the chat already generated as the trip's
+	// plan. Like choose_stay it is server-made only (Service.ProposePlanReplace)
+	// and normalize refuses it; the days ride in PlanDays, never to a client.
+	KindReplacePlan Kind = "replace_plan"
 
 	// Stop edits. From the trip page they name stops and days by id; from
 	// chat the extractor names them by day number and stop name, and
@@ -71,6 +75,10 @@ type Action struct {
 
 	ReportID string `json:"report_id,omitempty"` // choose_stay
 
+	// PlanDays are the days a replace_plan card stores. Server data on a
+	// struct a model's output decodes into: vetActions clears it everywhere.
+	PlanDays []trip.TripDay `json:"plan_days,omitempty"` // replace_plan
+
 	Origin      Place  `json:"origin,omitzero"` // search_flights
 	Destination Place  `json:"destination,omitzero"`
 	Depart      string `json:"depart,omitempty"`
@@ -91,6 +99,9 @@ type Action struct {
 	StopName   string `json:"stop_name,omitempty"`
 	PlaceQuery string `json:"place,omitempty"`
 	ToDay      int    `json:"to_day,omitempty"`
+	// Named: the message named a specific place, not a kind of place. Set
+	// only in edit mode, on add_stop and replace_stop.
+	Named bool `json:"named,omitempty"`
 }
 
 // maxPlaceQuery bounds the place a chat message asks to add.
@@ -99,10 +110,23 @@ const maxPlaceQuery = 120
 // normalizeStopEdit checks an extracted stop edit's shape against the trip's
 // day count. Whether the stop and place exist is resolveStopEdit's to find.
 func normalizeStopEdit(a Action, days int) (Action, error) {
+	return normalizeStopEditIn(a, days, false)
+}
+
+// normalizeStopEditIn is normalizeStopEdit with edit mode as a choice. In
+// edit mode an add_stop may omit its day (Day 0: the server chooses), a day
+// that is given must still be in range, and Named is kept on add and replace.
+func normalizeStopEditIn(a Action, days int, editMode bool) (Action, error) {
 	a.StopName, a.PlaceQuery = strings.TrimSpace(a.StopName), strings.TrimSpace(a.PlaceQuery)
 	a.DayID, a.StopID, a.ToDayID, a.Stop = "", "", "", nil // ids come from the trip, never the model
-	if a.Day < 1 || a.Day > days {
-		return a, bad("day %d of %d", a.Day, days)
+	a.PlanDays = nil
+	if !editMode || a.Kind != KindAddStop || a.Day != 0 {
+		if a.Day < 1 || a.Day > days {
+			return a, bad("day %d of %d", a.Day, days)
+		}
+	}
+	if !editMode || (a.Kind != KindAddStop && a.Kind != KindReplaceStop) {
+		a.Named = false
 	}
 	needsStop := a.Kind != KindAddStop
 	needsPlace := a.Kind == KindAddStop || a.Kind == KindReplaceStop
@@ -223,6 +247,8 @@ const maxPassengers = 9
 // model's output is a suggestion, and the rules here are the same ones
 // trip.Service enforces when the traveller confirms.
 func normalize(a Action, cities []string) (Action, error) {
+	a.Named = false // only edit-mode add and replace carry it (normalizeStopEditIn)
+	a.PlanDays = nil
 	switch a.Kind {
 	case KindSetDates:
 		start, err := time.Parse(time.DateOnly, a.StartDate)

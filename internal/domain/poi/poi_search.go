@@ -148,57 +148,11 @@ func (s *ServiceImpl) SearchPOIsByQueryAndCity(ctx context.Context, query, cityN
 		slog.String("query", query),
 		slog.String("city", cityName))
 
-	var pois []locitypes.POIDetailedInfo
-	var cityFound bool
-
-	// Try exact case-insensitive match first (doesn't require pg_trgm extension)
-	city, err := s.cityRepo.FindCityByNameAndCountry(ctx, cityName, "")
-	if err != nil {
-		l.WarnContext(ctx, "Failed to find city by name",
-			slog.Any("error", err),
-			slog.String("city_name", cityName))
-	} else if city != nil {
-		cityFound = true
-		l.InfoContext(ctx, "City found in database",
-			slog.String("city_name", city.Name),
-			slog.String("city_id", city.ID.String()))
-		span.SetAttributes(
-			attribute.String("city.name", city.Name),
-			attribute.String("city.id", city.ID.String()),
-		)
-
-		limit := 20 // default limit
-
-		// A place asked for by name is found by name. The semantic lane only
-		// sees rows that already have an embedding, and a freshly planned
-		// city has none for a while, so "El Rinconcillo" fell through to the
-		// model: ten seconds or more for a place sitting in the table, long
-		// enough that a chat request to add it timed out and re-planned the
-		// trip instead.
-		lexical, lexErr := s.poiRepository.SearchPOIsLexical(ctx, city.ID, query, limit)
-		if lexErr != nil {
-			l.WarnContext(ctx, "Name search failed, trying the semantic lane",
-				slog.Any("error", lexErr),
-				slog.String("city_id", city.ID.String()))
-		}
-		if named := lexicalPOIs(lexical); namesQuery(lexical, query) {
-			span.SetAttributes(attribute.Int("results.count", len(named)), attribute.String("source", "name"))
-			span.SetStatus(codes.Ok, "Search completed by name")
-			return named, nil
-		}
-
-		// Use the semantic search by city method
-		pois, err = s.SearchPOIsSemanticByCity(ctx, query, city.ID, limit)
-		if err != nil {
-			l.WarnContext(ctx, "Database search failed, will try LLM fallback",
-				slog.Any("error", err),
-				slog.String("query", query),
-				slog.String("city_id", city.ID.String()))
-		}
-		// Words that matched something stored beat inventing places.
-		if len(pois) == 0 {
-			pois = lexicalPOIs(lexical)
-		}
+	pois, cityFound, byName := s.searchStored(ctx, query, cityName)
+	if byName {
+		span.SetAttributes(attribute.Int("results.count", len(pois)), attribute.String("source", "name"))
+		span.SetStatus(codes.Ok, "Search completed by name")
+		return pois, nil
 	}
 
 	// If we didn't find the city or got no POI results, fall back to LLM generation
@@ -272,6 +226,85 @@ func (s *ServiceImpl) SearchPOIsByQueryAndCity(ctx context.Context, query, cityN
 	}
 
 	return pois, nil
+}
+
+// FindPOIsInCity is SearchPOIsByQueryAndCity without the fallback: stored
+// places only. An unknown city or no match is an empty result, nil error. It
+// never calls the model and never writes a row, so a caller that edits a trip
+// from what it returns cannot be handed a place that was invented.
+func (s *ServiceImpl) FindPOIsInCity(ctx context.Context, query, cityName string) ([]locitypes.POIDetailedInfo, error) {
+	ctx, span := otel.Tracer("POIService").Start(ctx, "FindPOIsInCity", trace.WithAttributes(
+		attribute.String("query", query),
+		attribute.String("city.name", cityName),
+	))
+	defer span.End()
+
+	pois, cityFound, _ := s.searchStored(ctx, query, cityName)
+	span.SetAttributes(attribute.Bool("city.found", cityFound), attribute.Int("results.count", len(pois)))
+	return pois, nil
+}
+
+// searchStored looks a query up in the places we already hold: the name lane
+// first, and the semantic lane unless the name lane found the place the query
+// names. Lane errors are logged and treated as empty. It reports whether the
+// city exists, and whether the lexical lane alone answered (byName), which
+// SearchPOIsByQueryAndCity uses to keep its early exit: no tracking. It never
+// generates and never writes.
+func (s *ServiceImpl) searchStored(ctx context.Context, query, cityName string) (pois []locitypes.POIDetailedInfo, cityFound, byName bool) {
+	l := s.logger.With(slog.String("method", "searchStored"))
+	span := trace.SpanFromContext(ctx)
+
+	// Try exact case-insensitive match first (doesn't require pg_trgm extension)
+	city, err := s.cityRepo.FindCityByNameAndCountry(ctx, cityName, "")
+	if err != nil {
+		l.WarnContext(ctx, "Failed to find city by name",
+			slog.Any("error", err),
+			slog.String("city_name", cityName))
+		return nil, false, false
+	}
+	if city == nil {
+		return nil, false, false
+	}
+
+	l.InfoContext(ctx, "City found in database",
+		slog.String("city_name", city.Name),
+		slog.String("city_id", city.ID.String()))
+	span.SetAttributes(
+		attribute.String("city.name", city.Name),
+		attribute.String("city.id", city.ID.String()),
+	)
+
+	limit := 20 // default limit
+
+	// A place asked for by name is found by name. The semantic lane only
+	// sees rows that already have an embedding, and a freshly planned
+	// city has none for a while, so "El Rinconcillo" fell through to the
+	// model: ten seconds or more for a place sitting in the table, long
+	// enough that a chat request to add it timed out and re-planned the
+	// trip instead.
+	lexical, lexErr := s.poiRepository.SearchPOIsLexical(ctx, city.ID, query, limit)
+	if lexErr != nil {
+		l.WarnContext(ctx, "Name search failed, trying the semantic lane",
+			slog.Any("error", lexErr),
+			slog.String("city_id", city.ID.String()))
+	}
+	if namesQuery(lexical, query) {
+		return lexicalPOIs(lexical), true, true
+	}
+
+	// Use the semantic search by city method
+	pois, err = s.SearchPOIsSemanticByCity(ctx, query, city.ID, limit)
+	if err != nil {
+		l.WarnContext(ctx, "Database search failed",
+			slog.Any("error", err),
+			slog.String("query", query),
+			slog.String("city_id", city.ID.String()))
+	}
+	// Words that matched something stored beat inventing places.
+	if len(pois) == 0 {
+		pois = lexicalPOIs(lexical)
+	}
+	return pois, true, false
 }
 
 // generatePOIsWithLLM generates POIs using LLM when database search returns no results

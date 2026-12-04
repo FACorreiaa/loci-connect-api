@@ -881,12 +881,15 @@ func (r *RepositoryImpl) GetCityFavorites(ctx context.Context, userID uuid.UUID,
 // activityFeedQuery is the recents feed: everything the user did, newest
 // first, in one pass.
 //
-// Three sources, because "what did I do" is not one table:
+// Four sources, because "what did I do" is not one table:
 //
 //   - llm_interactions — one row per prompt the unified chat stream handled, so
 //     one row per thing the user asked for. This is the bulk of the feed.
 //   - user_saved_itineraries — the trips they kept.
 //   - user_favorites — the places they starred.
+//   - trips — one row per trip with an auto-applied AI edit, dated by the newest
+//     one. Only when $11 (include_trip_edits) is true, so a client that does not
+//     ask gets exactly the three branches above.
 //
 // Four things here are load-bearing.
 //
@@ -985,12 +988,45 @@ favourites AS (
       AND ($10::timestamptz IS NULL OR f.added_at <= $10)
     ORDER BY f.added_at %[1]s, f.id %[1]s
     LIMIT $2
+),
+trip_edits AS (
+    SELECT
+        t.id,
+        'trip_edit'::text,
+        t.id::text,
+        'trip'::text,
+        COALESCE(t.city_name, '')::text,
+        COALESCE(t.city_id::text, '')::text,
+        t.title::text,
+        e.created_at
+    FROM trips t
+    -- The newest auto-applied edit only: one row per trip however many edits it
+    -- has had. A confirmed card is source 'save' or 'editor', never 'ai_edit'.
+    JOIN LATERAL (
+        SELECT s.created_at
+        FROM trip_snapshots s
+        WHERE s.trip_id = t.id AND s.source = 'ai_edit'
+        ORDER BY s.created_at DESC
+        LIMIT 1
+    ) e ON TRUE
+    WHERE $11::bool
+      AND t.user_id = $1
+      AND t.deleted_at IS NULL
+      AND ($5::text[] IS NULL OR 'trip_edit' = ANY($5))
+      AND ($6::text[] IS NULL OR 'trip' = ANY($6))
+      AND ($7::text IS NULL OR t.title ILIKE '%%' || $7 || '%%')
+      AND ($8::text IS NULL OR LOWER(t.city_name) = LOWER($8))
+      AND ($9::timestamptz IS NULL OR e.created_at >= $9)
+      AND ($10::timestamptz IS NULL OR e.created_at <= $10)
+    ORDER BY e.created_at %[1]s, t.id %[1]s
+    LIMIT $2
 )
 SELECT kind, id::text AS id, ref_id, detail, city_name, city_id, label, occurred_at
 FROM (
     SELECT * FROM prompts
     UNION ALL SELECT * FROM saved
     UNION ALL SELECT * FROM favourites
+    UNION ALL SELECT * FROM trip_edits
 ) feed
 -- Qualified on purpose: unqualified "id" would bind to the text alias in the
 -- select list, and text ordering of a UUID is not the ordering each branch
@@ -1033,6 +1069,7 @@ func (r *RepositoryImpl) GetUserActivityFeed(ctx context.Context, userID uuid.UU
 		util.StrZeroPtr(filter.CityName),
 		nilIfZeroTime(filter.Since),
 		nilIfZeroTime(filter.Until),
+		filter.IncludeTripEdits,
 	)
 	if err != nil {
 		l.ErrorContext(ctx, "Failed to query activity feed", slog.Any("error", err))

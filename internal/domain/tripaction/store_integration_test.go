@@ -197,3 +197,67 @@ func TestStore_CheckerOffers(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 }
+
+// A replace_plan card keeps its whole plan, every field of every day and
+// stop, and DismissPending closes only the trip's pending cards of that kind.
+func TestStore_ReplacePlanRoundTripAndDismissPending(t *testing.T) {
+	ctx := context.Background()
+	store := NewStore(testDB)
+	uid, tid := newUserAndTrip(t)
+	date := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	i32 := func(v int32) *int32 { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	str := func(v string) *string { return &v }
+	cityID := uuid.New()
+	days := []trip.TripDay{{
+		ID: uuid.New(), DayNumber: 2, Date: &date, CityID: &cityID, CityName: "Lisbon", CityLat: f64(38.7), CityLon: f64(-9.1), TravelDay: true,
+		Stops: []trip.TripStop{{
+			ID: uuid.New(), POIID: "poi-1", OrderIndex: 3, Name: "Alfama", StartMinute: i32(540), DurationMinutes: i32(90),
+			Notes: "n", BookingURL: str("https://x"), Lat: f64(1.5), Lon: f64(2.5), Address: str("addr"),
+			RecommendationTrace: &trip.RecommendationTrace{RunID: "r", ItemID: "i", Rank: 2, Surface: 1, Channel: 2},
+			UserNote:            "u",
+		}},
+	}, {DayNumber: 3}}
+	first := &Proposal{UserID: uid, TripID: tid, Action: Action{Kind: KindReplacePlan, PlanDays: days}, Summary: "x", ExpiresAt: time.Now().Add(time.Hour)}
+	require.NoError(t, store.Create(ctx, first))
+	got, err := store.Get(ctx, first.ID, uid)
+	require.NoError(t, err)
+	require.Equal(t, days, got.Action.PlanDays, "the plan round-trips whole")
+
+	_, otherTrip := newUserAndTrip(t)
+	card := func(tripID uuid.UUID, k Kind) *Proposal {
+		q := &Proposal{UserID: uid, TripID: tripID, Action: Action{Kind: k, PlanDays: days}, Summary: "x", ExpiresAt: time.Now().Add(time.Hour)}
+		require.NoError(t, store.Create(ctx, q))
+		return q
+	}
+	second := card(tid, KindReplacePlan)
+	otherKind := card(tid, KindSetDates)
+	elsewhere := card(otherTrip, KindReplacePlan)
+	applied := card(tid, KindReplacePlan)
+	require.NoError(t, store.Transition(ctx, applied.ID, StatusPending, StatusApplied))
+
+	require.NoError(t, store.DismissPending(ctx, tid, KindReplacePlan))
+	status := func(id uuid.UUID) (Status, bool) {
+		var st Status
+		var resolved *time.Time
+		require.NoError(t, testDB.QueryRow(ctx, `SELECT status, resolved_at FROM trip_action_proposals WHERE id=$1`, id).Scan(&st, &resolved))
+		return st, resolved != nil
+	}
+	for _, c := range []struct {
+		name     string
+		id       uuid.UUID
+		want     Status
+		resolved bool
+	}{
+		{"the first pending replace_plan", first.ID, StatusDismissed, true},
+		{"the second pending replace_plan", second.ID, StatusDismissed, true},
+		{"another kind on the trip", otherKind.ID, StatusPending, false},
+		{"a replace_plan on another trip", elsewhere.ID, StatusPending, false},
+		{"an applied replace_plan", applied.ID, StatusApplied, true},
+	} {
+		st, resolved := status(c.id)
+		require.Equal(t, c.want, st, c.name)
+		require.Equal(t, c.resolved, resolved, c.name)
+	}
+	require.NoError(t, store.DismissPending(ctx, tid, KindReplacePlan), "nothing left to dismiss is not an error")
+}

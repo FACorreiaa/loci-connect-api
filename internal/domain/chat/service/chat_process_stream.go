@@ -798,29 +798,9 @@ func (l *ServiceImpl) persistResults(
 		slog.Int("top_level_pois", len(data.PointsOfInterest)))
 
 	// Auto-persist the generated itinerary as an editable TripDraft so it appears
-	// in /trips. Best-effort for itinerary/general domains — never fail the stream
-	// on a trip-save error. Persisted ID is stashed on cc.TripID so the completion
-	// event can deep-link the client to /trips/:id.
-	//
-	// A follow-up in a session that already has its trip keeps that trip: the
-	// traveller may have edited it, and a second one would both fork the plan
-	// and leave the itinerary page pointing at an unedited copy.
-	if kept := l.sessionTripToKeep(storageCtx, *cc); kept != uuid.Nil {
-		cc.TripID = kept
-		cc.SuppressTripSave = true
-	}
-	if l.tripRepo != nil && !cc.SuppressTripSave && (cc.Domain == locitypes.DomainItinerary || cc.Domain == locitypes.DomainGeneral) {
-		if tr := buildTripFromCityResponse(cc, data, recommendationRunID); tr != nil {
-			saved, terr := l.tripRepo.SaveTrip(storageCtx, tr, 0)
-			if terr != nil {
-				l.logger.WarnContext(ctx, "auto trip persist failed", slog.Any("error", terr))
-			} else if saved != nil {
-				cc.TripID = saved.ID
-				l.logger.InfoContext(ctx, "auto-persisted trip from itinerary",
-					slog.String("trip_id", saved.ID.String()), slog.Int("days", len(saved.Days)))
-			}
-		}
-	}
+	// in /trips (saveTurnTrip). It runs before sendCompletionEvent, so any card
+	// it sends goes out before complete.
+	l.saveTurnTrip(ctx, storageCtx, cc, data, recommendationRunID, cityID)
 
 	// alternative
 	// Convert rawResponses to builders for compatibility with ProcessAndSaveUnifiedResponse

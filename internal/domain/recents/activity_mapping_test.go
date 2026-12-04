@@ -2,6 +2,7 @@ package recents
 
 import (
 	"testing"
+	"time"
 
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 	recentsv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recents"
@@ -109,7 +110,7 @@ func TestActivityEntryToProto(t *testing.T) {
 func TestActivityFilterFromProto(t *testing.T) {
 	got := activityFilterFromProto(&recentsv1.InteractionFilter{
 		EntityTypes: []string{"prompt", "itinerary"},
-	}, "")
+	}, "", false)
 	if len(got.Kinds) != 1 || got.Kinds[0] != "prompt" {
 		t.Errorf("Kinds = %v, want [prompt]", got.Kinds)
 	}
@@ -120,7 +121,7 @@ func TestActivityFilterFromProto(t *testing.T) {
 		t.Error("an unset sort order must stay newest-first")
 	}
 
-	asc := activityFilterFromProto(nil, "asc")
+	asc := activityFilterFromProto(nil, "asc", false)
 	if !asc.Ascending {
 		t.Error("sort_order asc was ignored")
 	}
@@ -131,8 +132,52 @@ func TestActivityFilterFromProto(t *testing.T) {
 			recentsv1.InteractionType_INTERACTION_TYPE_CHAT,
 			recentsv1.InteractionType_INTERACTION_TYPE_SEARCH,
 		},
-	}, "desc")
+	}, "desc", false)
 	if len(enum.Kinds) != 2 {
 		t.Errorf("Kinds = %v, want favourite and prompt exactly once each", enum.Kinds)
+	}
+}
+
+// An auto-applied edit is one entry per trip. Its id, entity_id and trip_id are
+// all the trip, so the client links straight to it.
+func TestTripEditEntryToProto(t *testing.T) {
+	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	got := activityEntryToProto("user-1", locitypes.ActivityEntry{
+		Kind: locitypes.ActivityKindTripEdit, ID: "trip-1", RefID: "trip-1", Detail: "trip",
+		CityName: "Lisbon", Label: "Lisbon · 3 days", OccurredAt: at,
+	})
+	if got.GetInteractionType() != recentsv1.InteractionType_INTERACTION_TYPE_EDIT_TRIP {
+		t.Errorf("interaction_type = %v, want EDIT_TRIP", got.GetInteractionType())
+	}
+	for name, v := range map[string]string{"id": got.GetId(), "entity_id": got.GetEntityId(), "trip_id": got.GetTripId()} {
+		if v != "trip-1" {
+			t.Errorf("%s = %q, want trip-1", name, v)
+		}
+	}
+	if got.GetEntityType() != "trip_edit" || got.GetMetadata()["kind"] != "trip_edit" {
+		t.Errorf("entity_type/kind = %q/%q, want trip_edit", got.GetEntityType(), got.GetMetadata()["kind"])
+	}
+	if got.GetDescription() != "Edited Lisbon · 3 days" {
+		t.Errorf("description = %q", got.GetDescription())
+	}
+	if got.GetCityName() != "Lisbon" {
+		t.Errorf("city_name = %q", got.GetCityName())
+	}
+	if !got.GetCreatedAt().AsTime().Equal(at) {
+		t.Errorf("created_at = %v, want %v", got.GetCreatedAt().AsTime(), at)
+	}
+}
+
+// include_trip_edits is how a client says it can render an edited-trip row.
+func TestActivityFilterIncludeTripEdits(t *testing.T) {
+	if f := activityFilterFromProto(nil, "", false); f.IncludeTripEdits {
+		t.Error("an old client must not get trip edits")
+	}
+	if f := activityFilterFromProto(nil, "", true); !f.IncludeTripEdits {
+		t.Error("include_trip_edits was ignored")
+	}
+	f := activityFilterFromProto(&recentsv1.InteractionFilter{EntityTypes: []string{"trip_edit"}}, "", true)
+	if len(f.Kinds) != 1 || f.Kinds[0] != "trip_edit" {
+		t.Errorf("Kinds = %v, want [trip_edit]", f.Kinds)
 	}
 }

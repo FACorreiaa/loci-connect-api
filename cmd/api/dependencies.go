@@ -106,6 +106,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/pkg/speech"
 	"github.com/FACorreiaa/loci-connect-api/pkg/storage"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/payment/v1/paymentv1connect"
+	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
 	"github.com/google/uuid"
 )
 
@@ -260,8 +261,12 @@ type Dependencies struct {
 	AssistantHandler         *assistant.Handler
 	// hotelCompare answers pasted hotel links in both chats, and stayChoices
 	// offers its hotels as a trip's stay. Nil unless HOTEL_COMPARE_ENABLED.
-	hotelCompare         *hotelcompare.Service
-	stayChoices          *tripaction.Service
+	hotelCompare *hotelcompare.Service
+	stayChoices  *tripaction.Service
+	// tripActions is the trip-edit service the chat is wired to. Always set
+	// when the chat service is; the e2e suite reads it to prove the edit meter
+	// is attached.
+	tripActions          *tripaction.Service
 	LocalContextHandler  *localcontext.Handler
 	CompareHandler       *compare.Handler
 	PricingHandler       *pricing.Handler
@@ -681,7 +686,7 @@ func (d *Dependencies) initIntegrations() {
 // Both of its provider links are Anthropic, direct: tools need it, and the answer
 // without tools stays on it, never the chat chain, because these prompts carry a
 // person's trips and free endpoints may log them.
-func (d *Dependencies) initAssistant(members assistant.TripResolver, friends assistant.FriendLister, mem assistant.MemoryReader, proposals assistant.TripProposer) error {
+func (d *Dependencies) initAssistant(members assistant.TripResolver, friends assistant.FriendLister, mem assistant.MemoryReader, proposals assistant.TripProposer, edits assistant.TripEditor) error {
 	if !d.Config.Assistant.Enabled {
 		return nil
 	}
@@ -692,6 +697,15 @@ func (d *Dependencies) initAssistant(members assistant.TripResolver, friends ass
 			Trips: d.TripRepo, Members: members, Lists: d.ListSvc, POIs: d.POISvc,
 			Memory: mem, Friends: friends, Visits: d.TravelHistoryRepo, Activity: d.RecentsSvc,
 			Proposals: proposals, Favourites: d.POISvc, ListItems: d.ListSvc,
+			// ASSISTANT_TRIP_EDIT_ENABLED (default off) adds edit_trip, for clients
+			// that render trip_edited: it adds places the caller typed to their
+			// own trip, one edit unit per edit_trip call (up to Limits.Proposals
+			// calls an ask).
+			Edits: edits, TripEditEnabled: envFlag("ASSISTANT_TRIP_EDIT_ENABLED", false),
+			// Read at call time: d.TripHandler gains options after this.
+			PresentTrip: func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft {
+				return d.TripHandler.PresentTrip(ctx, viewer, t)
+			},
 		},
 	}
 	if d.hotelCompare != nil {
@@ -1259,6 +1273,7 @@ func (d *Dependencies) initHandlers() error {
 		// Planning together: a trip's members see the same proposals, suggest
 		// stop edits, react, and the owner applies.
 		var assistantProposals assistant.TripProposer
+		var assistantEdits assistant.TripEditor
 		if chatImpl, ok := d.ChatService.(*chatservice.ServiceImpl); ok {
 			// A follow-up in a session that already has a trip keeps it
 			// rather than saving another.
@@ -1274,41 +1289,70 @@ func (d *Dependencies) initHandlers() error {
 				checkerOffers = store
 			}
 			tripActions := tripaction.NewService(tripaction.Deps{
-				LLM:       chatImpl.ActionLLM(),
-				Checker:   checkerOffers,
-				Store:     store,
-				Board:     store,
-				Members:   trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc),
-				Notify:    tripNotifier,
-				Analytics: d.Analytics,
-				Trips:     d.TripRepo,
-				Plans:     d.TripService,
-				Hotels:    d.POISvc,
-				Spots:     d.POISvc,
-				Places:    newForwardGeocoder(d.AppCache),
-				Regen:     chatImpl,
-				Sessions:  d.ChatRepo,
-				Logger:    d.Logger,
+				LLM:     chatImpl.ActionLLM(),
+				Checker: checkerOffers,
+				Meter: tripaction.NewMeter(d.DB.Pool, d.SubscriptionService, tripaction.MeterLimits{
+					EditFree:   envCap("TRIP_EDIT_DAILY_LIMIT_FREE", 20),
+					EditPro:    envCap("TRIP_EDIT_DAILY_LIMIT_PRO", 100),
+					ReplanFree: envCap("TRIP_REPLAN_DAILY_LIMIT_FREE", 3),
+					ReplanPro:  envCap("TRIP_REPLAN_DAILY_LIMIT_PRO", 15),
+				}, d.Logger),
+				EditLog:      tripaction.NewEditLog(d.DB.Pool),
+				Store:        store,
+				Board:        store,
+				Members:      trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc),
+				Notify:       tripNotifier,
+				Analytics:    d.Analytics,
+				Trips:        d.TripRepo,
+				Owned:        d.TripRepo,
+				SessionTrips: trip.NewSessionTrips(d.DB.Pool, d.Logger),
+				Plans:        d.TripService,
+				Hotels:       d.POISvc,
+				Spots:        d.POISvc,
+				Finder:       d.POISvc,
+				Places:       newForwardGeocoder(d.AppCache),
+				Regen:        chatImpl,
+				Sessions:     d.ChatRepo,
+				Logger:       d.Logger,
 			})
-			chatImpl.SetTripActions(tripActions)
+			d.tripActions = tripActions
+			chatImpl.SetTripEditor(tripActions)
+			// Clients that render trip_edit and trip_pick get their turns
+			// routed, once the flags say so.
+			chatImpl.SetTripRouter(tripActions)
+			// A session follow-up that regenerates offers its new plan to a
+			// kept trip as a replace_plan card, instead of leaving it stale.
+			chatImpl.SetPlanReplacer(tripActions)
+			// Only a draft nothing but the chat ever wrote is refreshed
+			// without asking.
+			chatImpl.SetTripProvenance(trip.NewProvenance(d.DB.Pool, d.Logger))
+			chatImpl.SetTripEdit(chatservice.TripEditConfig{
+				Routing:          envFlag("TRIP_EDIT_ROUTING_ENABLED", false),
+				AutoApply:        envFlag("TRIP_EDIT_AUTO_APPLY_ENABLED", false),
+				SessionFollowUps: envFlag("SESSION_FOLLOWUP_EDITS_ENABLED", false),
+			})
 			// Pasted hotel links, in both chats. Off unless switched on.
 			if cmp := d.newHotelCompare(stayMap); cmp != nil {
 				d.hotelCompare, d.stayChoices = cmp, tripActions
 				chatImpl.SetHotelCompare(cmp, tripActions)
 			}
-			d.ChatHandler = d.ChatHandler.WithTripActions(tripActions).WithTripProposals(tripActions)
+			d.ChatHandler = d.ChatHandler.WithTripActions(tripActions).WithTripProposals(tripActions).
+				// Read at call time: d.TripHandler gains options after this.
+				WithTripPresenter(func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft {
+					return d.TripHandler.PresentTrip(ctx, viewer, t)
+				})
 			if checkerOffers != nil {
 				d.TripHandler = d.TripHandler.WithStopFixes(tripActions)
 				d.Logger.Info("stop checks: offering moves for shut stops")
 			}
-			assistantProposals = tripActions
+			assistantProposals, assistantEdits = tripActions, tripActions
 			// Telegram gets the same proposals as buttons. The bridge was built
 			// earlier (initMessaging); WithTripPlanner attaches to it in place.
 			if d.Messaging != nil {
 				d.Messaging.WithTripPlanner(tripcards.New(d.ChatService, trip.NewSessionTrips(d.DB.Pool, d.Logger), tripActions, d.Logger))
 			}
 		}
-		if err := d.initAssistant(trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc), socialdomain.NewRepository(d.DB.Pool), memorySvc, assistantProposals); err != nil {
+		if err := d.initAssistant(trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc), socialdomain.NewRepository(d.DB.Pool), memorySvc, assistantProposals, assistantEdits); err != nil {
 			return fmt.Errorf("assistant: %w", err)
 		}
 	}
@@ -1924,6 +1968,16 @@ func (a placePOIUpserterAdapter) UpsertPOIByIdentity(ctx context.Context, name s
 // envInt reads a positive integer from the environment, or def.
 func envInt(key string, def int) int {
 	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+// envCap reads a daily cap from the environment. Unlike envInt it takes 0 and
+// negatives as they are, since a cap of 0 or less refuses every request; only
+// an unset or unreadable value is def.
+func envCap(key string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil {
 		return v
 	}
 	return def

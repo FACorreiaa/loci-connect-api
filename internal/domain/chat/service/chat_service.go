@@ -77,6 +77,9 @@ type LlmInteractiontService interface {
 	) error
 
 	ProcessUnifiedChatMessageStream(cc common.ChatContext) error
+	// RouteTripTurn decides whether a turn is answered as an edit of its
+	// bound trip, before the handler charges anything for it.
+	RouteTripTurn(cc common.ChatContext) (common.TripTurn, error)
 
 	// GetUserChatSessions Chat session management
 	GetUserChatSessions(ctx context.Context, userID uuid.UUID, page, limit int) (*locitypes.ChatSessionsResponse, error)
@@ -117,9 +120,15 @@ type ServiceImpl struct {
 	poiSvc    poi.Service // POI service for nearby queries with cache + DB + LLM fallback
 	listSvc   itinerarylist.Service
 	tripRepo  trip.Repository // auto-persist generated itineraries as editable trips
-	// Optional, attached with SetTripActions: turns bound to a trip propose
-	// changes to it (dates, hotels, re-plan, flights) instead of regenerating.
-	tripActions TripActionProposer
+	// Optional, attached with SetTripEditor: RouteTripTurn answers a turn
+	// bound to a trip with changes to it (dates, hotels, re-plan, flights)
+	// instead of a search.
+	tripEditor TripEditor
+	// tripRouter and tripEdit route the turns of clients that render
+	// trip_edit and trip_pick (SetTripRouter, SetTripEdit). Without a router,
+	// or with routing off, every bound turn is answered as cards.
+	tripRouter TripRouter
+	tripEdit   TripEditConfig
 	// Optional, attached with SetHotelCompare: a message with hotel listing
 	// links in it is answered with a comparison report instead of a plan.
 	hotelCompare HotelComparer
@@ -127,8 +136,15 @@ type ServiceImpl struct {
 	// sessionTrips finds the trip a resumed session already produced, so a
 	// follow-up does not save a second one. Nil keeps the old behaviour.
 	sessionTrips trip.SessionTrips
-	cache        cachestore.Store
-	model        string
+	// planReplacer offers a session follow-up's new plan to a kept trip as a
+	// replace_plan card (SetPlanReplacer). Nil sends no card.
+	planReplacer PlanReplacer
+	// tripProvenance says whether a follow-up's draft is untouched, so its
+	// days may be replaced without a card (SetTripProvenance). Nil: every
+	// trip gets the card.
+	tripProvenance trip.Provenance
+	cache          cachestore.Store
+	model          string
 	// provider is the configured upstream, used to attribute an interaction
 	// whose model id does not name its vendor.
 	provider    string
@@ -308,6 +324,10 @@ func NewLlmInteractiontService(interestRepo interests.Repository,
 	go service.processDeadLetterQueue(deadLetterCtx)
 	return service, nil
 }
+
+// SetLogger replaces the logger. For tests: a zero-value service built in
+// another package has none.
+func (l *ServiceImpl) SetLogger(logger *slog.Logger) { l.logger = logger }
 
 // SetPreferenceVectors enables preference-aware semantic POI ranking in chat.
 func (l *ServiceImpl) SetPreferenceVectors(r preference.VectorReader) {

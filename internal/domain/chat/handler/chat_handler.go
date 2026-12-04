@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/hotelcompare"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/preference"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/runs"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/subscription"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
@@ -50,6 +53,19 @@ type ChatHandler struct {
 	tripActions TripActions
 	proposals   TripProposals
 	taste       preference.POIScorer
+	presentTrip TripPresenter
+}
+
+// TripPresenter is a trip as the trip API returns it to its owner: stops
+// hydrated with their places, checks and pictures (trip.Handler.PresentTrip).
+// Nil when viewer is not the trip's owner.
+type TripPresenter func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft
+
+// WithTripPresenter hydrates the trip a trip_edit carries to its owner. Nil
+// (the default) sends the bare mapped trip.
+func (h *ChatHandler) WithTripPresenter(p TripPresenter) *ChatHandler {
+	h.presentTrip = p
+	return h
 }
 
 // AttributionIssuer persists the exact traces emitted to an authenticated user.
@@ -163,6 +179,14 @@ func (h *ChatHandler) StreamChat(
 	// city's budget per possible city of a multi-city trip; each city's
 	// generation is bounded to perCityBudget inside the pipeline.
 	llmCtx, llmCancel := context.WithTimeout(context.WithoutCancel(ctx), streamBudget())
+	// Every return before the pipeline goroutine takes llmCtx over cancels
+	// it, panics included.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			llmCancel()
+		}
+	}()
 
 	// Resume/trip context from the request. session_id asks the server to
 	// continue an existing session rather than mint a new one.
@@ -207,6 +231,10 @@ func (h *ChatHandler) StreamChat(
 		TripID:             tripID,
 		HotelComparisonCapable: slices.Contains(req.Msg.GetCapabilities(),
 			chatv1.ClientCapability_CLIENT_CAPABILITY_HOTEL_COMPARISON),
+		TripEditCapable: slices.Contains(req.Msg.GetCapabilities(),
+			chatv1.ClientCapability_CLIENT_CAPABILITY_TRIP_EDIT),
+		SearchOnly: req.Msg.GetIntent() == chatv1.ChatIntent_CHAT_INTENT_SEARCH,
+		RequestID:  req.Msg.GetRequestId(),
 	}
 
 	// bufSessionID keys the resume buffer. The start event names the session
@@ -227,33 +255,64 @@ func (h *ChatHandler) StreamChat(
 	// produced while the client was gone and keeps receiving new ones.
 	if cc.ResumeToken != "" && requestedSessionID != uuid.Nil {
 		if handled, rErr := h.resume(ctx, stream, userID, requestedSessionID, cc.ResumeToken); handled {
-			llmCancel()
 			return rErr
 		}
 	}
 
-	var tracker *runs.Tracker
-	if h.runs != nil {
-		if res, ok := runs.ReservationFrom(ctx); ok {
-			res.Claim()
-			tracker = runs.NewTracker(h.runs, res.RunID, h.onRunFinish, h.logger)
-		} else if cc.ResumeToken != "" {
-			// The cap interceptor lets every resume through, but this one is
-			// about to generate: hold it to the same cap, and track it like
-			// any other run so its row finishes and its owner hears about it.
-			runID, rErr := h.runs.Reserve(ctx, userID)
-			switch {
-			case errors.Is(rErr, runs.ErrAtCapacity):
-				llmCancel()
-				return connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("%s", runs.CapMessage))
-			case rErr != nil:
-				// Same fail-open rule as the interceptor: a DB hiccup must
-				// not cost someone their search.
-				h.logger.Error("run reservation failed; serving uncapped", "error", rErr)
-			default:
-				tracker = runs.NewTracker(h.runs, runID, h.onRunFinish, h.logger)
+	// The turn is decided before anything is charged: a trip turn answered
+	// as an edit costs one edit unit (spent inside Edit) and no search.
+	turn, err := h.routeTripTurn(cc)
+	if err != nil {
+		if ce := tripaction.LimitConnectError(err); ce != nil {
+			return ce
+		}
+		// A re-send still in flight (Aborted) says what it is.
+		var ce *connect.Error
+		if errors.As(err, &ce) {
+			return ce
+		}
+		// ErrNoMeter, or anything else: a missed wire is an outage, never
+		// free edits.
+		return connect.NewError(connect.CodeInternal, err)
+	}
+	if turn.Handled {
+		// No run is claimed (the cap interceptor releases the reservation)
+		// and nothing is buffered for resume: a re-send with the same
+		// request_id replays the cards.
+		return h.sendTripTurn(ctx, stream, userID, turn.Events)
+	}
+
+	// Everything from here generates. It needs a run slot, then one search,
+	// in that order: a refusal at the run cap never charges. The search is
+	// charged on the request's own context, which the quota interceptor armed.
+	res, reserved := runs.ReservationFrom(ctx)
+	ownRun := uuid.Nil
+	if h.runs != nil && !reserved && cc.ResumeToken != "" {
+		if ownRun, err = h.reserveResume(ctx, userID); err != nil {
+			return err
+		}
+	}
+	if err := subscription.ChargeSearch(ctx); err != nil {
+		// An unclaimed interceptor reservation is released by the
+		// interceptor; the resume's own is given back here.
+		if ownRun != uuid.Nil {
+			if rErr := h.runs.Release(context.WithoutCancel(ctx), ownRun); rErr != nil {
+				h.logger.Warn("release resume run", "run_id", ownRun, "error", rErr)
 			}
 		}
+		return err
+	}
+	// A session follow-up the edit path found nothing to change in refreshes
+	// that trip when it regenerates, rather than leaving it stale.
+	cc.FollowUpTripID = turn.SessionTripID
+
+	var tracker *runs.Tracker
+	switch {
+	case h.runs != nil && reserved:
+		res.Claim()
+		tracker = runs.NewTracker(h.runs, res.RunID, h.onRunFinish, h.logger)
+	case ownRun != uuid.Nil:
+		tracker = runs.NewTracker(h.runs, ownRun, h.onRunFinish, h.logger)
 	}
 
 	// record observes each live event for the run tracker, then buffers it for
@@ -274,6 +333,7 @@ func (h *ChatHandler) StreamChat(
 		}
 	}
 
+	handedOff = true
 	go func() {
 		defer func() {
 			llmCancel()
@@ -358,6 +418,52 @@ func (h *ChatHandler) StreamChat(
 			return nil
 		}
 	}
+}
+
+// reserveResume holds a resume that is about to generate to the run cap,
+// which the cap interceptor lets every resume through, and tracks it like any
+// other run so its row finishes and its owner hears about it. uuid.Nil with
+// no error is the interceptor's fail-open rule: a DB hiccup must not cost
+// someone their search.
+func (h *ChatHandler) reserveResume(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {
+	runID, err := h.runs.Reserve(ctx, userID)
+	switch {
+	case errors.Is(err, runs.ErrAtCapacity):
+		return uuid.Nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("%s", runs.CapMessage))
+	case err != nil:
+		h.logger.Error("run reservation failed; serving uncapped", "error", err)
+		return uuid.Nil, nil
+	}
+	return runID, nil
+}
+
+// routeTripTurn is RouteTripTurn with a panic turned into an error. It runs
+// on the RPC goroutine, outside the pipeline's recover, and a panic there
+// must neither take the process down nor fall through to a search.
+func (h *ChatHandler) routeTripTurn(cc common.ChatContext) (turn common.TripTurn, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			h.logger.Error("trip turn routing panicked", "recover", r, "stack", string(debug.Stack()))
+			turn, err = common.TripTurn{}, errors.New("internal error")
+		}
+	}()
+	return h.service.RouteTripTurn(cc)
+}
+
+// sendTripTurn sends the events of a turn answered as an edit, in order.
+func (h *ChatHandler) sendTripTurn(ctx context.Context, stream *connect.ServerStream[chatv1.StreamEvent], userID uuid.UUID, events []locitypes.StreamEvent) error {
+	for _, ev := range events {
+		resp, err := h.mapEventToProto(ctx, ev, userID)
+		if err != nil {
+			h.logger.Error("Failed to map event", "error", err)
+			continue
+		}
+		if err := stream.Send(resp); err != nil {
+			h.logger.Info("Client disconnected during a trip edit turn", "error", err)
+			return nil
+		}
+	}
+	return nil
 }
 
 // toConnectError converts an error to a Connect error.
@@ -705,6 +811,26 @@ func (h *ChatHandler) mapEventToProto(ctx context.Context, event locitypes.Strea
 			Proposal: tripaction.ToProto(&p),
 		}}
 
+	case locitypes.EventTypeTripEdit:
+		var r tripaction.EditResult
+		if !decodeData(event.Data, &r) {
+			return nil, fmt.Errorf("trip edit event %q: undecodable data", event.EventID)
+		}
+		p := tripaction.EditToProto(&r, userID)
+		// EditToProto set the trip only for its owner; only then is it
+		// hydrated, and the presenter checks the owner again.
+		if p.Trip != nil && h.presentTrip != nil {
+			p.Trip = h.presentTrip(ctx, userID, r.Trip)
+		}
+		resp.Payload = &chatv1.StreamEvent_TripEdit{TripEdit: p}
+
+	case locitypes.EventTypeTripPick:
+		var picks []trip.TripSummary
+		if !decodeData(event.Data, &picks) {
+			return nil, fmt.Errorf("trip pick event %q: undecodable data", event.EventID)
+		}
+		resp.Payload = &chatv1.StreamEvent_TripPick{TripPick: tripaction.PicksToProto(picks)}
+
 	case "activities":
 		pois, gcd, sid := decodeDomainList(event.Data)
 		attributePOIs(pois, event, userID)
@@ -930,6 +1056,10 @@ func eventTypeToProto(t string) chatv1.StreamEventType {
 		return chatv1.StreamEventType_STREAM_EVENT_TYPE_GASTRONOMY
 	case locitypes.EventTypeActionProposal:
 		return chatv1.StreamEventType_STREAM_EVENT_TYPE_ACTION_PROPOSAL
+	case locitypes.EventTypeTripEdit:
+		return chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_EDIT
+	case locitypes.EventTypeTripPick:
+		return chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_PICK
 	case locitypes.EventTypeAccessibleRoute:
 		return chatv1.StreamEventType_STREAM_EVENT_TYPE_ACCESSIBLE_ROUTE
 	case locitypes.EventTypeHotelComparison:

@@ -67,6 +67,103 @@ func TestChatResaveStaysDraft(t *testing.T) {
 	assert.Nil(t, d2.SavedAt)
 }
 
+// OnlyChatSaves reads the trip's history, not saved_at: a trip edited while
+// kept and then un-kept is a draft again, but not an untouched one.
+func TestOnlyChatSaves(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	prov := NewProvenance(testTripDB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	uid := newTripUser(t, "kept-provenance-"+uuid.NewString()+"@loci.test")
+
+	only := func(id uuid.UUID) bool {
+		t.Helper()
+		ok, err := prov.OnlyChatSaves(ctx, id)
+		require.NoError(t, err)
+		return ok
+	}
+
+	d := newDraft(t, repo, uid)
+	require.True(t, only(d.ID), "a chat draft")
+	d.ChangeSource = "chat"
+	d, err := repo.SaveTrip(ctx, d, d.Version)
+	require.NoError(t, err)
+	require.True(t, only(d.ID), "re-saved by the chat")
+
+	d.ChangeSource = "editor"
+	d, err = repo.SaveTrip(ctx, d, d.Version)
+	require.NoError(t, err)
+	_, err = repo.SetKept(ctx, d.ID, uid, false)
+	require.NoError(t, err)
+	got, err := repo.GetTrip(ctx, d.ID, uid)
+	require.NoError(t, err)
+	require.Nil(t, got.SavedAt, "un-kept: a draft again")
+	require.False(t, only(d.ID), "but one the traveller edited")
+
+	got.ChangeSource = "chat"
+	_, err = repo.SaveTrip(ctx, got, got.Version)
+	require.NoError(t, err)
+	require.False(t, only(d.ID), "a later chat save does not wash the edit out")
+
+	require.False(t, only(uuid.New()), "no history vouches for nothing")
+
+	// Progress is stored beside the trip, not in its snapshots, and a save
+	// that replaces the days loses it: a marked stop, a walked day or a
+	// comment makes a chat-only draft the traveller's.
+	for name, touch := range map[string]func(tr *Trip){
+		"a marked stop": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, 2)`,
+				tr.Days[0].Stops[0].ID, tr.ID)
+			require.NoError(t, err)
+		},
+		"a completed day": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `UPDATE trip_days SET completed_at = NOW() WHERE id = $1`, tr.Days[0].ID)
+			require.NoError(t, err)
+		},
+		"a comment": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `INSERT INTO trip_comments (trip_id, stop_id, author_id, body) VALUES ($1, $2, $3, 'book ahead')`,
+				tr.ID, tr.Days[0].Stops[0].ID, uid)
+			require.NoError(t, err)
+		},
+		// The journal is written beside the trip too, keyed by day and stop
+		// ids a replaced plan no longer has.
+		"a day diary": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `INSERT INTO trip_day_diaries (day_id, trip_id, body) VALUES ($1, $2, 'sunset at the river')`,
+				tr.Days[0].ID, tr.ID)
+			require.NoError(t, err)
+		},
+		"a photo": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `
+				INSERT INTO trip_photos (user_id, trip_id, day_id, stop_id, object_key, content_type, size_bytes, status)
+				VALUES ($1, $2, $3, $4, $5, 'image/jpeg', 1024, 'ready')`,
+				uid, tr.ID, tr.Days[0].ID, tr.Days[0].Stops[0].ID, "trips/"+uuid.NewString()+".jpg")
+			require.NoError(t, err)
+		},
+		"a photo still uploading": func(tr *Trip) {
+			_, err := testTripDB.Exec(ctx, `
+				INSERT INTO trip_photos (user_id, trip_id, day_id, object_key, content_type, size_bytes)
+				VALUES ($1, $2, $3, $4, 'image/jpeg', 1024)`,
+				uid, tr.ID, tr.Days[0].ID, "trips/"+uuid.NewString()+".jpg")
+			require.NoError(t, err)
+		},
+		// A lock is saved with its own "lock" snapshot, so a locked draft is
+		// not a chat-only one.
+		"a locked stop": func(tr *Trip) {
+			h, _ := trackingHandler()
+			p := getDraft(t, h, uid, tr.ID.String())
+			lockStop(t, h, uid, p, tr.Days[0].Stops[0].ID.String(), true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := newDraft(t, repo, uid)
+			require.NotEqual(t, uuid.Nil, tr.Days[0].ID)
+			require.NotEqual(t, uuid.Nil, tr.Days[0].Stops[0].ID)
+			require.True(t, only(tr.ID), "chat-only before")
+			touch(tr)
+			require.False(t, only(tr.ID), "touched: not untouched any more")
+		})
+	}
+}
+
 func TestUserNoteRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	repo := keptRepo()
@@ -335,4 +432,49 @@ func TestTripsForBookmarks(t *testing.T) {
 	got, err = repo.TripsForBookmarks(ctx, stranger, refs[:1])
 	require.NoError(t, err)
 	assert.Nil(t, got[0])
+}
+
+func TestListTripSummariesSkipsDeletedAndOthers(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	uid := newTripUser(t, "sum-"+uuid.NewString()+"@loci.test")
+	other := newTripUser(t, "sum-other-"+uuid.NewString()+"@loci.test")
+	save := func(owner uuid.UUID, city string, days int) *Trip {
+		t.Helper()
+		var ds []TripDay
+		for i := 1; i <= days; i++ {
+			ds = append(ds, TripDay{DayNumber: int32(i), Stops: []TripStop{{Name: "S"}}})
+		}
+		tr, err := repo.SaveTrip(ctx, &Trip{UserID: owner, CityName: city, Title: city, Days: ds}, 0)
+		require.NoError(t, err)
+		return tr
+	}
+	setSaved := func(id uuid.UUID, ago time.Duration) {
+		_, err := testTripDB.Exec(ctx, `UPDATE trips SET saved_at = $2 WHERE id = $1`, id, time.Now().Add(-ago))
+		require.NoError(t, err)
+	}
+	older := save(uid, "Older", 3)
+	setSaved(older.ID, 48*time.Hour)
+	newer := save(uid, "Newer", 1)
+	setSaved(newer.ID, time.Hour)
+	draftTrip := newDraft(t, repo, uid) // saved_at NULL: ordered by updated_at, which is now
+	gone := save(uid, "Gone", 1)
+	require.NoError(t, repo.SoftDelete(ctx, gone.ID, uid))
+	save(other, "Theirs", 1)
+	member := save(other, "Member", 1)
+	_, err := testTripDB.Exec(ctx, `INSERT INTO trip_members (trip_id, user_id, role) VALUES ($1, $2, 'co_planner')`, member.ID, uid)
+	require.NoError(t, err)
+
+	got, err := repo.ListTripSummaries(ctx, uid, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, []uuid.UUID{draftTrip.ID, newer.ID, older.ID}, []uuid.UUID{got[0].ID, got[1].ID, got[2].ID})
+	assert.Equal(t, []int{1, 1, 3}, []int{got[0].Days, got[1].Days, got[2].Days})
+	assert.Nil(t, got[0].SavedAt)
+	require.NotNil(t, got[2].SavedAt)
+	assert.Equal(t, "Older", got[2].CityName)
+
+	limited, err := repo.ListTripSummaries(ctx, uid, 2)
+	require.NoError(t, err)
+	assert.Len(t, limited, 2)
 }

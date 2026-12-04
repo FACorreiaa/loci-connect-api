@@ -91,3 +91,9 @@ func TestStars(t *testing.T) {
 	require.True(t, starsWithin("", 0, 5), "no filter keeps unrated hotels")
 	require.False(t, starsWithin("", 4, 5), "a filter drops unrated hotels")
 }
+
+func TestNormalizeDropsNamedOnOtherKinds(t *testing.T) {
+	a, err := normalize(Action{Kind: KindSetDates, StartDate: "2026-11-12", EndDate: "2026-11-13", Named: true}, []string{"Lisbon"})
+	require.NoError(t, err)
+	require.False(t, a.Named, "named means something only on add and replace")
+}

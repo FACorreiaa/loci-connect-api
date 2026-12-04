@@ -88,6 +88,9 @@ func (h *ChatHandler) DismissTripAction(ctx context.Context, req *connect.Reques
 }
 
 func (h *ChatHandler) tripActionError(ctx context.Context, err error) error {
+	if ce := tripaction.LimitConnectError(err); ce != nil {
+		return ce
+	}
 	switch {
 	case errors.Is(err, tripaction.ErrNotFound), errors.Is(err, trip.ErrNotFound):
 		return connect.NewError(connect.CodeNotFound, err)

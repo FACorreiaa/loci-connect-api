@@ -188,3 +188,30 @@ func TestSearchPOIsLexical_RespectsLimit(t *testing.T) {
 	require.Len(t, hits, 3, "limit was not applied")
 	require.True(t, contains(hitNames(hits), "Wanderlust Spot One"))
 }
+
+// A place the table does not hold is reported as missing, never invented: the
+// lookup must not write a place or a city, whether the city is known or not.
+// Embeddings are dummy in this harness, so the semantic lane errors and is
+// treated as empty.
+func TestFindUnknownPlaceInsertsNothing(t *testing.T) {
+	ctx := context.Background()
+	cityName := "Find City " + uuid.NewString()[:8]
+	cityID := uuid.New()
+	insertTestCity(t, cityID, cityName)
+	insertSearchablePOI(t, cityID, "Real Tapas Bar", "restaurant", "Serves tapas.")
+
+	count := func(table string) int {
+		var n int
+		require.NoError(t, testDB.QueryRow(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n))
+		return n
+	}
+	poisBefore, citiesBefore := count("points_of_interest"), count("cities")
+
+	for _, city := range []string{cityName, "Atlantis " + uuid.NewString()[:8]} {
+		got, err := testService.FindPOIsInCity(ctx, "Zzyzx Imaginary Lounge", city)
+		require.NoError(t, err)
+		require.Empty(t, got)
+	}
+	require.Equal(t, poisBefore, count("points_of_interest"), "FindPOIsInCity inserted into points_of_interest")
+	require.Equal(t, citiesBefore, count("cities"), "FindPOIsInCity inserted into cities")
+}

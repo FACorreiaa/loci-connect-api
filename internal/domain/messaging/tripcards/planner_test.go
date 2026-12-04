@@ -163,3 +163,11 @@ func TestPropose_OnlyMessagesThatCouldAskForAChangeReachTheModel(t *testing.T) {
 		require.Equal(t, want, actions.proposed, text)
 	}
 }
+
+func TestPlannerReplanLimitReply(t *testing.T) {
+	limit := &tripaction.LimitError{Unit: tripaction.UnitReplan, Limit: 3}
+	p := New(fakeSessions{}, fakeTrips{}, &fakeActions{applyErr: limit}, quiet)
+	text, final := p.Apply(context.Background(), uuid.New(), "a@b.c", uuid.New(), nil)
+	require.Equal(t, "You've used today's 3 AI re-plans. Try again tomorrow.", text)
+	require.False(t, final, "the button stays for tomorrow")
+}

@@ -97,6 +97,10 @@ type Store interface {
 	Create(ctx context.Context, p *Proposal) error
 	Get(ctx context.Context, id, userID uuid.UUID) (*Proposal, error)
 	Transition(ctx context.Context, id uuid.UUID, from, to Status) error
+	// DismissPending dismisses every pending proposal of the given kind on a
+	// trip, whoever made it. It is how a newer replace_plan card supersedes
+	// an older one.
+	DismissPending(ctx context.Context, tripID uuid.UUID, kind Kind) error
 }
 
 // CheckerStore keeps the stop checker's offers. They differ from every other
@@ -304,6 +308,15 @@ func (s *pgStore) Tallies(ctx context.Context, ids []uuid.UUID, viewer uuid.UUID
 func (s *pgStore) MarkApplied(ctx context.Context, id, by uuid.UUID) error {
 	if _, err := s.db.Exec(ctx, `UPDATE trip_action_proposals SET applied_by = $2 WHERE id = $1`, id, by); err != nil {
 		return fmt.Errorf("mark trip action applied: %w", err)
+	}
+	return nil
+}
+
+func (s *pgStore) DismissPending(ctx context.Context, tripID uuid.UUID, kind Kind) error {
+	if _, err := s.db.Exec(ctx, `
+		UPDATE trip_action_proposals SET status = 'dismissed', resolved_at = NOW()
+		WHERE trip_id = $1 AND status = 'pending' AND action->>'kind' = $2`, tripID, string(kind)); err != nil {
+		return fmt.Errorf("dismiss pending %s: %w", kind, err)
 	}
 	return nil
 }

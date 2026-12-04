@@ -188,6 +188,77 @@ func (s *Service) MoveStop(ctx context.Context, userID, tripID uuid.UUID, baseVe
 	return s.editDays(ctx, userID, tripID, baseVersion, func(t *Trip) error { return moveStop(t, stopID, toDayID, toIndex) })
 }
 
+// StopOpKind names one stop edit in an EditStops batch.
+type StopOpKind int
+
+const (
+	StopAdd StopOpKind = iota + 1
+	StopRemove
+	StopReplace
+	StopMoveOp
+)
+
+// StopOp is one edit in a batch. Which fields apply depends on Kind.
+type StopOp struct {
+	Kind    StopOpKind
+	DayID   uuid.UUID // StopAdd
+	StopID  uuid.UUID // StopRemove, StopReplace, StopMoveOp
+	Stop    TripStop  // StopAdd, StopReplace
+	ToDayID uuid.UUID // StopMoveOp
+	ToIndex int
+}
+
+// EditMeta is how a save is recorded: the version's source, summary and actor.
+type EditMeta struct {
+	Source, Summary string
+	ActorID         uuid.UUID
+}
+
+// EditStops applies ops in order as one version and one snapshot, or none of
+// them. A later op sees what the earlier ones did.
+//
+// The id a caller puts on an added stop is not kept: the repository picks new
+// ids for new stops when it saves. Aiming a later op at a stop the batch adds
+// works only in memory, through that id; read new ids off the returned trip.
+// A remove, replace or move must name its stop, so a nil StopID (which would
+// hit an added stop left without an id) is refused.
+func (s *Service) EditStops(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, meta EditMeta, ops []StopOp) (*Trip, error) {
+	if len(ops) == 0 {
+		return nil, invalid("no stop edits")
+	}
+	for _, op := range ops {
+		if op.Kind != StopAdd && op.StopID == uuid.Nil {
+			return nil, invalid("a stop edit needs the stop's id")
+		}
+	}
+	return s.editDays(ctx, userID, tripID, baseVersion, func(t *Trip) error {
+		for _, op := range ops {
+			var err error
+			switch op.Kind {
+			case StopAdd:
+				err = addStop(t, op.DayID, op.Stop)
+			case StopRemove:
+				_, err = removeStop(t, op.StopID)
+			case StopReplace:
+				err = replaceStop(t, op.StopID, op.Stop)
+			case StopMoveOp:
+				err = moveStop(t, op.StopID, op.ToDayID, op.ToIndex)
+			default:
+				err = invalid("unknown stop edit")
+			}
+			if err != nil {
+				return err
+			}
+		}
+		t.ChangeSource, t.ChangeSummary = meta.Source, meta.Summary
+		if meta.ActorID != uuid.Nil {
+			actor := meta.ActorID
+			t.ActorID = &actor
+		}
+		return nil
+	})
+}
+
 const maxStopNoteRunes = 2000
 
 func shiftDates(days []TripDay, by int) {
