@@ -113,3 +113,33 @@ func TestAIEditKeepsADraft(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, got.SavedAt)
 }
+
+// An AI edit is a whole-trip save that is not a lock change, so the stored
+// locks of the stops it keeps or moves survive it, and what it brings in
+// arrives unlocked: a replacement is another place.
+func TestEditStopsKeepsLocks(t *testing.T) {
+	ctx := context.Background()
+	svc, h, repo := editStopsService()
+	uid := newTripUser(t, "es-locks-"+uuid.NewString()+"@loci.test")
+	v1 := saveTracked(t, repo, uid, []string{"A", "B", "C", "D"}, 1)
+	a, b, c, d := v1.Days[0].Stops[0].ID, v1.Days[0].Stops[1].ID, v1.Days[0].Stops[2].ID, v1.Days[0].Stops[3].ID
+	day1, day2 := v1.Days[0].ID, v1.Days[1].ID
+	p := getDraft(t, h, uid, v1.ID.String())
+	for _, id := range []uuid.UUID{a, b, c} {
+		p = lockStop(t, h, uid, p, id.String(), true)
+	}
+	require.Equal(t, []string{"A", "B", "C"}, lockedNames(p))
+
+	got, err := svc.EditStops(ctx, uid, v1.ID, p.GetVersion(), EditMeta{Source: "ai_edit", ActorID: uid},
+		[]StopOp{
+			{Kind: StopAdd, DayID: day1, Stop: TripStop{Name: "X"}},
+			{Kind: StopMoveOp, StopID: b, ToDayID: day2, ToIndex: 0},
+			{Kind: StopReplace, StopID: c, Stop: TripStop{Name: "Z"}},
+			{Kind: StopRemove, StopID: d},
+		})
+	require.NoError(t, err)
+	stored := getDraft(t, h, uid, v1.ID.String())
+	require.Equal(t, got.Version, stored.GetVersion())
+	assert.Equal(t, []string{"A", "B"}, lockedNames(stored),
+		"A, untouched, and B, moved, stay locked; Z replaced C and X is new, so neither is")
+}
