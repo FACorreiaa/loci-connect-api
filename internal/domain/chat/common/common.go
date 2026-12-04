@@ -275,9 +275,10 @@ type ChatContext struct {
 	// RequestID is ChatRequest.request_id, the client's idempotency key for
 	// replaying an edit turn.
 	RequestID string
-	// TripTurnRouted is set by the handler once it has decided this turn is
-	// not an edit, so the pipeline does not route it again.
-	TripTurnRouted bool
+	// FollowUpTripID is the session's trip this generation should refresh: a
+	// session follow-up the edit path found nothing to change in. Set only by
+	// the handler, from TripTurn.SessionTripID.
+	FollowUpTripID uuid.UUID
 
 	// Stops is a multi-city trip from the stop builder (ChatRequest.stops).
 	// Two or more skip city extraction.

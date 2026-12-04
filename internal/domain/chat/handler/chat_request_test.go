@@ -26,6 +26,8 @@ import (
 type capturingService struct {
 	service.LlmInteractiontService
 	got chan common.ChatContext
+	// turn is what RouteTripTurn answers: a search unless a test says not.
+	turn common.TripTurn
 }
 
 func (s capturingService) ProcessUnifiedChatMessageStream(cc common.ChatContext) error {
@@ -33,13 +35,19 @@ func (s capturingService) ProcessUnifiedChatMessageStream(cc common.ChatContext)
 	return nil
 }
 
-func (capturingService) RouteTripTurn(common.ChatContext) (common.TripTurn, error) {
-	return common.TripTurn{}, nil
+func (s capturingService) RouteTripTurn(common.ChatContext) (common.TripTurn, error) {
+	return s.turn, nil
 }
 
 func streamAndCapture(t *testing.T, msg *chatv1.ChatRequest) common.ChatContext {
 	t.Helper()
-	svc := capturingService{got: make(chan common.ChatContext, 1)}
+	return streamAndCaptureTurn(t, msg, common.TripTurn{})
+}
+
+// streamAndCaptureTurn is streamAndCapture with RouteTripTurn answering turn.
+func streamAndCaptureTurn(t *testing.T, msg *chatv1.ChatRequest, turn common.TripTurn) common.ChatContext {
+	t.Helper()
+	svc := capturingService{got: make(chan common.ChatContext, 1), turn: turn}
 	h := NewChatHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 
 	mux := http.NewServeMux()
@@ -80,7 +88,6 @@ func TestStreamChatReadsEditFields(t *testing.T) {
 		require.True(t, cc.TripEditCapable)
 		require.True(t, cc.SearchOnly)
 		require.Equal(t, "r1", cc.RequestID)
-		require.True(t, cc.TripTurnRouted, "a turn that reaches the pipeline was routed as a search")
 	})
 	t.Run("unset", func(t *testing.T) {
 		cc := streamAndCapture(t, &chatv1.ChatRequest{
@@ -91,4 +98,19 @@ func TestStreamChatReadsEditFields(t *testing.T) {
 		require.False(t, cc.SearchOnly)
 		require.Empty(t, cc.RequestID)
 	})
+}
+
+// A session follow-up the edit path found nothing to change in reaches the
+// pipeline naming the session's trip, so the generation refreshes it; any
+// other search names none.
+func TestStreamChatCarriesTheSessionTripToThePipeline(t *testing.T) {
+	msg := func() *chatv1.ChatRequest {
+		return &chatv1.ChatRequest{Message: "make it more relaxed", CityName: proto.String("Lisbon")}
+	}
+	tripID := uuid.New()
+	cc := streamAndCaptureTurn(t, msg(), common.TripTurn{SessionTripID: tripID})
+	require.Equal(t, tripID, cc.FollowUpTripID)
+
+	cc = streamAndCaptureTurn(t, msg(), common.TripTurn{})
+	require.Equal(t, uuid.Nil, cc.FollowUpTripID)
 }

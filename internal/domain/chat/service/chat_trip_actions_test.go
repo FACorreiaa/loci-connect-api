@@ -217,9 +217,9 @@ func TestBoundHotelLinksStillCompare(t *testing.T) {
 }
 
 // A bound turn the router declines goes on as a search the way StreamChat
-// runs it: RouteTripTurn asks the editor once, the handler marks the turn
-// routed, and the pipeline answers it without saving a new trip and without
-// asking the editor again. Both gates: the card branch and a routed turn.
+// runs it: RouteTripTurn asks the editor once, and the pipeline answers it
+// without saving a new trip and without asking the editor again. Both gates:
+// the card branch and a routed turn.
 func TestBoundTurnStillSuppressesTripSave(t *testing.T) {
 	for name, cfg := range map[string]TripEditConfig{
 		"gate closed": {},
@@ -248,7 +248,6 @@ func TestBoundTurnStillSuppressesTripSave(t *testing.T) {
 			require.Equal(t, 1, ed.callCount(), "routing asked the editor")
 			require.Equal(t, cfg.Routing, ed.got.EditMode, "the gate decides the mode")
 
-			cc.TripTurnRouted = true // what StreamChat sets before the pipeline
 			require.NoError(t, l.ProcessUnifiedChatMessageStream(cc))
 			evs := drainEvents(ch)
 			require.Equal(t, 1, runs)

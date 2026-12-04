@@ -301,7 +301,9 @@ func (h *ChatHandler) StreamChat(
 		}
 		return err
 	}
-	cc.TripTurnRouted = true
+	// A session follow-up the edit path found nothing to change in refreshes
+	// that trip when it regenerates, rather than leaving it stale.
+	cc.FollowUpTripID = turn.SessionTripID
 
 	var tracker *runs.Tracker
 	switch {

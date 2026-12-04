@@ -1305,6 +1305,9 @@ func (d *Dependencies) initHandlers() error {
 			// Clients that render trip_edit and trip_pick get their turns
 			// routed, once the flags say so.
 			chatImpl.SetTripRouter(tripActions)
+			// A session follow-up that regenerates offers its new plan to a
+			// kept trip as a replace_plan card, instead of leaving it stale.
+			chatImpl.SetPlanReplacer(tripActions)
 			chatImpl.SetTripEdit(chatservice.TripEditConfig{
 				Routing:          envFlag("TRIP_EDIT_ROUTING_ENABLED", false),
 				AutoApply:        envFlag("TRIP_EDIT_AUTO_APPLY_ENABLED", false),

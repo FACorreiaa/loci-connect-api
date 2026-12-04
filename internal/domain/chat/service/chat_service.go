@@ -136,6 +136,9 @@ type ServiceImpl struct {
 	// sessionTrips finds the trip a resumed session already produced, so a
 	// follow-up does not save a second one. Nil keeps the old behaviour.
 	sessionTrips trip.SessionTrips
+	// planReplacer offers a session follow-up's new plan to a kept trip as a
+	// replace_plan card (SetPlanReplacer). Nil sends no card.
+	planReplacer PlanReplacer
 	cache        cachestore.Store
 	model        string
 	// provider is the configured upstream, used to attribute an interaction
