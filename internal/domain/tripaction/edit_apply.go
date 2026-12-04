@@ -142,7 +142,7 @@ func (s *Service) placeStops(ctx context.Context, req EditRequest, t *trip.Trip,
 	targets := editTargets(t, p.stops)
 	if p.found == nil {
 		p.found = make([]foundPlace, len(p.stops))
-		s.findPlaces(ctx, targets, p.found)
+		s.findPlaces(ctx, targets, p.found, req.StrictNames)
 	}
 	for i := range targets {
 		f := p.found[targets[i].at]
@@ -373,7 +373,7 @@ func matchStops(stops []*trip.TripStop, want string) (exact, holding []*trip.Tri
 // findPlaces looks up every target's place, lookupParallel at a time, into
 // found by the target's index. A lookup that fails or times out leaves its
 // place unfound; it never fails the turn.
-func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []foundPlace) {
+func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []foundPlace, strict bool) {
 	if s.d.Finder == nil {
 		return
 	}
@@ -384,7 +384,7 @@ func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []
 			continue
 		}
 		g.Go(func() error {
-			place, city := s.findPlace(ctx, e.a, e.cities)
+			place, city := s.findPlace(ctx, e.a, e.cities, strict)
 			found[e.at] = foundPlace{place: place, city: city}
 			return nil
 		})
@@ -393,15 +393,16 @@ func (s *Service) findPlaces(ctx context.Context, targets []editTarget, found []
 }
 
 // findPlace looks a's place up in each city in turn, within one
-// lookupTimeout; the first city whose results hold the place wins.
-func (s *Service) findPlace(ctx context.Context, a Action, cities []string) (*trip.TripStop, string) {
+// lookupTimeout; the first city whose results hold the place wins. strict
+// is EditRequest.StrictNames.
+func (s *Service) findPlace(ctx context.Context, a Action, cities []string, strict bool) (*trip.TripStop, string) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	for _, city := range cities {
 		if ctx.Err() != nil {
 			break
 		}
-		if stop := s.findIn(ctx, a, city); stop != nil {
+		if stop := s.findIn(ctx, a, city, strict); stop != nil {
 			return stop, city
 		}
 	}
@@ -410,8 +411,9 @@ func (s *Service) findPlace(ctx context.Context, a Action, cities []string) (*tr
 
 // findIn is the stored place in city that a asks for. A named place must be
 // found by its name (pickNamed); a kind of place takes the best result
-// (pickSpot). Names are compared folded.
-func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripStop {
+// (pickSpot); with strict, any place only by exactly its name (pickExact). Names
+// are compared folded.
+func (s *Service) findIn(ctx context.Context, a Action, city string, strict bool) *trip.TripStop {
 	if city == "" {
 		return nil
 	}
@@ -426,9 +428,13 @@ func (s *Service) findIn(ctx context.Context, a Action, city string) *trip.TripS
 		names[i] = found[i].Name
 	}
 	var i int
-	if a.Named {
+	switch {
+	case strict:
+		// Named or not: a strict lookup never takes a best guess.
+		i = pickExact(a.PlaceQuery, names)
+	case a.Named:
 		i = pickNamed(a.PlaceQuery, names)
-	} else {
+	default:
 		for j := range names {
 			names[j] = FoldName(names[j])
 		}

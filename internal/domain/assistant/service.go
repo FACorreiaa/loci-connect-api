@@ -364,9 +364,16 @@ func (a *askRun) loop() outcome {
 	}})
 
 	defs := make([]anthropic.ToolDef, 0, len(s.tools))
+	system := systemPrompt
 	for _, t := range s.tools {
-		if a.lists(t) {
-			defs = append(defs, t.def)
+		if !a.lists(t) {
+			continue
+		}
+		defs = append(defs, t.def)
+		if t.tripEdit {
+			// The prompt says nothing changes without a card; edit_trip is the
+			// exception, and only an ask that lists it is told so.
+			system = systemPrompt + editTripPrompt
 		}
 	}
 
@@ -374,7 +381,7 @@ func (a *askRun) loop() outcome {
 		// "Checking your trips." and the answer after it are one thing to hear.
 		a.gapPending = a.said.Len() > 0
 		res, err := s.d.Model.ToolTurn(a.ctx, anthropic.ToolTurnRequest{
-			System:            systemPrompt,
+			System:            system,
 			Tools:             defs,
 			Messages:          messages,
 			MaxTokens:         s.d.Limits.MaxTokens,

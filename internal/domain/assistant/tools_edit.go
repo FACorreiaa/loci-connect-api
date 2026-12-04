@@ -36,6 +36,12 @@ const (
 	editTripTimeout = 10 * time.Second
 )
 
+// editTripPrompt follows systemPrompt only on an ask that lists edit_trip, so
+// every other ask's system prompt stays today's, byte for byte.
+const editTripPrompt = `
+
+One exception to the above: edit_trip adds places the user typed in this message directly to a trip they own. Those changes are already made: once it says what was added, say plainly that it is done, with no card to tap. Everything else, including any place edit_trip could not add, still goes through propose_trip_change.`
+
 // TripEditor is the trip action service's Edit: the same vetting, metering
 // and rules on who may change what as an edit from chat.
 type TripEditor interface {
@@ -157,6 +163,9 @@ func (s Sources) editTrip(ctx context.Context, userID uuid.UUID, input json.RawM
 		// The ask has no request id to dedupe a re-send by. A place a re-sent
 		// ask adds again comes back skipped, as already on the trip.
 		EditMode: true, AutoApply: true, Actions: actions,
+		// Typed is not enough: the stored place must be exactly the name
+		// asked for, so "Lisbon" never writes "Lisbon Story Centre".
+		StrictNames: true,
 	})
 	var limit *tripaction.LimitError
 	if errors.As(err, &limit) {
@@ -170,6 +179,11 @@ func (s Sources) editTrip(ctx context.Context, userID uuid.UUID, input json.RawM
 		return nil, modelError("nothing was added: those places could not be added here. Use propose_trip_change for them instead.")
 	}
 
+	// Unresolved places go to cards; trip_edited shows only what was written
+	// or found already there. The unit is spent either way, as in chat.
+	if res.AppliedVersion == res.PriorVersion && len(res.Skipped) == 0 {
+		return offer{reply: editReply(res)}, nil
+	}
 	payload := tripaction.EditToProto(res, userID)
 	// EditToProto set the trip only for its owner; only then is it hydrated.
 	if payload.Trip != nil && s.PresentTrip != nil {
@@ -231,8 +245,13 @@ func editReply(res *tripaction.EditResult) string {
 		for i, u := range res.Unresolved {
 			quoted[i] = fmt.Sprintf("%q", u.Query)
 		}
-		fmt.Fprintf(&b, " Not found among Loci's places, so not added: %s.", strings.Join(quoted, ", "))
+		fmt.Fprintf(&b, " Not found among Loci's places by exactly that name, so not added: %s.", strings.Join(quoted, ", "))
+		fmt.Fprintf(&b, " Offer %s with propose_trip_change instead, one add_stop card a place.", strings.Join(quoted, ", "))
 	}
-	b.WriteString(" Say in one short sentence what was added and what was not. It is already done: there is no card to confirm.")
+	if res.AppliedVersion != res.PriorVersion {
+		b.WriteString(" Say in one short sentence what was added: that is already done, with no card to confirm.")
+	} else if len(res.Skipped) > 0 {
+		b.WriteString(" Say so in one short sentence.")
+	}
 	return b.String()
 }

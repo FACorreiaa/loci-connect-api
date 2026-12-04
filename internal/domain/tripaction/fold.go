@@ -62,6 +62,21 @@ func pickNamed(query string, names []string) int {
 	return contains
 }
 
+// pickExact is pickNamed without the contains arm: only a result whose
+// folded name is the query's counts. -1 when none is.
+func pickExact(query string, names []string) int {
+	want := FoldName(query)
+	if want == "" || want == "the" {
+		return -1
+	}
+	for i, name := range names {
+		if FoldName(name) == want {
+			return i
+		}
+	}
+	return -1
+}
+
 // holdsWords reports whether the folded name got holds the folded name want
 // as whole words.
 func holdsWords(got, want string) bool {

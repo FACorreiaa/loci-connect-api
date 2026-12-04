@@ -1049,3 +1049,56 @@ func TestASlowPlaceIsUnresolved(t *testing.T) {
 	require.Zero(t, a.log.releases)
 	require.True(t, a.log.rows[a.uid.String()+"r1"].Finished)
 }
+
+// strictAdds is an edit_trip call: day-less named adds, StrictNames.
+func (a *applyFixture) strictAdds(t *testing.T, queries ...string) *EditResult {
+	t.Helper()
+	actions := make([]Action, len(queries))
+	for i, q := range queries {
+		actions[i] = Action{Kind: KindAddStop, PlaceQuery: q, Named: true}
+	}
+	res, err := a.svc.Edit(context.Background(), EditRequest{
+		UserID: a.uid, TripID: a.tid, Message: "x", EditMode: true, AutoApply: true,
+		StrictNames: true, Actions: actions,
+	})
+	require.NoError(t, err)
+	return res
+}
+
+func TestStrictNamesWritesOnlyAnExactName(t *testing.T) {
+	t.Run("a name that only holds the query is unresolved", func(t *testing.T) {
+		a := newApplyFixture(t, "", []string{"Alfama"})
+		a.finder.found["Lisbon"] = places("Lisbon Story Centre")
+		res := a.strictAdds(t, "Lisbon")
+		require.Empty(t, a.plans.edits, "nothing written")
+		require.Nil(t, res.Trip)
+		require.Equal(t, []Unresolved{{Query: "Lisbon", City: "Lisbon"}}, res.Unresolved)
+	})
+	t.Run("an exact folded name is added", func(t *testing.T) {
+		a := newApplyFixture(t, "", []string{"Alfama"})
+		a.finder.found["pasteis de belem"] = places("Pastéis de Belém Lisboa", "Pastéis de Belém")
+		res := a.strictAdds(t, "pasteis de belem")
+		require.Len(t, a.plans.edits, 1)
+		require.Equal(t, "Pastéis de Belém", a.plans.edits[0].ops[0].Stop.Name)
+		require.Len(t, res.AddedStopIDs, 1)
+		require.Empty(t, res.Unresolved)
+	})
+	t.Run("the conflict retry keeps to it", func(t *testing.T) {
+		a := newApplyFixture(t, "", []string{"Alfama"})
+		a.finder.found["pasteis de belem"] = places("Pastéis de Belém")
+		a.finder.found["Lisbon"] = places("Lisbon Story Centre")
+		a.race(1, nil)
+		res := a.strictAdds(t, "pasteis de belem", "Lisbon")
+		require.Len(t, a.plans.edits, 2, "written again after the conflict")
+		require.Len(t, a.plans.edits[1].ops, 1)
+		require.Equal(t, "Pastéis de Belém", a.plans.edits[1].ops[0].Stop.Name)
+		require.Equal(t, []Unresolved{{Query: "Lisbon", City: "Lisbon"}}, res.Unresolved)
+	})
+	t.Run("without it the contains match still counts", func(t *testing.T) {
+		a := newApplyFixture(t, addsReply(t, true, "Lisbon"), []string{"Alfama"})
+		a.finder.found["Lisbon"] = places("Lisbon Story Centre")
+		a.edit(t)
+		require.Len(t, a.plans.edits, 1, "chat is unchanged")
+		require.Equal(t, "Lisbon Story Centre", a.plans.edits[0].ops[0].Stop.Name)
+	})
+}

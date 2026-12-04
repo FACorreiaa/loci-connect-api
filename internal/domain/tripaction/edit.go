@@ -22,6 +22,11 @@ type EditRequest struct {
 	EditMode                  bool     // Tasks 11 to 13
 	AutoApply                 bool     // Tasks 12 and 13
 	Actions                   []Action // already decided; skips extraction (Task 20)
+	// StrictNames: a named add writes only a stored place whose folded name
+	// is the asked name's; one that merely holds it is unresolved. Ask
+	// Loci's edit_trip sets it, so a typed fragment ("Lisbon") never writes a
+	// place the user did not name ("Lisbon Story Centre").
+	StrictNames bool
 }
 
 // Unresolved is a place or stop an edit-mode turn named that could not be

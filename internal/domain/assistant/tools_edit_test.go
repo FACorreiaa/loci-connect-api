@@ -199,6 +199,7 @@ func TestEditTripAppliesAndEmits(t *testing.T) {
 	require.Equal(t, text, req.Message)
 	require.True(t, req.EditMode)
 	require.True(t, req.AutoApply)
+	require.True(t, req.StrictNames)
 	var queries []string
 	for _, a := range req.Actions {
 		require.Equal(t, tripaction.KindAddStop, a.Kind)
@@ -284,4 +285,99 @@ func TestEditTripAtTheCap(t *testing.T) {
 	require.True(t, result.IsError)
 	require.Contains(t, result.Result, "You've used today's 20 AI edits. Edit the trip by hand, or try again tomorrow.")
 	require.Empty(t, tripEditsIn(events))
+}
+
+// The reviewer's probe: a common word of the user's text passes typedPlace
+// and reaches the editor, so the editor must only take an exact name.
+func TestEditTripAsksForExactNames(t *testing.T) {
+	for _, place := range []string{"Lisbon", "nice", "the", "and"} {
+		t.Run(place, func(t *testing.T) {
+			f := newEditFixture(t, true)
+			f.editor.res = &tripaction.EditResult{
+				TripID: f.trips.t.ID, PriorVersion: 3, AppliedVersion: 3,
+				Unresolved: []tripaction.Unresolved{{Query: place, City: "Lisbon"}},
+			}
+			f.model.turns = []scriptedTurn{
+				{stop: "tool_use", uses: []anthropic.ToolBlock{use("1", "edit_trip", editTripInput(f.trips.t.ID.String(), place))}},
+				{text: "ok", stop: "end_turn"},
+			}
+			f.run(t, editAsk("add MAAT and the Belém Tower, something nice, to my Lisbon trip"))
+			require.Len(t, f.editor.reqs, 1)
+			require.True(t, f.editor.reqs[0].AutoApply)
+			require.True(t, f.editor.reqs[0].StrictNames, "a fragment never writes a longer stored name")
+		})
+	}
+}
+
+func TestEditTripSendsTheUnresolvedToACard(t *testing.T) {
+	t.Run("unresolved only", func(t *testing.T) {
+		f := newEditFixture(t, true)
+		f.editor.res = &tripaction.EditResult{
+			TripID: f.trips.t.ID, PriorVersion: 3, AppliedVersion: 3,
+			Unresolved: []tripaction.Unresolved{{Query: "pastees de belem", City: "Lisbon"}},
+		}
+		f.model.turns = []scriptedTurn{
+			{stop: "tool_use", uses: []anthropic.ToolBlock{use("1", "edit_trip", editTripInput(f.trips.t.ID.String(), "pastees de belem"))}},
+			{text: "I'll offer it as a card.", stop: "end_turn"},
+		}
+		events := f.run(t, editAsk("add pastees de belem to my trip"))
+
+		require.Empty(t, tripEditsIn(events), "nothing written or skipped: no trip_edited")
+		result := f.lastToolResult(t)
+		require.Contains(t, result.Result, "propose_trip_change")
+		require.Contains(t, result.Result, "pastees de belem")
+	})
+	t.Run("one added, one unresolved", func(t *testing.T) {
+		f := newEditFixture(t, true)
+		added := uuid.New()
+		after := *f.trips.t
+		after.Version = 4
+		after.Days = []trip.TripDay{{ID: f.trips.t.Days[0].ID, DayNumber: 1, Stops: []trip.TripStop{{ID: added, Name: "MAAT"}}}}
+		f.editor.res = &tripaction.EditResult{
+			TripID: f.trips.t.ID, Trip: &after, PriorVersion: 3, AppliedVersion: 4,
+			AddedStopIDs: []uuid.UUID{added}, Unresolved: []tripaction.Unresolved{{Query: "pastees de belem", City: "Lisbon"}},
+		}
+		f.model.turns = []scriptedTurn{
+			{stop: "tool_use", uses: []anthropic.ToolBlock{use("1", "edit_trip", editTripInput(f.trips.t.ID.String(), "MAAT", "pastees de belem"))}},
+			{text: "Added MAAT.", stop: "end_turn"},
+		}
+		events := f.run(t, editAsk("add MAAT and pastees de belem to my trip"))
+
+		require.Len(t, tripEditsIn(events), 1)
+		result := f.lastToolResult(t)
+		require.Contains(t, result.Result, "MAAT")
+		require.Regexp(t, `propose_trip_change[^.]*pastees de belem|pastees de belem[^.]*propose_trip_change`, result.Result,
+			"the instruction names the place to offer as a card")
+	})
+}
+
+func TestEditTripSystemPrompt(t *testing.T) {
+	cases := []struct {
+		name       string
+		flag, caps bool
+		suffix     bool
+	}{
+		{"flag off", false, true, false},
+		{"no capability", true, false, false},
+		{"both", true, true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newEditFixture(t, c.flag)
+			f.model.turns = []scriptedTurn{{text: "Hi.", stop: "end_turn"}}
+			req := question("hello")
+			if c.caps {
+				req = editAsk("hello")
+			}
+			f.run(t, req)
+			got := f.model.reqs[0].System
+			if !c.suffix {
+				require.Equal(t, systemPrompt, got, "today's prompt, byte for byte")
+				return
+			}
+			require.Equal(t, systemPrompt+editTripPrompt, got)
+			require.Contains(t, got, "edit_trip")
+			require.Contains(t, got, "propose_trip_change")
+		})
+	}
 }

@@ -695,7 +695,8 @@ func (d *Dependencies) initAssistant(members assistant.TripResolver, friends ass
 			Proposals: proposals, Favourites: d.POISvc, ListItems: d.ListSvc,
 			// ASSISTANT_TRIP_EDIT_ENABLED (default off) adds edit_trip, for clients
 			// that render trip_edited: it adds places the caller typed to their
-			// own trip, one edit unit an ask.
+			// own trip, one edit unit per edit_trip call (up to Limits.Proposals
+			// calls an ask).
 			Edits: edits, TripEditEnabled: envFlag("ASSISTANT_TRIP_EDIT_ENABLED", false),
 			// Read at call time: d.TripHandler gains options after this.
 			PresentTrip: func(ctx context.Context, t *trip.Trip) *tripv1.TripDraft {
