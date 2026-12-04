@@ -15,6 +15,8 @@ import (
 	"connectrpc.com/connect"
 	authpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/auth"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/auth/authconnect"
+	chatv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
 	recommendationpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation/recommendationconnect"
 	userpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/user"
@@ -22,9 +24,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/preference"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	"github.com/FACorreiaa/loci-connect-api/internal/testsupport"
 	"github.com/FACorreiaa/loci-connect-api/pkg/config"
 )
@@ -84,6 +88,9 @@ func bootServer(t *testing.T) (string, *Dependencies, func()) {
 			AdminEmail:      "",
 		},
 		Observability: config.ObservabilityConfig{MetricsEnabled: false},
+		// Hand-built config, so no config.Load defaults: at zero every free
+		// request is refused as over quota.
+		Subscription: config.SubscriptionConfig{FreeDailyLLMLimit: 10, ProDailyLLMLimit: 100},
 		// Dummy Gemini creds: genai.NewClient only builds a client (no network),
 		// so InitDependencies boots; the e2e flow never calls LLM endpoints.
 		AI: config.AIConfig{
@@ -359,4 +366,79 @@ func TestE2E_RecommendationFlywheel(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ranked, 3)
 	assert.Equal(t, likedPOI, ranked[0], "learned taste must move the liked place to rank one")
+}
+
+// TestEditEngineIsWired proves the trip edit engine's meters are attached in
+// the fully built server. A missed meter is already loud (ErrNoMeter), but
+// only when something asks; this asks. The harness never calls a model, so the
+// bound half runs against the built tripaction.Service with the actions
+// already decided.
+func TestEditEngineIsWired(t *testing.T) {
+	baseURL, deps, cleanup := bootServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	authClient := authconnect.NewAuthServiceClient(httpClient, baseURL)
+	chatClient := chatconnect.NewChatServiceClient(httpClient, baseURL)
+
+	email := fmt.Sprintf("edit-wired-%s@example.com", uuid.NewString())
+	const password = "Sup3rStr0ngP@ss!"
+	_, err := authClient.Register(ctx, connect.NewRequest(&authpb.RegisterRequest{
+		Email: email, Username: "wired" + uuid.NewString()[:8], Password: password,
+	}))
+	require.NoError(t, err)
+	login, err := authClient.Login(ctx, connect.NewRequest(&authpb.LoginRequest{Email: email, Password: password}))
+	require.NoError(t, err)
+	userID, err := uuid.Parse(login.Msg.GetUserId())
+	require.NoError(t, err)
+
+	t.Run("an unbound StreamChat costs one search", func(t *testing.T) {
+		// The quota interceptor spends the unit before the pipeline starts;
+		// the pipeline itself has no model here, so the stream's own outcome
+		// is not what is asserted.
+		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		req := connect.NewRequest(&chatv1.ChatRequest{Message: "add Belém Tower to my latest saved itinerary", CityName: proto.String("Lisbon")})
+		req.Header().Set("Authorization", "Bearer "+login.Msg.GetAccessToken())
+		stream, err := chatClient.StreamChat(callCtx, req)
+		require.NoError(t, err)
+		stream.Receive() // the first event or the failure: the unit is already spent
+		_ = stream.Close()
+
+		var searches int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT COALESCE(SUM(request_count), 0) FROM user_daily_usage WHERE user_id = $1`, userID).Scan(&searches))
+		assert.Equal(t, 1, searches, "an unbound turn adds one to user_daily_usage")
+		var edits int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM trip_edit_daily_usage WHERE user_id = $1`, userID).Scan(&edits))
+		assert.Zero(t, edits, "and nothing to trip_edit_daily_usage")
+	})
+
+	t.Run("a bound edit is metered by the built service", func(t *testing.T) {
+		require.NotNil(t, deps.tripActions, "the chat is wired to a trip edit service")
+		var tripID uuid.UUID
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`INSERT INTO trips (user_id, city_name, title, constraints, version) VALUES ($1, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
+			userID).Scan(&tripID))
+
+		res, err := deps.tripActions.Edit(ctx, tripaction.EditRequest{
+			UserID: userID, TripID: tripID, RequestID: "wired-1",
+			Actions: []tripaction.Action{{Kind: tripaction.KindSetDates, StartDate: "2030-11-12", EndDate: "2030-11-17"}},
+		})
+		require.NotErrorIs(t, err, tripaction.ErrNoMeter, "Deps.Meter is set")
+		require.NoError(t, err)
+		require.Len(t, res.Proposals, 1, "the turn was answered as a card")
+
+		var edits, replans int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT edits, replans FROM trip_edit_daily_usage WHERE user_id = $1 AND day = CURRENT_DATE`, userID).Scan(&edits, &replans))
+		assert.Equal(t, 1, edits, "one edit unit")
+		assert.Zero(t, replans)
+		var logged int
+		require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM trip_edit_requests WHERE user_id = $1 AND request_id = 'wired-1' AND finished_at IS NOT NULL`, userID).Scan(&logged))
+		assert.Equal(t, 1, logged, "the turn is in the edit log, so a re-send replays")
+	})
 }

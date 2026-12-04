@@ -261,8 +261,12 @@ type Dependencies struct {
 	AssistantHandler         *assistant.Handler
 	// hotelCompare answers pasted hotel links in both chats, and stayChoices
 	// offers its hotels as a trip's stay. Nil unless HOTEL_COMPARE_ENABLED.
-	hotelCompare         *hotelcompare.Service
-	stayChoices          *tripaction.Service
+	hotelCompare *hotelcompare.Service
+	stayChoices  *tripaction.Service
+	// tripActions is the trip-edit service the chat is wired to. Always set
+	// when the chat service is; the e2e suite reads it to prove the edit meter
+	// is attached.
+	tripActions          *tripaction.Service
 	LocalContextHandler  *localcontext.Handler
 	CompareHandler       *compare.Handler
 	PricingHandler       *pricing.Handler
@@ -1311,6 +1315,7 @@ func (d *Dependencies) initHandlers() error {
 				Sessions:     d.ChatRepo,
 				Logger:       d.Logger,
 			})
+			d.tripActions = tripActions
 			chatImpl.SetTripEditor(tripActions)
 			// Clients that render trip_edit and trip_pick get their turns
 			// routed, once the flags say so.
