@@ -37,7 +37,7 @@
 - **Gate:** `make test` (`go test -v -race ./...`), `make lint`, `make test-integration` (`-tags=integration -p 1 -count=1`, needs Docker).
 - **Proto:** additive only, tag `v5.59.0`. SSH push fails on this machine: use `git -c credential.helper='!gh auth git-credential'` over HTTPS for fetch, push and `ls-remote`.
 - **Server proto bump:** `GOPROXY=direct GONOSUMDB=github.com/FACorreiaa/loci-connect-proto go get github.com/FACorreiaa/loci-connect-proto/v5@v5.59.0`, then `make generate`. The server commits its own `gen/`; CI fails if `make generate` leaves a diff.
-- **Migrations:** 0143 and 0144, one `NNNN_name.up.sql` file each holding both the `-- +goose Up` and `-- +goose Down` sections, as `pkg/db/migrations/0141_trip_snapshot_meta.up.sql` does.
+- **Migrations:** 0144 and 0145 (main took 0143 for `live_day`), one `NNNN_name.up.sql` file each holding both the `-- +goose Up` and `-- +goose Down` sections, as `pkg/db/migrations/0141_trip_snapshot_meta.up.sql` does.
 - **Flags, all default `false`, read with `envFlag` in `cmd/api/dependencies.go`:** `TRIP_EDIT_ROUTING_ENABLED`, `TRIP_EDIT_AUTO_APPLY_ENABLED`, `SESSION_FOLLOWUP_EDITS_ENABLED`, `ASSISTANT_TRIP_EDIT_ENABLED`.
 - **Caps, read with `envInt`:** `TRIP_EDIT_DAILY_LIMIT_FREE` 20, `TRIP_EDIT_DAILY_LIMIT_PRO` 100, `TRIP_REPLAN_DAILY_LIMIT_FREE` 3, `TRIP_REPLAN_DAILY_LIMIT_PRO` 15. A limit of 0 or less refuses every request.
 - **Who gets which cap:** the plan is `subscription.Service.EffectivePlan`, so a `PRO_EMAILS` comped account gets the Pro caps. The admin email has **no** bypass on edit or re-plan caps (the meter never sees an email); it gets its plan's caps. Raise the env values if the owner needs more while testing.
@@ -174,7 +174,7 @@ Comment on `TripEditPayload`: `prior_version == applied_version` means nothing w
 ### Task 3: Edit and re-plan caps
 
 **Files:**
-- Create: `pkg/db/migrations/0143_trip_edit_daily_usage.up.sql`
+- Create: `pkg/db/migrations/0144_trip_edit_daily_usage.up.sql`
 - Create: `internal/domain/tripaction/meter.go`
 - Modify: `internal/domain/tripaction/service.go` (`Deps.Meter`)
 - Modify: `internal/domain/subscription/interceptor.go` (two reason constants)
@@ -275,7 +275,7 @@ Comment on `TripEditPayload`: `prior_version == applied_version` means nothing w
 A card turn no longer writes a resume buffer (Task 8), so a dropped connection means the client re-sends. This log is what stops the re-send costing a second unit, for card turns and auto-applied turns alike.
 
 **Files:**
-- Create: `pkg/db/migrations/0144_trip_edit_requests.up.sql`
+- Create: `pkg/db/migrations/0145_trip_edit_requests.up.sql`
 - Create: `internal/domain/tripaction/edit_log.go`
 - Modify: `internal/domain/tripaction/service.go` (`Deps.EditLog`)
 - Modify: `cmd/api/dependencies.go` (`EditLog: tripaction.NewEditLog(d.DB.Pool)`)
@@ -1033,7 +1033,7 @@ Edit verbs, whole words, English only: add, remove, drop, swap, replace, move, p
   - no request ever reaches `Route`, `EditStops` or `FindPOIsInCity`.
 - [ ] **Wiring is tested, not read.** A missed meter is already loud (`ErrNoMeter`). Add `TestEditEngineIsWired` to the e2e suite (`-tags=e2e`): against the fully built server, an unbound StreamChat adds one to `user_daily_usage`. The harness never calls a model, so assert the bound half against the built `tripaction.Service` instead: `Edit` with `Actions` set does not return `ErrNoMeter`, and leaves one row in `trip_edit_daily_usage` with `edits = 1` and one in `trip_edit_requests`. Run: `make test-e2e`.
 - [ ] **Read `cmd/api/dependencies.go` once more** for what no flags-off test reaches: `Deps.Finder`, `Deps.Owned` and `Deps.SessionTrips` are set; `SetTripRouter`, `SetTripEdit` and `SetPlanReplacer` are called; `SetTripActions` is gone; the four flags and four caps use the names and defaults in Global Constraints.
-- [ ] **Run the gate:** `make test`, `make lint`, `make test-integration`. Expected: all pass; migrations 0143 and 0144 apply.
+- [ ] **Run the gate:** `make test`, `make lint`, `make test-integration`. Expected: all pass; migrations 0144 and 0145 apply.
 - [ ] **Confirm generated code is clean:** `make generate && git status --short` prints nothing.
 - [ ] **Commit:** `test(chat): flags-off parity for the trip edit engine`
 - [ ] **Hand back, do not deploy.** Notes for the owner:
