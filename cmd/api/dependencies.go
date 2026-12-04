@@ -1292,10 +1292,10 @@ func (d *Dependencies) initHandlers() error {
 				LLM:     chatImpl.ActionLLM(),
 				Checker: checkerOffers,
 				Meter: tripaction.NewMeter(d.DB.Pool, d.SubscriptionService, tripaction.MeterLimits{
-					EditFree:   envInt("TRIP_EDIT_DAILY_LIMIT_FREE", 20),
-					EditPro:    envInt("TRIP_EDIT_DAILY_LIMIT_PRO", 100),
-					ReplanFree: envInt("TRIP_REPLAN_DAILY_LIMIT_FREE", 3),
-					ReplanPro:  envInt("TRIP_REPLAN_DAILY_LIMIT_PRO", 15),
+					EditFree:   envCap("TRIP_EDIT_DAILY_LIMIT_FREE", 20),
+					EditPro:    envCap("TRIP_EDIT_DAILY_LIMIT_PRO", 100),
+					ReplanFree: envCap("TRIP_REPLAN_DAILY_LIMIT_FREE", 3),
+					ReplanPro:  envCap("TRIP_REPLAN_DAILY_LIMIT_PRO", 15),
 				}, d.Logger),
 				EditLog:      tripaction.NewEditLog(d.DB.Pool),
 				Store:        store,
@@ -1968,6 +1968,16 @@ func (a placePOIUpserterAdapter) UpsertPOIByIdentity(ctx context.Context, name s
 // envInt reads a positive integer from the environment, or def.
 func envInt(key string, def int) int {
 	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+// envCap reads a daily cap from the environment. Unlike envInt it takes 0 and
+// negatives as they are, since a cap of 0 or less refuses every request; only
+// an unset or unreadable value is def.
+func envCap(key string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil {
 		return v
 	}
 	return def

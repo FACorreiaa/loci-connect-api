@@ -18,3 +18,26 @@ func TestEnvInt(t *testing.T) {
 		}
 	}
 }
+
+// A daily cap may be 0 or less, which refuses every request: only an unset
+// or unreadable value falls back to the default.
+func TestEnvCap(t *testing.T) {
+	for _, tc := range []struct {
+		val  string
+		want int
+	}{
+		{"", 20},
+		{"  ", 20},
+		{"twenty", 20},
+		{"1.5", 20},
+		{"7", 7},
+		{" 7 ", 7},
+		{"0", 0},
+		{"-1", -1},
+	} {
+		t.Setenv("MC_CAP", tc.val)
+		if got := envCap("MC_CAP", 20); got != tc.want {
+			t.Fatalf("%q = %d, want %d", tc.val, got, tc.want)
+		}
+	}
+}
