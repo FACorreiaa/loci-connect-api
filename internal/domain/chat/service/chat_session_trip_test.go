@@ -92,8 +92,9 @@ func TestSessionTripToKeep(t *testing.T) {
 // live trip, and only a "chat" save leaves a draft a draft.
 type fakeTripStore struct {
 	trip.Repository
-	trips map[uuid.UUID]*trip.Trip
-	saves []tripSave
+	trips   map[uuid.UUID]*trip.Trip
+	saves   []tripSave
+	saveErr error // every save fails with it, after being recorded
 }
 
 type tripSave struct {
@@ -122,6 +123,9 @@ func (f *fakeTripStore) GetTrip(_ context.Context, id, userID uuid.UUID) (*trip.
 
 func (f *fakeTripStore) SaveTrip(_ context.Context, t *trip.Trip, base int64) (*trip.Trip, error) {
 	f.saves = append(f.saves, tripSave{id: t.ID, base: base, source: t.ChangeSource})
+	if f.saveErr != nil {
+		return nil, f.saveErr
+	}
 	now := time.Now()
 	if t.ID == uuid.Nil {
 		t.ID, t.Version, t.SavedAt = uuid.New(), 1, nil
@@ -386,4 +390,59 @@ func TestFollowUpThatDoesNotApplySavesAsToday(t *testing.T) {
 		require.Equal(t, []tripSave{{id: uuid.Nil, base: 0, source: "chat"}}, f.store.saves)
 		require.Empty(t, f.replacer.calls)
 	})
+}
+
+// A draft whose refresh cannot be saved (an edit landed in between) stays
+// as it was, and the turn still points at it: never a second trip.
+func TestFollowUpDraftSaveFailureKeepsTheDraft(t *testing.T) {
+	f := newFollowUp(t, false)
+	f.store.saveErr = trip.ErrVersionConflict
+	evs := f.run()
+	require.Equal(t, []tripSave{{id: f.lisbon.ID, base: 3, source: "chat"}}, f.store.saves, "one attempt, no new trip")
+	require.Equal(t, f.lisbon, *f.store.trips[f.lisbon.ID])
+	require.Len(t, f.store.trips, 1)
+	require.Equal(t, f.lisbon.ID, f.cc.TripID)
+	require.Empty(t, f.replacer.calls)
+	require.Equal(t, []string{locitypes.EventTypeComplete}, eventTypes(evs))
+}
+
+// The handler's FollowUpTripID reaches the city run that persists the plan.
+func TestFollowUpTripReachesTheCityRun(t *testing.T) {
+	l := newStreamService(t, &TestLLMClient{})
+	var ran common.ChatContext
+	l.runCityFn = func(cc common.ChatContext) (*locitypes.AiCityResponse, error) {
+		ran = cc
+		return &locitypes.AiCityResponse{}, nil
+	}
+	ch := make(chan locitypes.StreamEvent, 10)
+	session, tripID := uuid.New(), uuid.New()
+	cc := common.ChatContext{
+		Ctx: context.Background(), UserID: uuid.New(), Message: "make it more relaxed", CityName: "Lisbon",
+		EventCh: ch, SessionID: session, RequestedSessionID: session, FollowUpTripID: tripID,
+	}
+	require.NoError(t, l.ProcessUnifiedChatMessageStream(cc))
+	drainEvents(ch)
+	require.Equal(t, tripID, ran.FollowUpTripID)
+}
+
+func TestSameTripCity(t *testing.T) {
+	lisbonID, portoID := uuid.New(), uuid.New()
+	for name, tc := range map[string]struct {
+		trip     trip.Trip
+		cityName string
+		cityID   uuid.UUID
+		want     bool
+	}{
+		"equal ids, whatever the names":     {trip.Trip{CityID: &lisbonID, CityName: "Lisboa"}, "Lisbon", lisbonID, true},
+		"different ids, though names match": {trip.Trip{CityID: &portoID, CityName: "Lisbon"}, "Lisbon", lisbonID, false},
+		"no trip id: folded names":          {trip.Trip{CityName: "Kraków"}, " krakow ", lisbonID, true},
+		"no generated id: folded names":     {trip.Trip{CityID: &lisbonID, CityName: "Lisbon"}, "LISBON", uuid.Nil, true},
+		"no ids, other city":                {trip.Trip{CityName: "Lisbon"}, "Warsaw", uuid.Nil, false},
+		"an empty name never matches":       {trip.Trip{CityName: ""}, "  ", uuid.Nil, false},
+		"a multi-city trip never matches":   {trip.Trip{CityID: &lisbonID, CityName: "Lisbon", Cities: []trip.TripCity{{CityName: "Lisbon"}, {CityName: "Porto"}}}, "Lisbon", lisbonID, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, sameTripCity(&tc.trip, tc.cityName, tc.cityID))
+		})
+	}
 }
