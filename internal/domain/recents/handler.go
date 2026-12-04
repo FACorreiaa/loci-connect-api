@@ -284,7 +284,7 @@ func (h *Handler) GetInteractionHistory(
 	}
 	offset := int(req.Msg.GetOffset())
 
-	filter := activityFilterFromProto(req.Msg.GetFilter(), req.Msg.GetSortOrder())
+	filter := activityFilterFromProto(req.Msg.GetFilter(), req.Msg.GetSortOrder(), req.Msg.GetIncludeTripEdits())
 
 	entries, hasMore, err := h.service.GetUserActivityFeed(ctx, userID, limit, offset, filter)
 	if err != nil {

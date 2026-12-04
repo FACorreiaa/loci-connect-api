@@ -38,6 +38,7 @@ var feedKinds = map[string]locitypes.ActivityKind{
 	string(locitypes.ActivityKindPrompt):         locitypes.ActivityKindPrompt,
 	string(locitypes.ActivityKindSavedItinerary): locitypes.ActivityKindSavedItinerary,
 	string(locitypes.ActivityKindFavourite):      locitypes.ActivityKindFavourite,
+	string(locitypes.ActivityKindTripEdit):       locitypes.ActivityKindTripEdit,
 }
 
 // interactionTypeFor maps a feed entry onto the proto's InteractionType enum.
@@ -52,6 +53,8 @@ func interactionTypeFor(e locitypes.ActivityEntry) recentsv1.InteractionType {
 		return recentsv1.InteractionType_INTERACTION_TYPE_SAVE_ITINERARY
 	case locitypes.ActivityKindFavourite:
 		return recentsv1.InteractionType_INTERACTION_TYPE_FAVORITE
+	case locitypes.ActivityKindTripEdit:
+		return recentsv1.InteractionType_INTERACTION_TYPE_EDIT_TRIP
 	case locitypes.ActivityKindPrompt:
 		switch locitypes.DomainType(e.Detail) {
 		case locitypes.DomainGeneral:
@@ -97,6 +100,12 @@ func activityEntryToProto(userID string, e locitypes.ActivityEntry) *recentsv1.R
 		// itinerary). It does not belong in entity_type, which the client
 		// filters on, so it travels beside it.
 		out.Metadata["content_type"] = e.Detail
+	case locitypes.ActivityKindTripEdit:
+		// The entry is the trip: id, entity_id and trip_id all name it, and the
+		// label is its title.
+		out.EntityType = string(locitypes.ActivityKindTripEdit)
+		out.Description = "Edited " + e.Label
+		out.TripId = e.RefID
 	default:
 		out.EntityType = e.Detail
 		out.Description = e.Label
@@ -118,8 +127,11 @@ func activityEntryToProto(userID string, e locitypes.ActivityEntry) *recentsv1.R
 //
 // interaction_types is the coarse one, kept working because the proto offers
 // it: it can only ever narrow the kind, since SEARCH spans five domains.
-func activityFilterFromProto(f *recentsv1.InteractionFilter, sortOrder string) locitypes.ActivityFeedFilter {
-	out := locitypes.ActivityFeedFilter{Ascending: strings.EqualFold(sortOrder, "asc")}
+//
+// includeTripEdits is the request's include_trip_edits: a client that does not
+// set it never gets an edited-trip row, whatever else it filters on.
+func activityFilterFromProto(f *recentsv1.InteractionFilter, sortOrder string, includeTripEdits bool) locitypes.ActivityFeedFilter {
+	out := locitypes.ActivityFeedFilter{Ascending: strings.EqualFold(sortOrder, "asc"), IncludeTripEdits: includeTripEdits}
 	if f == nil {
 		return out
 	}

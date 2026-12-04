@@ -679,6 +679,10 @@ const (
 	ActivityKindSavedItinerary ActivityKind = "saved_itinerary"
 	// ActivityKindFavourite is a row of user_favorites.
 	ActivityKindFavourite ActivityKind = "favourite"
+	// ActivityKindTripEdit is a trip with an auto-applied AI edit: one row per
+	// trip, dated by its newest edit. It comes from trip_snapshots, not from
+	// llm_interactions, and only when the request asks for it.
+	ActivityKindTripEdit ActivityKind = "trip_edit"
 )
 
 // ActivityEntry is one entry of the recents feed, whichever table it came from.
@@ -706,7 +710,7 @@ type ActivityEntry struct {
 // ActivityFeedFilter narrows the feed. Every field is optional; the zero value
 // asks for everything.
 type ActivityFeedFilter struct {
-	// Kinds limits to feed kinds ("prompt", "saved_itinerary", "favourite").
+	// Kinds limits to feed kinds ("prompt", "saved_itinerary", "favourite", "trip_edit").
 	Kinds []string `json:"kinds,omitempty"`
 	// Details limits to detail values — the domain of a prompt, the content
 	// type of a favourite. Applied after Kinds, and independently of it.
@@ -720,6 +724,9 @@ type ActivityFeedFilter struct {
 	CityName string `json:"city_name,omitempty"`
 	// Ascending flips the default newest-first ordering.
 	Ascending bool `json:"ascending,omitempty"`
+	// IncludeTripEdits adds the trip_edit branch. Off, the feed is what it was
+	// before auto-applied edits existed.
+	IncludeTripEdits bool `json:"include_trip_edits,omitempty"`
 }
 
 // tokenScanDomain picks the domain by splitting the message into words, with

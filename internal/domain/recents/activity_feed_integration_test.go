@@ -80,7 +80,7 @@ func insertFavourite(t *testing.T, userID uuid.UUID, name, contentType string, a
 
 func truncate(t *testing.T) {
 	t.Helper()
-	testsupport.Truncate(t, testDB, "user_favorites", "user_saved_itineraries", "llm_interactions", "users")
+	testsupport.Truncate(t, testDB, "trip_snapshots", "trips", "user_favorites", "user_saved_itineraries", "llm_interactions", "users")
 }
 
 func labels(entries []locitypes.ActivityEntry) []string {
@@ -276,4 +276,156 @@ func TestActivityFeed_IsScopedToTheUser(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("want only my row, got %v", labels(entries))
 	}
+}
+
+func insertTrip(t *testing.T, userID uuid.UUID, title, city string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := testDB.Exec(context.Background(),
+		`INSERT INTO trips (id, user_id, city_name, title) VALUES ($1, $2, $3, $4)`, id, userID, city, title)
+	if err != nil {
+		t.Fatalf("insert trip: %v", err)
+	}
+	return id
+}
+
+func insertSnapshotAt(t *testing.T, tripID uuid.UUID, version int, source string, at time.Time) {
+	t.Helper()
+	_, err := testDB.Exec(context.Background(),
+		`INSERT INTO trip_snapshots (trip_id, version, data, source, created_at) VALUES ($1, $2, '{}'::jsonb, $3, $4)`,
+		tripID, version, source, at)
+	if err != nil {
+		t.Fatalf("insert snapshot: %v", err)
+	}
+}
+
+var withEdits = locitypes.ActivityFeedFilter{IncludeTripEdits: true}
+
+func TestFeedShowsEditedTripOnce(t *testing.T) {
+	truncate(t)
+	user := newUser(t)
+	base := time.Now().UTC().Truncate(time.Second)
+
+	edited := insertTrip(t, user, "Lisbon · 3 days", "Lisbon")
+	insertSnapshotAt(t, edited, 1, "save", base.Add(-5*time.Hour))
+	insertSnapshotAt(t, edited, 2, "ai_edit", base.Add(-4*time.Hour))
+	insertSnapshotAt(t, edited, 3, "ai_edit", base.Add(-3*time.Hour))
+	insertSnapshotAt(t, edited, 4, "ai_edit", base.Add(-2*time.Hour))
+	insertSnapshotAt(t, edited, 5, "editor", base.Add(-1*time.Hour))
+
+	untouched := insertTrip(t, user, "Porto", "Porto")
+	insertSnapshotAt(t, untouched, 1, "save", base.Add(-3*time.Hour))
+	insertSnapshotAt(t, untouched, 2, "editor", base.Add(-2*time.Hour))
+
+	entries, err := quietRepo().GetUserActivityFeed(context.Background(), user, 10, 0, withEdits)
+	if err != nil {
+		t.Fatalf("GetUserActivityFeed: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("want exactly one entry, got %v", labels(entries))
+	}
+	e := entries[0]
+	if e.Kind != locitypes.ActivityKindTripEdit || e.ID != edited.String() || e.RefID != edited.String() ||
+		e.Label != "Lisbon · 3 days" || e.CityName != "Lisbon" || e.Detail != "trip" {
+		t.Errorf("unexpected entry %+v", e)
+	}
+	if !e.OccurredAt.Equal(base.Add(-2 * time.Hour)) {
+		t.Errorf("occurred_at = %v, want the newest ai_edit %v", e.OccurredAt, base.Add(-2*time.Hour))
+	}
+}
+
+func TestFeedHidesTripEditsFromOlderClients(t *testing.T) {
+	truncate(t)
+	user := newUser(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	insertPrompt(t, user, "Unified Chat Stream - Domain: general, Message: hi", nil, "Lisbon", now.Add(-time.Hour))
+	insertFavourite(t, user, "Lello", "poi", now.Add(-2*time.Hour))
+
+	before, err := quietRepo().GetUserActivityFeed(context.Background(), user, 10, 0, locitypes.ActivityFeedFilter{})
+	if err != nil {
+		t.Fatalf("before: %v", err)
+	}
+
+	trip := insertTrip(t, user, "Lisbon · 3 days", "Lisbon")
+	insertSnapshotAt(t, trip, 1, "ai_edit", now)
+
+	after, err := quietRepo().GetUserActivityFeed(context.Background(), user, 10, 0, locitypes.ActivityFeedFilter{})
+	if err != nil {
+		t.Fatalf("after: %v", err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("an old client saw %v, want %v", labels(after), labels(before))
+	}
+	for i := range before {
+		if before[i] != after[i] {
+			t.Errorf("row %d changed: %+v -> %+v", i, before[i], after[i])
+		}
+	}
+	// Asking for trip kind without the flag still returns nothing.
+	only, err := quietRepo().GetUserActivityFeed(context.Background(), user, 10, 0, locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}})
+	if err != nil {
+		t.Fatalf("kind without flag: %v", err)
+	}
+	if len(only) != 0 {
+		t.Fatalf("trip_edit without the flag returned %v", labels(only))
+	}
+}
+
+func TestFeedTripEditFiltersAndDeletes(t *testing.T) {
+	truncate(t)
+	user := newUser(t)
+	other := newUser(t)
+	base := time.Now().UTC().Truncate(time.Second)
+
+	lisbon := insertTrip(t, user, "Lisbon · 3 days", "Lisbon")
+	insertSnapshotAt(t, lisbon, 1, "ai_edit", base.Add(-48*time.Hour))
+	porto := insertTrip(t, user, "Porto weekend", "Porto")
+	insertSnapshotAt(t, porto, 1, "ai_edit", base.Add(-1*time.Hour))
+	gone := insertTrip(t, user, "Deleted trip", "Faro")
+	insertSnapshotAt(t, gone, 1, "ai_edit", base)
+	if _, err := testDB.Exec(context.Background(), `UPDATE trips SET deleted_at = NOW() WHERE id = $1`, gone); err != nil {
+		t.Fatalf("soft delete: %v", err)
+	}
+	theirs := insertTrip(t, other, "Their trip", "Lisbon")
+	insertSnapshotAt(t, theirs, 1, "ai_edit", base)
+	insertPrompt(t, user, "Unified Chat Stream - Domain: general, Message: hi", nil, "Lisbon", base.Add(-time.Minute))
+
+	run := func(f locitypes.ActivityFeedFilter) []string {
+		t.Helper()
+		f.IncludeTripEdits = true
+		entries, err := quietRepo().GetUserActivityFeed(context.Background(), user, 10, 0, f)
+		if err != nil {
+			t.Fatalf("GetUserActivityFeed: %v", err)
+		}
+		return labels(entries)
+	}
+	eq := func(name string, got []string, want ...string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %v, want %v", name, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: got %v, want %v", name, got, want)
+			}
+		}
+	}
+
+	all := run(locitypes.ActivityFeedFilter{})
+	if len(all) != 3 {
+		t.Fatalf("want the prompt and two trips, got %v", all)
+	}
+	eq("kind", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}}), "Porto weekend", "Lisbon · 3 days")
+	eq("prompt kind", run(locitypes.ActivityFeedFilter{Kinds: []string{"prompt"}}), "Unified Chat Stream - Domain: general, Message: hi")
+	if got := run(locitypes.ActivityFeedFilter{Kinds: []string{"saved_itinerary"}}); len(got) != 0 {
+		t.Fatalf("saved_itinerary returned %v", got)
+	}
+	eq("detail", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Details: []string{"trip"}}), "Porto weekend", "Lisbon · 3 days")
+	if got := run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Details: []string{"itinerary"}}); len(got) != 0 {
+		t.Fatalf("detail itinerary returned %v", got)
+	}
+	eq("search", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Search: "porto"}), "Porto weekend")
+	eq("city", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, CityName: "lisbon"}), "Lisbon · 3 days")
+	eq("since", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Since: base.Add(-24 * time.Hour)}), "Porto weekend")
+	eq("until", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Until: base.Add(-24 * time.Hour)}), "Lisbon · 3 days")
 }
