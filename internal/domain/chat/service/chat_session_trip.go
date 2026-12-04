@@ -24,6 +24,11 @@ type PlanReplacer interface {
 // to a kept trip. Nil: a kept trip is left alone and no card is sent.
 func (l *ServiceImpl) SetPlanReplacer(r PlanReplacer) { l.planReplacer = r }
 
+// SetTripProvenance attaches the edit-history check that tells an untouched
+// draft (replaced silently) from an edited one (offered a card). Nil offers
+// the card for every trip.
+func (l *ServiceImpl) SetTripProvenance(p trip.Provenance) { l.tripProvenance = p }
+
 // saveTurnTrip auto-persists the generated itinerary as an editable TripDraft
 // so it appears in /trips. Best-effort for itinerary/general domains: a
 // trip-save error never fails the stream. The trip's id is stashed on
@@ -61,10 +66,11 @@ func (l *ServiceImpl) saveTurnTrip(ctx, storageCtx context.Context, cc *common.C
 // (cc.FollowUpTripID) and reports whether it took care of this turn's trip.
 //
 // The follow-up went through the edit path first, which found nothing to
-// change, so the new plan is what the traveller asked for. A draft is still
-// the chat's own: its days are replaced with a "chat" save, so it stays a
-// draft and no card is needed. A kept trip is the traveller's: it is left
-// alone and the plan is offered as one replace_plan card, sent here, before
+// change, so the new plan is what the traveller asked for. An untouched
+// draft (untouchedDraft) is still the chat's own: its days are replaced with
+// a "chat" save, so it stays a draft and no card is needed. Any other trip,
+// kept or ever edited, is the traveller's: it is left alone and the plan is
+// offered as one replace_plan card, sent here, before
 // the completion event.
 //
 // Anything else returns false and the turn saves as it always has: no
@@ -98,12 +104,30 @@ func (l *ServiceImpl) refreshFollowUpTrip(ctx, storageCtx context.Context, cc *c
 	}
 	cc.TripID = existing.ID
 	cc.SuppressTripSave = true
-	if existing.SavedAt == nil {
+	if l.untouchedDraft(ctx, storageCtx, existing) {
 		l.replaceDraftDays(ctx, storageCtx, existing, plan.Days)
 	} else {
 		l.offerPlanReplace(ctx, storageCtx, cc, existing.ID, plan.Days)
 	}
 	return true
+}
+
+// untouchedDraft says whether t is a draft only the chat ever wrote. saved_at
+// is not enough: un-keeping a trip sets it back to NULL, whatever was done to
+// the trip while it was kept. So every version must be a "chat" save too.
+// When that cannot be told (no check wired, a failed lookup) the answer is
+// no: a card costs a tap, a silent replace costs the traveller's edits.
+func (l *ServiceImpl) untouchedDraft(ctx, storageCtx context.Context, t *trip.Trip) bool {
+	if t.SavedAt != nil || l.tripProvenance == nil {
+		return false
+	}
+	only, err := l.tripProvenance.OnlyChatSaves(storageCtx, t.ID)
+	if err != nil {
+		l.logger.WarnContext(ctx, "session follow-up: trip history unreadable; offering a card instead",
+			slog.String("trip_id", t.ID.String()), slog.Any("error", err))
+		return false
+	}
+	return only
 }
 
 // replaceDraftDays writes a new plan onto a draft as a "chat" save, so it

@@ -1308,6 +1308,9 @@ func (d *Dependencies) initHandlers() error {
 			// A session follow-up that regenerates offers its new plan to a
 			// kept trip as a replace_plan card, instead of leaving it stale.
 			chatImpl.SetPlanReplacer(tripActions)
+			// Only a draft nothing but the chat ever wrote is refreshed
+			// without asking.
+			chatImpl.SetTripProvenance(trip.NewProvenance(d.DB.Pool, d.Logger))
 			chatImpl.SetTripEdit(chatservice.TripEditConfig{
 				Routing:          envFlag("TRIP_EDIT_ROUTING_ENABLED", false),
 				AutoApply:        envFlag("TRIP_EDIT_AUTO_APPLY_ENABLED", false),

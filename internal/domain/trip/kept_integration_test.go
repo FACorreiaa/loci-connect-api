@@ -67,6 +67,46 @@ func TestChatResaveStaysDraft(t *testing.T) {
 	assert.Nil(t, d2.SavedAt)
 }
 
+// OnlyChatSaves reads the trip's history, not saved_at: a trip edited while
+// kept and then un-kept is a draft again, but not an untouched one.
+func TestOnlyChatSaves(t *testing.T) {
+	ctx := context.Background()
+	repo := keptRepo()
+	prov := NewProvenance(testTripDB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	uid := newTripUser(t, "kept-provenance-"+uuid.NewString()+"@loci.test")
+
+	only := func(id uuid.UUID) bool {
+		t.Helper()
+		ok, err := prov.OnlyChatSaves(ctx, id)
+		require.NoError(t, err)
+		return ok
+	}
+
+	d := newDraft(t, repo, uid)
+	require.True(t, only(d.ID), "a chat draft")
+	d.ChangeSource = "chat"
+	d, err := repo.SaveTrip(ctx, d, d.Version)
+	require.NoError(t, err)
+	require.True(t, only(d.ID), "re-saved by the chat")
+
+	d.ChangeSource = "editor"
+	d, err = repo.SaveTrip(ctx, d, d.Version)
+	require.NoError(t, err)
+	_, err = repo.SetKept(ctx, d.ID, uid, false)
+	require.NoError(t, err)
+	got, err := repo.GetTrip(ctx, d.ID, uid)
+	require.NoError(t, err)
+	require.Nil(t, got.SavedAt, "un-kept: a draft again")
+	require.False(t, only(d.ID), "but one the traveller edited")
+
+	got.ChangeSource = "chat"
+	_, err = repo.SaveTrip(ctx, got, got.Version)
+	require.NoError(t, err)
+	require.False(t, only(d.ID), "a later chat save does not wash the edit out")
+
+	require.False(t, only(uuid.New()), "no history vouches for nothing")
+}
+
 func TestUserNoteRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	repo := keptRepo()

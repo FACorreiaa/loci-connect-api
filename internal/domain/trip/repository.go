@@ -1426,6 +1426,35 @@ type SessionTrips interface {
 	LatestForSession(ctx context.Context, userID, sessionID uuid.UUID) (*Trip, error)
 }
 
+// Provenance tells a chat draft nobody touched from a trip someone edited.
+// saved_at alone cannot: un-keeping a trip (SetKept false, removing a legacy
+// bookmark) sets it back to NULL whatever was done to the trip meanwhile.
+type Provenance interface {
+	// OnlyChatSaves reports whether the trip has versions and every one of
+	// them is a "chat" save.
+	OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error)
+}
+
+// NewProvenance is the Postgres Provenance.
+func NewProvenance(db *pgxpool.Pool, logger *slog.Logger) Provenance {
+	return &repository{db: db, logger: logger.With(slog.String("component", "trip-provenance"))}
+}
+
+// OnlyChatSaves is true when every snapshot of the trip has source "chat".
+// A trip with no snapshots is not: there is nothing to vouch for it.
+// Snapshots from before migration 0141 read "save", so they count as edits.
+func (r *repository) OnlyChatSaves(ctx context.Context, tripID uuid.UUID) (bool, error) {
+	var only bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM trip_snapshots WHERE trip_id = $1 AND source <> 'chat')`,
+		tripID).Scan(&only)
+	if err != nil {
+		return false, fmt.Errorf("trip provenance: %w", err)
+	}
+	return only, nil
+}
+
 // NewSessionTrips is the Postgres SessionTrips.
 func NewSessionTrips(db *pgxpool.Pool, logger *slog.Logger) SessionTrips {
 	return &repository{db: db, logger: logger.With(slog.String("component", "trip-session-lookup"))}

@@ -139,8 +139,12 @@ type ServiceImpl struct {
 	// planReplacer offers a session follow-up's new plan to a kept trip as a
 	// replace_plan card (SetPlanReplacer). Nil sends no card.
 	planReplacer PlanReplacer
-	cache        cachestore.Store
-	model        string
+	// tripProvenance says whether a follow-up's draft is untouched, so its
+	// days may be replaced without a card (SetTripProvenance). Nil: every
+	// trip gets the card.
+	tripProvenance trip.Provenance
+	cache          cachestore.Store
+	model          string
 	// provider is the configured upstream, used to attribute an interaction
 	// whose model id does not name its vendor.
 	provider    string

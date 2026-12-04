@@ -147,6 +147,27 @@ func (f *fakeTripStore) SaveTrip(_ context.Context, t *trip.Trip, base int64) (*
 	return t, nil
 }
 
+// fakeProvenance answers OnlyChatSaves from a trip's snapshot sources.
+type fakeProvenance struct {
+	sources map[uuid.UUID][]string
+	err     error
+	calls   int
+}
+
+func (f *fakeProvenance) OnlyChatSaves(_ context.Context, tripID uuid.UUID) (bool, error) {
+	f.calls++
+	if f.err != nil {
+		return false, f.err
+	}
+	srcs := f.sources[tripID]
+	for _, s := range srcs {
+		if s != "chat" {
+			return false, nil
+		}
+	}
+	return len(srcs) > 0, nil
+}
+
 type replaceCall struct {
 	userID, tripID, sessionID uuid.UUID
 	days                      []trip.TripDay
@@ -173,13 +194,14 @@ func (f *fakePlanReplacer) ProposePlanReplace(_ context.Context, userID, tripID,
 // followUp is a resumed Lisbon session whose trip the edit path left alone:
 // the generation that follows has a new two-day plan.
 type followUp struct {
-	l        *ServiceImpl
-	store    *fakeTripStore
-	replacer *fakePlanReplacer
-	cc       *common.ChatContext
-	ch       chan locitypes.StreamEvent
-	lisbon   trip.Trip
-	data     *locitypes.AiCityResponse
+	l          *ServiceImpl
+	store      *fakeTripStore
+	replacer   *fakePlanReplacer
+	provenance *fakeProvenance
+	cc         *common.ChatContext
+	ch         chan locitypes.StreamEvent
+	lisbon     trip.Trip
+	data       *locitypes.AiCityResponse
 }
 
 func newFollowUp(t *testing.T, kept bool) *followUp {
@@ -198,12 +220,15 @@ func newFollowUp(t *testing.T, kept bool) *followUp {
 	f := &followUp{
 		store:    newFakeTripStore(&lisbon),
 		replacer: &fakePlanReplacer{},
-		ch:       make(chan locitypes.StreamEvent, 10),
-		lisbon:   lisbon,
+		// Only the chat ever wrote it: the draft a search saved.
+		provenance: &fakeProvenance{sources: map[uuid.UUID][]string{lisbon.ID: {"chat", "chat", "chat"}}},
+		ch:         make(chan locitypes.StreamEvent, 10),
+		lisbon:     lisbon,
 	}
 	f.l = &ServiceImpl{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), tripRepo: f.store}
 	f.l.SetSessionTrips(&fakeSessionTrips{trip: &lisbon})
 	f.l.SetPlanReplacer(f.replacer)
+	f.l.SetTripProvenance(f.provenance)
 	f.cc = &common.ChatContext{
 		Ctx: context.Background(), UserID: userID, SessionID: session, RequestedSessionID: session,
 		CityName: "lisbon", Domain: locitypes.DomainItinerary, TripDays: 2, EventCh: f.ch,
@@ -261,6 +286,7 @@ func TestFollowUpReplacesADraft(t *testing.T) {
 	require.Equal(t, "Lisbon · 2 days", got.Title, "the auto title follows the new plan")
 	require.Equal(t, f.lisbon.ID, f.cc.TripID, "completion deep-links to the refreshed trip")
 	require.Empty(t, f.replacer.calls, "no proposal")
+	require.Equal(t, 1, f.provenance.calls, "only after its history shows nothing but chat saves")
 	require.Equal(t, []string{locitypes.EventTypeComplete}, eventTypes(evs))
 }
 
@@ -443,6 +469,38 @@ func TestSameTripCity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, tc.want, sameTripCity(&tc.trip, tc.cityName, tc.cityID))
+		})
+	}
+}
+
+// saved_at alone does not make a draft untouched: un-keeping a trip sets it
+// back to NULL. A trip anything but the chat ever wrote is the traveller's,
+// and gets the card with its days left alone; so does one whose history
+// cannot be read, or with no history check wired.
+func TestFollowUpEditedThenUnkeptTripGetsTheCard(t *testing.T) {
+	cases := map[string]func(f *followUp){
+		"edited, then un-kept": func(f *followUp) {
+			f.provenance.sources[f.lisbon.ID] = []string{"chat", "editor", "chat"}
+		},
+		"the history lookup fails": func(f *followUp) {
+			f.provenance.err = errors.New("db down")
+		},
+		"no history check wired": func(f *followUp) {
+			f.l.SetTripProvenance(nil)
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowUp(t, false)
+			setup(f)
+			evs := f.run()
+
+			require.Empty(t, f.store.saves, "no silent replace")
+			require.Equal(t, f.lisbon, *f.store.trips[f.lisbon.ID], "the trip's days are unchanged")
+			require.Equal(t, f.lisbon.ID, f.cc.TripID)
+			require.Len(t, f.replacer.calls, 1)
+			require.Equal(t, newPlanStops, stopNames(f.replacer.calls[0].days))
+			require.Equal(t, []string{locitypes.EventTypeActionProposal, locitypes.EventTypeComplete}, eventTypes(evs))
 		})
 	}
 }
