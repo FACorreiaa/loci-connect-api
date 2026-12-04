@@ -254,6 +254,18 @@ type ChatContext struct {
 	// answered with one for such a caller; an older one gets the answer it
 	// always got.
 	HotelComparisonCapable bool
+	// TripEditCapable says the caller renders trip_edit and trip_pick events
+	// (ChatRequest.capabilities lists CLIENT_CAPABILITY_TRIP_EDIT).
+	TripEditCapable bool
+	// SearchOnly is ChatRequest.intent == CHAT_INTENT_SEARCH: the user asked
+	// for a search, never an edit of the bound trip.
+	SearchOnly bool
+	// RequestID is ChatRequest.request_id, the client's idempotency key for
+	// replaying an edit turn.
+	RequestID string
+	// TripTurnRouted is set by the handler once it has decided this turn is
+	// not an edit, so the pipeline does not route it again.
+	TripTurnRouted bool
 
 	// Stops is a multi-city trip from the stop builder (ChatRequest.stops).
 	// Two or more skip city extraction.

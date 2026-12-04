@@ -207,6 +207,10 @@ func (h *ChatHandler) StreamChat(
 		TripID:             tripID,
 		HotelComparisonCapable: slices.Contains(req.Msg.GetCapabilities(),
 			chatv1.ClientCapability_CLIENT_CAPABILITY_HOTEL_COMPARISON),
+		TripEditCapable: slices.Contains(req.Msg.GetCapabilities(),
+			chatv1.ClientCapability_CLIENT_CAPABILITY_TRIP_EDIT),
+		SearchOnly: req.Msg.GetIntent() == chatv1.ChatIntent_CHAT_INTENT_SEARCH,
+		RequestID:  req.Msg.GetRequestId(),
 	}
 
 	// bufSessionID keys the resume buffer. The start event names the session
