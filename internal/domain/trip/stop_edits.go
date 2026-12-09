@@ -20,7 +20,19 @@ import (
 var (
 	ErrStopNotFound = invalid("stop not found")
 	ErrDayNotFound  = invalid("day not found in trip")
+	// ErrStopNotOpen refuses a skip of a stop the traveller already marked.
+	ErrStopNotOpen = invalid("that stop is already done or skipped")
 )
+
+// FixSource is the change source of a "Fix my day" save, the only kind that
+// may mark a stop SKIPPED.
+const FixSource = "fix_day"
+
+// Stop statuses as trip_stop_marks stores them. OPEN is 0 (no mark) or 1.
+const StopStatusDone, StopStatusSkipped int16 = 2, 3
+
+// Open reports whether the traveller has not marked the stop done or skipped.
+func (s TripStop) Open() bool { return s.Status == 0 || s.Status == 1 }
 
 func dayIndex(t *Trip, dayID uuid.UUID) int {
 	for i := range t.Days {
@@ -153,6 +165,46 @@ func moveStop(t *Trip, stopID, toDayID uuid.UUID, toIndex int) error {
 	return nil
 }
 
+// retimeStop sets a stop's start minute and/or duration; a nil one keeps the
+// current value. Nothing changes unless both are in range.
+func retimeStop(t *Trip, stopID uuid.UUID, start, duration *int32) error {
+	s, _ := FindStop(t, stopID)
+	if s == nil {
+		return ErrStopNotFound
+	}
+	if start != nil && (*start < 0 || *start > 1439) {
+		return invalid("a start must be a minute of the day (0-1439)")
+	}
+	if duration != nil && (*duration < 1 || *duration > 1440) {
+		return invalid("a duration must be 1-1440 minutes")
+	}
+	if start != nil {
+		v := *start
+		s.StartMinute = &v
+	}
+	if duration != nil {
+		v := *duration
+		s.DurationMinutes = &v
+	}
+	return nil
+}
+
+// skipStop marks an open stop SKIPPED in memory and records it for writeTrip,
+// which writes the mark in the save's transaction. The stop stays on its day.
+// A stop the traveller already marked is refused: their mark wins.
+func skipStop(t *Trip, stopID uuid.UUID) error {
+	s, _ := FindStop(t, stopID)
+	if s == nil {
+		return ErrStopNotFound
+	}
+	if !s.Open() {
+		return ErrStopNotOpen
+	}
+	s.Status = StopStatusSkipped
+	t.skipIDs = append(t.skipIDs, stopID)
+	return nil
+}
+
 // editDays loads the owner's trip, refuses a stale base version, applies fn
 // and saves the whole trip (days included; SavePlan writes only the plan).
 func (s *Service) editDays(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, fn func(*Trip) error) (*Trip, error) {
@@ -196,16 +248,20 @@ const (
 	StopRemove
 	StopReplace
 	StopMoveOp
+	StopRetime
+	StopSkip
 )
 
 // StopOp is one edit in a batch. Which fields apply depends on Kind.
 type StopOp struct {
 	Kind    StopOpKind
 	DayID   uuid.UUID // StopAdd
-	StopID  uuid.UUID // StopRemove, StopReplace, StopMoveOp
+	StopID  uuid.UUID // all but StopAdd
 	Stop    TripStop  // StopAdd, StopReplace
 	ToDayID uuid.UUID // StopMoveOp
 	ToIndex int
+	// StopRetime: the new start minute and duration; nil keeps the current one.
+	Start, Duration *int32
 }
 
 // EditMeta is how a save is recorded: the version's source, summary and actor.
@@ -243,6 +299,14 @@ func (s *Service) EditStops(ctx context.Context, userID, tripID uuid.UUID, baseV
 				err = replaceStop(t, op.StopID, op.Stop)
 			case StopMoveOp:
 				err = moveStop(t, op.StopID, op.ToDayID, op.ToIndex)
+			case StopRetime:
+				err = retimeStop(t, op.StopID, op.Start, op.Duration)
+			case StopSkip:
+				if meta.Source != FixSource {
+					err = invalid("only a fix of the day skips a stop")
+				} else {
+					err = skipStop(t, op.StopID)
+				}
 			default:
 				err = invalid("unknown stop edit")
 			}

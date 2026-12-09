@@ -287,3 +287,91 @@ func TestEditStopsRefusesANilStopID(t *testing.T) {
 		require.Zero(t, mem.saves)
 	}
 }
+
+func retimeFixture() (*Service, *memTrips, uuid.UUID, uuid.UUID, uuid.UUID) {
+	svc, mem, uid, tid := newServiceFixture()
+	stop := uuid.New()
+	mem.trip.Days = []TripDay{{ID: uuid.New(), DayNumber: 1, Stops: []TripStop{
+		{ID: stop, Name: "A", StartMinute: ptr[int32](600), DurationMinutes: ptr[int32](90)},
+	}}}
+	return svc, mem, uid, tid, stop
+}
+
+func TestStopRetimeKeepsWhatIsNil(t *testing.T) {
+	svc, _, uid, tid, stop := retimeFixture()
+	got, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+		[]StopOp{{Kind: StopRetime, StopID: stop, Start: ptr[int32](660)}})
+	require.NoError(t, err)
+	s, _ := FindStop(got, stop)
+	require.Equal(t, int32(660), *s.StartMinute)
+	require.Equal(t, int32(90), *s.DurationMinutes, "a nil duration keeps the current one")
+
+	svc, _, uid, tid, stop = retimeFixture()
+	got, err = svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+		[]StopOp{{Kind: StopRetime, StopID: stop, Duration: ptr[int32](45)}})
+	require.NoError(t, err)
+	s, _ = FindStop(got, stop)
+	require.Equal(t, int32(600), *s.StartMinute, "a nil start keeps the current one")
+	require.Equal(t, int32(45), *s.DurationMinutes)
+}
+
+func TestStopRetimeRefusesOutOfRange(t *testing.T) {
+	for name, op := range map[string]StopOp{
+		"start 1440": {Kind: StopRetime, Start: ptr[int32](1440)},
+		"start -1":   {Kind: StopRetime, Start: ptr[int32](-1)},
+		"duration 0": {Kind: StopRetime, Duration: ptr[int32](0)},
+		"duration 1441, start in range": {
+			Kind: StopRetime, Start: ptr[int32](700), Duration: ptr[int32](1441),
+		},
+	} {
+		svc, mem, uid, tid, stop := retimeFixture()
+		op.StopID = stop
+		_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource}, []StopOp{op})
+		require.ErrorIs(t, err, ErrInvalidEdit, name)
+		require.Zero(t, mem.saves, name)
+	}
+
+	svc, _, uid, tid, stop := retimeFixture()
+	got, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+		[]StopOp{{Kind: StopRetime, StopID: stop, Start: ptr[int32](1439), Duration: ptr[int32](1440)}})
+	require.NoError(t, err, "the bounds themselves are allowed")
+	s, _ := FindStop(got, stop)
+	require.Equal(t, int32(1439), *s.StartMinute)
+	require.Equal(t, int32(1440), *s.DurationMinutes)
+}
+
+func TestStopSkipNeedsAnOpenStop(t *testing.T) {
+	for _, status := range []int16{StopStatusDone, StopStatusSkipped} {
+		svc, mem, uid, tid := newServiceFixture()
+		stop := uuid.New()
+		mem.trip.Days = []TripDay{{ID: uuid.New(), DayNumber: 1, Stops: []TripStop{{ID: stop, Name: "A", Status: status}}}}
+		_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+			[]StopOp{{Kind: StopSkip, StopID: stop}})
+		require.ErrorIs(t, err, ErrStopNotOpen, "status %d", status)
+		require.ErrorIs(t, err, ErrInvalidEdit, "status %d", status)
+		require.Zero(t, mem.saves)
+	}
+
+	for _, status := range []int16{0, 1} {
+		svc, mem, uid, tid := newServiceFixture()
+		day, stop := uuid.New(), uuid.New()
+		mem.trip.Days = []TripDay{{ID: day, DayNumber: 1, Stops: []TripStop{{ID: stop, Name: "A", Status: status}}}}
+		got, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+			[]StopOp{{Kind: StopSkip, StopID: stop}})
+		require.NoError(t, err, "status %d is open", status)
+		s, d := FindStop(got, stop)
+		require.Equal(t, day, d.ID, "a skipped stop stays on its day")
+		require.Equal(t, StopStatusSkipped, s.Status)
+		require.Equal(t, []uuid.UUID{stop}, got.skipIDs)
+	}
+}
+
+func TestStopSkipOnlyInAFix(t *testing.T) {
+	svc, mem, uid, tid := newServiceFixture()
+	stop := uuid.New()
+	mem.trip.Days = []TripDay{{ID: uuid.New(), DayNumber: 1, Stops: []TripStop{{ID: stop, Name: "A"}}}}
+	_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: "ai_edit"},
+		[]StopOp{{Kind: StopSkip, StopID: stop}})
+	require.ErrorIs(t, err, ErrInvalidEdit)
+	require.Zero(t, mem.saves)
+}

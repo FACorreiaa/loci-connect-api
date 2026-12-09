@@ -66,7 +66,8 @@ type TripStop struct {
 	Address *string
 
 	// Read side only: how the traveller marked the stop (gamification
-	// MarkStop). Zero is open; SaveTrip never writes it.
+	// MarkStop). Zero is open. SaveTrip returns what trip_stop_marks holds,
+	// whatever the client sent; only a fix's StopSkip writes a mark there.
 	Status   int16
 	StatusAt *time.Time
 
@@ -209,9 +210,10 @@ type Trip struct {
 
 	// What this save is, for the snapshot it writes and for the kept flag.
 	// ChangeSource is one of "chat", "editor", "restore", "rename",
-	// "assistant", "note" or "lock"; empty means "save". Only "chat" leaves a
-	// trip a draft; only "note" may change a stop's stored user note, and
-	// only "lock" a stop's stored lock.
+	// "assistant", "ai_edit", "note", "lock" or FixSource; empty means "save".
+	// Only "chat" leaves a trip a draft; only "note" may change a stop's
+	// stored user note, only "lock" a stop's stored lock, and only FixSource
+	// a stop's mark (SKIPPED).
 	ChangeSource  string     `json:"-"`
 	ChangeSummary string     `json:"-"`
 	ActorID       *uuid.UUID `json:"-"`
@@ -224,6 +226,11 @@ type Trip struct {
 	// under its old id. They are server-issued and this trip's alone, and
 	// their rows were deleted, so the ids are free. Per save, like dayDelta.
 	restoreIDs map[uuid.UUID]bool
+	// skipIDs are the stops a fix marked SKIPPED in memory; writeTrip
+	// records them in trip_stop_marks. Per save.
+	skipIDs []uuid.UUID
+	// restoredVersion is the version a restore brought back. Per save.
+	restoredVersion int64
 }
 
 // Repository persists trips. SaveTrip enforces optimistic concurrency and writes
@@ -668,6 +675,13 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	if err := keepFieldState(ctx, tx, t, finished); err != nil {
 		return err
 	}
+	skipped, err := writeSkipMarks(ctx, tx, t)
+	if err != nil {
+		return err
+	}
+	if err := readStopMarks(ctx, tx, t); err != nil {
+		return err
+	}
 	if existing {
 		if err := followDayOne(ctx, tx, t); err != nil {
 			return err
@@ -709,7 +723,68 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 
 	t.dayDelta = 0
 	t.restoreIDs = nil
-	return insertSnapshot(ctx, tx, t)
+	t.skipIDs = nil
+	t.restoredVersion = 0
+	return insertSnapshot(ctx, tx, t, skipped)
+}
+
+// writeSkipMarks writes the SKIPPED marks a fix made, in the save's own
+// transaction, and returns the stops it marked. An existing mark wins: a stop
+// ticked between EditStops' reload and this insert keeps its tick and is not
+// returned, so neither the snapshot nor Undo counts it as skipped.
+func writeSkipMarks(ctx context.Context, tx pgx.Tx, t *Trip) ([]uuid.UUID, error) {
+	if t.ChangeSource != FixSource || len(t.skipIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+		INSERT INTO trip_stop_marks (stop_id, trip_id, status)
+		SELECT unnest($1::uuid[]), $2, 3
+		ON CONFLICT (stop_id) DO NOTHING
+		RETURNING stop_id`, t.skipIDs, t.ID)
+	if err != nil {
+		return nil, fmt.Errorf("skip stops: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("skip stops: %w", err)
+	}
+	return ids, nil
+}
+
+// readStopMarks sets every stop's Status and StatusAt to what trip_stop_marks
+// holds (0 and nil for no mark), so a save's response and its snapshot never
+// carry a status the client sent or a skip that lost to a tick.
+func readStopMarks(ctx context.Context, tx pgx.Tx, t *Trip) error {
+	type mark struct {
+		status int16
+		at     time.Time
+	}
+	rows, err := tx.Query(ctx, `SELECT stop_id, status, marked_at FROM trip_stop_marks WHERE trip_id = $1`, t.ID)
+	if err != nil {
+		return fmt.Errorf("read stop marks: %w", err)
+	}
+	marks := map[uuid.UUID]mark{}
+	var (
+		id uuid.UUID
+		m  mark
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&id, &m.status, &m.at}, func() error {
+		marks[id] = m
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read stop marks: %w", err)
+	}
+	for di := range t.Days {
+		for si := range t.Days[di].Stops {
+			s := &t.Days[di].Stops[si]
+			s.Status, s.StatusAt = 0, nil
+			if m, ok := marks[s.ID]; ok {
+				at := m.at
+				s.Status, s.StatusAt = m.status, &at
+			}
+		}
+	}
+	return nil
 }
 
 // followDayOne keeps a dated trip's start and end on its days. The calendars'
@@ -743,20 +818,24 @@ func followDayOne(ctx context.Context, tx pgx.Tx, t *Trip) error {
 }
 
 // insertSnapshot appends the immutable per-version snapshot every save writes,
-// for merge-safe reconciliation.
-func insertSnapshot(ctx context.Context, tx pgx.Tx, t *Trip) error {
+// for merge-safe reconciliation. skipped is the stops this version's fix
+// marked SKIPPED, which its Undo re-opens.
+func insertSnapshot(ctx context.Context, tx pgx.Tx, t *Trip, skipped []uuid.UUID) error {
 	snapshotJSON, err := json.Marshal(t)
 	if err != nil {
 		return fmt.Errorf("marshal snapshot: %w", err)
+	}
+	if skipped == nil {
+		skipped = []uuid.UUID{} // the column is NOT NULL; nil would bind as NULL
 	}
 	source := t.ChangeSource
 	if source == "" {
 		source = "save"
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO trip_snapshots (trip_id, version, data, source, summary, actor_id)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		t.ID, t.Version, snapshotJSON, source, t.ChangeSummary, t.ActorID); err != nil {
+		INSERT INTO trip_snapshots (trip_id, version, data, source, summary, actor_id, skipped_stop_ids)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		t.ID, t.Version, snapshotJSON, source, t.ChangeSummary, t.ActorID, skipped); err != nil {
 		return fmt.Errorf("insert snapshot: %w", err)
 	}
 	// Keep the newest 50 versions of a trip.
