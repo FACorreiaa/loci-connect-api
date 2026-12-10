@@ -191,6 +191,11 @@ func TestNeverTouched(t *testing.T) {
 			if r.reason == FixClosed && r.stopID != target.ID {
 				assert.Empty(t, p.Steps)
 			}
+			if r.reason == FixRunningLate {
+				// 10:30 against Jardim's 10:00: a real shift, and with
+				// every place shut a skip of Jardim after it.
+				require.NotEmpty(t, p.Steps)
+			}
 		})
 	}
 }

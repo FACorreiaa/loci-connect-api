@@ -182,9 +182,6 @@ func PlanDayFix(in FixInput) FixPlan {
 	return FixPlan{}
 }
 
-// planLate is Running late. Task 8 gives it a body.
-func planLate(in FixInput, w *workingDays) FixPlan { return FixPlan{} }
-
 // planRain is Raining. Task 9 gives it a body.
 func planRain(in FixInput, w *workingDays) FixPlan { return FixPlan{} }
 
@@ -574,11 +571,16 @@ func FixSummary(p FixPlan, applied []FixStep) string {
 		parts = append(parts, fmt.Sprintf(keptLine, strings.Join(p.Kept, ", ")))
 	}
 	if len(p.Dropped) > 0 {
-		lines := make([]string, len(p.Dropped))
-		for i, l := range p.Dropped {
-			lines[i] = strings.TrimSuffix(l, ".")
-		}
-		parts = append(parts, fmt.Sprintf(droppedLine, strings.Join(lines, "; ")))
+		parts = append(parts, droppedSentence(p.Dropped))
 	}
 	return strings.Join(parts, " ")
+}
+
+// droppedSentence names the step lines the cap left out.
+func droppedSentence(dropped []string) string {
+	lines := make([]string, len(dropped))
+	for i, l := range dropped {
+		lines[i] = strings.TrimSuffix(l, ".")
+	}
+	return fmt.Sprintf(droppedLine, strings.Join(lines, "; "))
 }

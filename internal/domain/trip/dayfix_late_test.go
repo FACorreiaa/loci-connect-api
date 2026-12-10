@@ -1,0 +1,416 @@
+package trip
+
+import (
+	"fmt"
+	"math"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/placecheck"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip/routeorder"
+)
+
+// lateCloses is a place that shuts at closes[stop] on today (day 0), as
+// placecheck answers for a visit at the stop's own start, so a planner that
+// reads the old start gets the old answer. Every other day, and every other
+// stop, is unknown.
+func lateCloses(closes map[uuid.UUID]int) HoursFunc {
+	return func(day int, s placecheck.Stop) placecheck.Check {
+		id, _ := uuid.Parse(s.POIID)
+		shut, ok := closes[id]
+		if !ok || day != 0 || s.StartMinute == nil {
+			return placecheck.Check{}
+		}
+		start := int(*s.StartMinute)
+		end := start
+		if s.DurationMinutes != nil {
+			end += int(*s.DurationMinutes)
+		}
+		c := placecheck.Check{Status: placecheck.StatusChecked, OpensMinute: 9 * 60, ClosesMinute: shut}
+		switch {
+		case start >= shut:
+			c.Hours = placecheck.HoursShutByThen
+		case end > shut:
+			c.Hours = placecheck.HoursClosesEarly
+		default:
+			c.Hours = placecheck.HoursOpen
+		}
+		return c
+	}
+}
+
+// lateStops are the stops most rows use: 10:00, 12:00 and 15:00, an hour each.
+func lateStops() (a, b, c FixStop) {
+	return fixTimed(fixStop("A", "Museum"), 600, 60),
+		fixTimed(fixStop("B", "Museum"), 720, 60),
+		fixTimed(fixStop("C", "Museum"), 900, 60)
+}
+
+// requireShift checks a step is the shift by late minutes of exactly the
+// stops in want, in that order, to the starts given.
+func requireShift(t *testing.T, st FixStep, late int, want []FixStop, to []int32) {
+	t.Helper()
+	line := fmt.Sprintf("Moved the rest of today %d min later.", late)
+	assert.Equal(t, line, st.Line)
+	require.Len(t, st.Ops, len(want))
+	require.Len(t, st.Changes, len(want))
+	for i, s := range want {
+		assert.Equal(t, StopOp{Kind: StopRetime, StopID: s.ID, Start: dfI32(to[i])}, st.Ops[i])
+		assert.Equal(t, FixChange{
+			Kind: FixRetimed, StopID: s.ID, StopName: s.Name,
+			FromStart: dfI32(*s.Start), ToStart: dfI32(to[i]), Why: line,
+		}, st.Changes[i])
+	}
+	assert.Nil(t, st.Replace)
+	assert.Nil(t, st.Else)
+}
+
+// requireShortened checks a step shortens s to dur minutes and nothing else.
+func requireShortened(t *testing.T, st FixStep, s FixStop, dur int32) {
+	t.Helper()
+	line := fmt.Sprintf("Shortened %s to %d min.", s.Name, dur)
+	assert.Equal(t, line, st.Line)
+	assert.Equal(t, []StopOp{{Kind: StopRetime, StopID: s.ID, Duration: dfI32(dur)}}, st.Ops)
+	assert.Equal(t, []FixChange{{
+		Kind: FixRetimed, StopID: s.ID, StopName: s.Name,
+		FromDuration: s.Duration, ToDuration: dfI32(dur), Why: line,
+	}}, st.Changes)
+}
+
+// requireMoved checks a step moves s to days[to].
+func requireMoved(t *testing.T, st FixStep, s FixStop, days []FixDayInfo, to int) {
+	t.Helper()
+	require.Len(t, st.Changes, 1)
+	c := st.Changes[0]
+	assert.Equal(t, FixMovedDay, c.Kind)
+	assert.Equal(t, s.ID, c.StopID)
+	assert.Equal(t, days[to].ID, c.ToDayID)
+	assert.Equal(t, days[to].Number, c.ToDayNumber)
+	assert.Equal(t, fmt.Sprintf("Moved %s to day %d.", s.Name, days[to].Number), st.Line)
+	require.Len(t, st.Ops, 1)
+	assert.Equal(t, StopMoveOp, st.Ops[0].Kind)
+	assert.Equal(t, s.ID, st.Ops[0].StopID)
+}
+
+// lateInvariants hold for every Running late plan: at most 4 steps, the cap's
+// check holds for them, a retime only ever names a touchable timed OPEN stop
+// of today with a start EditStops accepts, and each change's Why is its
+// step's line.
+func lateInvariants(t *testing.T, in FixInput, p FixPlan) {
+	t.Helper()
+	assert.LessOrEqual(t, len(p.Steps), 4)
+	assert.True(t, fixCheck(in)(p.Steps), "the day is consistent after the kept steps")
+	today := map[uuid.UUID]FixStop{}
+	for _, s := range in.Days[in.Today].Stops {
+		today[s.ID] = s
+	}
+	for _, op := range fixOps(p) {
+		if op.Kind != StopRetime {
+			continue
+		}
+		s, ok := today[op.StopID]
+		require.True(t, ok, "a retime names a stop of today")
+		assert.True(t, s.touchable(), "a retime names a touchable stop")
+		assert.NotNil(t, s.Start, "an untimed stop is never retimed")
+		if op.Start != nil {
+			assert.LessOrEqual(t, *op.Start, int32(1439))
+		}
+		if op.Duration != nil {
+			assert.GreaterOrEqual(t, *op.Duration, int32(30))
+		}
+	}
+	for _, st := range p.Steps {
+		for _, c := range st.Changes {
+			assert.Equal(t, st.Line, c.Why)
+		}
+	}
+}
+
+func TestRunningLate(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T) (FixInput, FixPlan)
+	}{
+		{"late with no position shifts every timed stop", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 10*60 + 25
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 1)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, b, c}, []int32{625, 745, 925})
+			assert.Equal(t, "Moved the rest of today 25 min later.", FixSummary(p, p.Steps))
+			assert.Empty(t, p.Dropped)
+			return in, p
+		}},
+		{"on time", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 10*60 + 4
+			p := PlanDayFix(in)
+			assert.Empty(t, p.Steps)
+			assert.Equal(t, "You're on time. Nothing to fix.", p.Note)
+			assert.Equal(t, "You're on time. Nothing to fix.", FixSummary(p, nil))
+			return in, p
+		}},
+		{"walking time to the first stop is added", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			a = fixAt(a, 0)
+			// 650 m due north of A: 650 × 1.3 / 1.3 m/s is 10.8 min, so 11.
+			pos := routeorder.Position{Lat: *a.Lat + 650/(6371000*math.Pi/180), Lon: *a.Lon}
+			require.InDelta(t, 650, routeorder.HaversineM(pos, routeorder.Position{Lat: *a.Lat, Lon: *a.Lon}), 1)
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 10*60 + 22
+			in.Position = &pos
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 1)
+			requireShift(t, p.Steps[0], 35, []FixStop{a, b, c}, []int32{635, 755, 935})
+			return in, p
+		}},
+		{"no timed stops", func(t *testing.T) (FixInput, FixPlan) {
+			in := fixIn(FixRunningLate, 0, fixDay(fixStop("A", "Museum"), fixStop("B", "Museum")))
+			in.NowMinute = 15 * 60
+			p := PlanDayFix(in)
+			assert.Empty(t, p.Steps)
+			assert.Equal(t, "No timed stops left today. Nothing to fix.", p.Note)
+			return in, p
+		}},
+		{"a done first stop does not count", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			a.Status = StopStatusDone
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 12*60 + 25
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 1)
+			requireShift(t, p.Steps[0], 25, []FixStop{b, c}, []int32{745, 925})
+			return in, p
+		}},
+		{"a locked stop is not shifted, and the stop before it is shortened", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			b.Locked = true
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c), fixDay())
+			in.NowMinute = 11*60 + 30
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 90, []FixStop{a, c}, []int32{690, 990})
+			requireShortened(t, p.Steps[1], a, 30)
+			assert.NotContains(t, fixTouched(p), b.ID)
+			assert.Equal(t, "Moved the rest of today 90 min later. Shortened A to 30 min.", FixSummary(p, p.Steps))
+			return in, p
+		}},
+		{"too little left to shorten: moved, hours unknown there", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			b.Locked = true
+			days := []FixDayInfo{fixDay(a, b, c), fixDay(), fixDay()}
+			in := fixIn(FixRunningLate, 0, days...)
+			in.NowMinute = 11*60 + 50
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 110, []FixStop{a, c}, []int32{710, 1010})
+			requireMoved(t, p.Steps[1], a, days, 1)
+			assert.NotContains(t, fixTouched(p), b.ID)
+			return in, p
+		}},
+		{"too little left to shorten and no usable later day: skipped", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			b.Locked = true
+			days := []FixDayInfo{fixDay(a, b, c), fixDay()}
+			days[1].Travel = true
+			in := fixIn(FixRunningLate, 0, days...)
+			in.NowMinute = 11*60 + 50
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 110, []FixStop{a, c}, []int32{710, 1010})
+			assert.Equal(t, skipStep(a), p.Steps[1])
+			return in, p
+		}},
+		{"shifted past a locked stop it no longer overlaps: moved", func(t *testing.T) (FixInput, FixPlan) {
+			// A at 10:00 for 30 min, locked B at 10:40 for 30 min. 90 min late,
+			// A starts at 11:30, after B: no overlap, but out of start order.
+			a := fixTimed(fixStop("A", "Museum"), 600, 30)
+			b := fixTimed(fixStop("B", "Museum"), 640, 30)
+			b.Locked = true
+			days := []FixDayInfo{fixDay(a, b), fixDay()}
+			in := fixIn(FixRunningLate, 0, days...)
+			in.NowMinute = 11*60 + 30
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 90, []FixStop{a}, []int32{690})
+			requireMoved(t, p.Steps[1], a, days, 1)
+			return in, p
+		}},
+		{"closes early at its new time: shortened", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 10*60 + 25
+			in.Hours = lateCloses(map[uuid.UUID]int{c.ID: 16 * 60})
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, b, c}, []int32{625, 745, 925})
+			requireShortened(t, p.Steps[1], c, 35)
+			return in, p
+		}},
+		{"runs past midnight: shortened", func(t *testing.T) (FixInput, FixPlan) {
+			a := fixTimed(fixStop("A", "Museum"), 600, 60)
+			late := fixTimed(fixStop("Late", "Bar"), 23*60, 60)
+			in := fixIn(FixRunningLate, 0, fixDay(a, late))
+			in.NowMinute = 10*60 + 25
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, late}, []int32{625, 1405})
+			requireShortened(t, p.Steps[1], late, 35)
+			return in, p
+		}},
+		{"shut by its new start: moved", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			days := []FixDayInfo{fixDay(a, b, c), fixDay()}
+			in := fixIn(FixRunningLate, 0, days...)
+			in.NowMinute = 10*60 + 25
+			in.Hours = lateCloses(map[uuid.UUID]int{c.ID: 15*60 + 10})
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, b, c}, []int32{625, 745, 925})
+			requireMoved(t, p.Steps[1], c, days, 1)
+			return in, p
+		}},
+		{"shut by its new start, nowhere to move: skipped", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 10*60 + 25
+			in.Hours = lateCloses(map[uuid.UUID]int{c.ID: 15*60 + 10})
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, b, c}, []int32{625, 745, 925})
+			assert.Equal(t, skipStep(c), p.Steps[1])
+			return in, p
+		}},
+		{"unknown hours: shifted only", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			holiday := placecheck.Check{
+				Status: placecheck.StatusChecked, Hours: placecheck.HoursClosesEarly, ClosesMinute: 930,
+				Holiday: "Natal", HolidayHoursUnknown: true,
+			}
+			for _, hours := range []HoursFunc{nil, fixHours(nil), fixHours(map[uuid.UUID]placecheck.Check{
+				a.ID: {Status: placecheck.StatusNotFound, Hours: placecheck.HoursShutThatDay},
+				b.ID: {Status: placecheck.StatusChecked, Hours: placecheck.HoursShutByThen, HolidayHoursUnknown: true},
+				c.ID: holiday,
+			})} {
+				in := fixIn(FixRunningLate, 0, fixDay(a, b, c), fixDay())
+				in.NowMinute = 10*60 + 25
+				in.Hours = hours
+				p := PlanDayFix(in)
+				require.Len(t, p.Steps, 1)
+				requireShift(t, p.Steps[0], 25, []FixStop{a, b, c}, []int32{625, 745, 925})
+				lateInvariants(t, in, p)
+			}
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c))
+			in.NowMinute = 10*60 + 25
+			return in, PlanDayFix(in)
+		}},
+		{"a stop pushed past midnight is left out of the shift and moved", func(t *testing.T) (FixInput, FixPlan) {
+			a := fixTimed(fixStop("A", "Museum"), 600, 60)
+			z := fixTimed(fixStop("Z", "Bar"), 23*60+30, 20)
+			days := []FixDayInfo{fixDay(a, z), fixDay()}
+			in := fixIn(FixRunningLate, 0, days...)
+			in.NowMinute = 10*60 + 45
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 45, []FixStop{a}, []int32{645})
+			requireMoved(t, p.Steps[1], z, days, 1)
+			assert.Equal(t, int32(23*60+30), *in.Days[0].Stops[1].Start, "the input is not changed")
+			return in, p
+		}},
+		{"a stop pushed past midnight with nowhere to move is skipped", func(t *testing.T) (FixInput, FixPlan) {
+			a := fixTimed(fixStop("A", "Museum"), 600, 60)
+			z := fixTimed(fixStop("Z", "Bar"), 23*60+30, 20)
+			in := fixIn(FixRunningLate, 0, fixDay(a, z))
+			in.NowMinute = 10*60 + 45
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 2)
+			requireShift(t, p.Steps[0], 45, []FixStop{a}, []int32{645})
+			assert.Equal(t, skipStep(z), p.Steps[1])
+			return in, p
+		}},
+		{"a mixed day: untimed stops get no time", func(t *testing.T) (FixInput, FixPlan) {
+			a, b, c := lateStops()
+			u1, u2 := fixStop("U1", "Park"), fixStop("U2", "Park")
+			in := fixIn(FixRunningLate, 0, fixDay(a, u1, b, u2, c))
+			in.NowMinute = 10*60 + 25
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 1)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, b, c}, []int32{625, 745, 925})
+			for _, id := range fixTouched(p) {
+				assert.NotEqual(t, u1.ID, id)
+				assert.NotEqual(t, u2.ID, id)
+			}
+			return in, p
+		}},
+		{"nothing touchable to shift", func(t *testing.T) (FixInput, FixPlan) {
+			a, _, _ := lateStops()
+			a.Locked = true
+			in := fixIn(FixRunningLate, 0, fixDay(a, fixStop("U", "Park")))
+			in.NowMinute = 10*60 + 25
+			p := PlanDayFix(in)
+			assert.Empty(t, p.Steps)
+			assert.Equal(t, "Nothing left today that can be moved.", p.Note)
+			return in, p
+		}},
+		{"five follow-ups: four steps, the rest dropped", func(t *testing.T) (FixInput, FixPlan) {
+			var stops []FixStop
+			shut := map[uuid.UUID]placecheck.Check{}
+			for i, name := range []string{"S1", "S2", "S3", "S4", "S5"} {
+				s := fixTimed(fixStop(name, "Museum"), int32(600+90*i), 60)
+				shut[s.ID] = fixChecked(placecheck.HoursShutThatDay)
+				stops = append(stops, s)
+			}
+			in := fixIn(FixRunningLate, 0, fixDay(stops...), fixDay())
+			in.NowMinute = 10*60 + 25
+			in.Hours = fixHours(shut) // shut on every day: nowhere to move
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 4)
+			requireShift(t, p.Steps[0], 25, stops, []int32{625, 715, 805, 895, 985})
+			for i := 1; i < 4; i++ {
+				assert.Equal(t, skipStep(stops[i-1]), p.Steps[i])
+			}
+			assert.Equal(t, []string{"Skipped S4.", "Skipped S5."}, p.Dropped)
+			assert.Equal(t,
+				"Moved the rest of today 25 min later. Skipped S1. Skipped S2. Skipped S3. "+
+					"Not done, to keep the changes few: Skipped S4; Skipped S5.",
+				FixSummary(p, p.Steps))
+			return in, p
+		}},
+		{"a shift that cannot be made consistent in four steps: no steps", func(t *testing.T) (FixInput, FixPlan) {
+			// Five stops, each followed by a locked one it runs into once shifted.
+			var stops []FixStop
+			for i, name := range []string{"T1", "T2", "T3", "T4", "T5"} {
+				s := fixTimed(fixStop(name, "Museum"), int32(600+120*i), 60)
+				lock := fixTimed(fixStop("L"+name, "Museum"), int32(675+120*i), 30)
+				lock.Locked = true
+				stops = append(stops, s, lock)
+			}
+			in := fixIn(FixRunningLate, 0, fixDay(stops...), fixDay())
+			in.NowMinute = 10*60 + 30
+			p := PlanDayFix(in)
+			assert.Empty(t, p.Steps, "never half a shift")
+			assert.Equal(t, []string{
+				"Moved the rest of today 30 min later.",
+				"Shortened T1 to 45 min.", "Shortened T2 to 45 min.", "Shortened T3 to 45 min.",
+				"Shortened T4 to 45 min.", "Shortened T5 to 45 min.",
+			}, p.Dropped)
+			assert.Equal(t,
+				"Not done, to keep the changes few: Moved the rest of today 30 min later; "+
+					"Shortened T1 to 45 min; Shortened T2 to 45 min; Shortened T3 to 45 min; "+
+					"Shortened T4 to 45 min; Shortened T5 to 45 min.",
+				FixSummary(p, nil))
+			return in, p
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in, p := tt.run(t)
+			lateInvariants(t, in, p)
+		})
+	}
+}
