@@ -142,6 +142,7 @@ const maxFixSteps = 4
 
 const (
 	travelDayNote    = "Today is a travel day. Nothing to fix."
+	whichStopNote    = "Which stop is closed?"
 	nothingToCutNote = "Nothing left today that can be cut."
 	lockedNote       = "%s is locked, so it stays."
 	bookedNote       = "%s has a booking, so it stays."
@@ -150,6 +151,7 @@ const (
 	skippedLine      = "Skipped %s."
 	movedLine        = "Moved %s to day %d."
 	swappedLine      = "Swapped %s for %s."
+	swapPendingLine  = "Swapped %s for another place."
 	unverifiedLine   = " Its hours are not verified."
 	keptLine         = "Left as is: %s."
 	droppedLine      = "Not done, to keep the changes few: %s."
@@ -190,8 +192,8 @@ func planRain(in FixInput, w *workingDays) FixPlan { return FixPlan{} }
 // else skip it. "Closed" is the traveller's word, so it needs no hours.
 func planClosed(in FixInput, w *workingDays) FixPlan {
 	s, ok := w.todayStop(in.StopID)
-	if !ok {
-		return FixPlan{}
+	if !ok || in.StopID == uuid.Nil {
+		return FixPlan{Note: whichStopNote}
 	}
 	if note := keptNote(s); note != "" {
 		return FixPlan{Note: note}
@@ -203,11 +205,40 @@ func planClosed(in FixInput, w *workingDays) FixPlan {
 	if strings.TrimSpace(s.Category) == "" {
 		return FixPlan{Steps: []FixStep{skip}}
 	}
-	return FixPlan{Steps: []FixStep{{
-		Changes: []FixChange{{Kind: FixReplaced, StopID: s.ID, StopName: s.Name}},
-		Replace: &ReplaceNeed{StopID: s.ID, Category: s.Category},
-		Else:    &skip,
-	}}}
+	return FixPlan{Steps: []FixStep{replaceStep(s, false, &skip)}}
+}
+
+// replaceStep asks for a place in s's slot. Until FillReplace names it, the
+// line says only that s is swapped for another place.
+func replaceStep(s FixStop, indoor bool, otherwise *FixStep) FixStep {
+	line := fmt.Sprintf(swapPendingLine, s.Name)
+	return FixStep{
+		Line:    line,
+		Changes: []FixChange{{Kind: FixReplaced, StopID: s.ID, StopName: s.Name, Why: line}},
+		Replace: &ReplaceNeed{StopID: s.ID, Indoor: indoor, Category: s.Category},
+		Else:    otherwise,
+	}
+}
+
+// FillReplace puts the place the orchestrator found into a Replace step:
+// op becomes the step's only op, its REPLACED change gets the new name and
+// whether the new place's hours are verified, and the step's line (and
+// that change's Why) names both places.
+func (s *FixStep) FillReplace(op StopOp, newName string, unverified bool) {
+	s.Ops = []StopOp{op}
+	s.Changes = append([]FixChange(nil), s.Changes...)
+	for i := range s.Changes {
+		c := &s.Changes[i]
+		if c.Kind != FixReplaced {
+			continue
+		}
+		c.NewStopName, c.HoursUnverified = newName, unverified
+		s.Line = fmt.Sprintf(swappedLine, c.StopName, newName)
+		if unverified {
+			s.Line += unverifiedLine
+		}
+		c.Why = s.Line
+	}
 }
 
 // keptNote says why a fix leaves s alone, or "" when it may touch it.
@@ -457,29 +488,45 @@ func (w *workingDays) moveStep(days []placecheck.Day, s FixStop, eval HoursFunc,
 }
 
 // fixCheck is the cap's check: with the steps applied, no two timed OPEN
-// stops of today overlap, and today's timed stops are in start order. Slots
-// are DaySlots', so a timed stop with no duration counts as 90 minutes.
+// stops of today overlap and today's timed stops are in start order, except
+// for pairs that already overlapped or were out of order when the plan
+// started. A fix answers for what it does, not for how the traveller laid the
+// day out. Slots are DaySlots', so a timed stop with no duration counts as 90
+// minutes.
 func fixCheck(in FixInput) func(applied []FixStep) bool {
+	before := newWorkingDays(in).clashes(in)
 	return func(applied []FixStep) bool {
 		w := newWorkingDays(in)
 		for _, st := range applied {
 			w.apply(st)
 		}
-		var timed []Slot
-		for _, sl := range DaySlots(w.days[w.today].Stops, in.DayStartMinute, in.NowMinute) {
-			if sl.Timed {
-				timed = append(timed, sl)
-			}
-		}
-		for i, a := range timed {
-			for _, b := range timed[i+1:] {
-				if a.Start > b.Start || a.Start < b.End && b.Start < a.End {
-					return false
-				}
+		for pair := range w.clashes(in) {
+			if !before[pair] {
+				return false
 			}
 		}
 		return true
 	}
+}
+
+// clashes is every pair of timed OPEN stops of today, earlier in the list
+// first, that overlap or start out of order.
+func (w *workingDays) clashes(in FixInput) map[[2]uuid.UUID]bool {
+	var timed []Slot
+	for _, sl := range DaySlots(w.days[w.today].Stops, in.DayStartMinute, in.NowMinute) {
+		if sl.Timed {
+			timed = append(timed, sl)
+		}
+	}
+	out := map[[2]uuid.UUID]bool{}
+	for i, a := range timed {
+		for _, b := range timed[i+1:] {
+			if a.Start > b.Start || a.Start < b.End && b.Start < a.End {
+				out[[2]uuid.UUID{a.StopID, b.StopID}] = true
+			}
+		}
+	}
+	return out
 }
 
 // capSteps keeps the longest prefix of at most maxFixSteps steps for which
@@ -493,25 +540,6 @@ func capSteps(steps []FixStep, check func(applied []FixStep) bool) (kept, droppe
 	return steps[:0:0], steps
 }
 
-// line is the step's sentence. A replacement the orchestrator filled in
-// (its REPLACED change has the new name) and left without a Line is
-// worded from that change.
-func (st FixStep) line() string {
-	if st.Line != "" || st.Replace == nil {
-		return st.Line
-	}
-	for _, c := range st.Changes {
-		if c.Kind == FixReplaced && c.NewStopName != "" {
-			line := fmt.Sprintf(swappedLine, c.StopName, c.NewStopName)
-			if c.HoursUnverified {
-				line += unverifiedLine
-			}
-			return line
-		}
-	}
-	return ""
-}
-
 // FixSummary is the sentence for a fix: the applied steps' lines, then the
 // stops it left as they are, then the steps the cap left out. With no
 // applied step it is the plan's note.
@@ -521,7 +549,7 @@ func FixSummary(p FixPlan, applied []FixStep) string {
 	}
 	parts := make([]string, 0, len(applied)+2)
 	for _, st := range applied {
-		if l := st.line(); l != "" {
+		if l := st.Line; l != "" {
 			parts = append(parts, l)
 		}
 	}

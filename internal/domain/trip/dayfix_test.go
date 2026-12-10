@@ -254,6 +254,8 @@ func TestClosedReplacesWhenNoDayIsOpen(t *testing.T) {
 	assert.Equal(t, FixReplaced, st.Changes[0].Kind)
 	assert.Equal(t, x.ID, st.Changes[0].StopID)
 	assert.Equal(t, "Museu X", st.Changes[0].StopName)
+	assert.Equal(t, "Swapped Museu X for another place.", st.Line)
+	assert.Equal(t, st.Line, st.Changes[0].Why)
 
 	require.NotNil(t, st.Else)
 	assert.Equal(t, "Skipped Museu X.", st.Else.Line)
@@ -605,11 +607,16 @@ func TestCapCheckIsOverlapAndOrder(t *testing.T) {
 	b := fixTimed(fixStop("B", "Museum"), 660, 60)
 	late := fixTimed(fixStop("Late", "Museum"), 720, 60)
 	u := fixStop("U", "Museum")
-	bookedLong := long
-	bookedLong.Pinned = true
 	doneLong := long
 	doneLong.Status = StopStatusDone
 	skipLong := FixStep{Ops: []StopOp{{Kind: StopSkip, StopID: long.ID}}}
+	bookedLate := late
+	bookedLate.Pinned = true
+	doneLate := late
+	doneLate.Status = StopStatusDone
+	retime := func(s FixStop, start int32) FixStep {
+		return FixStep{Ops: []StopOp{{Kind: StopRetime, StopID: s.ID, Start: dfI32(start)}}}
+	}
 
 	tests := []struct {
 		name    string
@@ -619,12 +626,14 @@ func TestCapCheckIsOverlapAndOrder(t *testing.T) {
 	}{
 		{"back to back", []FixStop{a, b}, nil, true},
 		{"an untimed stop between", []FixStop{a, u, b}, nil, true},
-		{"overlap", []FixStop{long, b}, nil, false},
-		{"overlap with a booked stop", []FixStop{bookedLong, b}, nil, false},
-		{"overlap with a done stop", []FixStop{doneLong, b}, nil, true},
+		{"an overlap already there", []FixStop{long, b}, nil, true},
+		{"an order break already there", []FixStop{late, a}, nil, true},
 		{"overlap skipped away", []FixStop{long, b}, []FixStep{skipLong}, true},
-		{"out of start order", []FixStop{late, a}, nil, false},
-		{"retimed into an overlap", []FixStop{a, late}, []FixStep{{Ops: []StopOp{{Kind: StopRetime, StopID: a.ID, Start: dfI32(700)}}}}, false},
+		{"retimed into an overlap", []FixStop{a, late}, []FixStep{retime(a, 700)}, false},
+		{"retimed into an overlap with a booked stop", []FixStop{a, bookedLate}, []FixStep{retime(a, 700)}, false},
+		{"retimed over a done stop", []FixStop{a, doneLate}, []FixStep{retime(a, 700)}, true},
+		{"retimed out of start order", []FixStop{a, late}, []FixStep{retime(a, 800)}, false},
+		{"an overlap with a done stop", []FixStop{doneLong, b}, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -635,6 +644,74 @@ func TestCapCheckIsOverlapAndOrder(t *testing.T) {
 }
 
 func dfI32(v int32) *int32 { return &v }
+
+func TestCapCheckIgnoresOldOverlaps(t *testing.T) {
+	long := fixTimed(fixStop("Long", "Museum"), 600, 90)
+	b := fixTimed(fixStop("B", "Museum"), 660, 60) // overlaps Long from the start
+	d := fixStop("D", "Museum")                    // timed with no duration: 780 to 870
+	d.Start = dfI32(780)
+	c := fixTimed(fixStop("C", "Museum"), 900, 60)
+	in := fixIn(FixCutOne, 0, fixDay(long, b, d, c))
+	check := fixCheck(in)
+
+	assert.True(t, check(nil), "the overlap was already there")
+	assert.True(t, check([]FixStep{skipStep(c)}), "a step that touches neither overlapping stop")
+	assert.True(t, check([]FixStep{{Ops: []StopOp{{Kind: StopRetime, StopID: c.ID, Start: dfI32(960)}}}}))
+	assert.False(t, check([]FixStep{{Ops: []StopOp{{Kind: StopRetime, StopID: c.ID, Start: dfI32(700)}}}}),
+		"a new overlap is still cut")
+	assert.False(t, check([]FixStep{{Ops: []StopOp{{Kind: StopRetime, StopID: c.ID, Start: dfI32(860)}}}}),
+		"a stop with no duration still takes 90 minutes")
+
+	p := PlanDayFix(in)
+	require.Len(t, p.Steps, 1, "cut one works on a day that already overlaps")
+	kept, dropped := capSteps(p.Steps, check)
+	assert.Len(t, kept, 1)
+	assert.Empty(t, dropped)
+}
+
+func TestFixStepFillReplace(t *testing.T) {
+	x := fixStop("Museu X", "Museum")
+	for _, tt := range []struct {
+		unverified bool
+		line       string
+	}{
+		{false, "Swapped Museu X for Museu Y."},
+		{true, "Swapped Museu X for Museu Y. Its hours are not verified."},
+	} {
+		in := fixIn(FixClosed, 0, fixDay(x))
+		in.StopID = x.ID
+		p := PlanDayFix(in)
+		require.Len(t, p.Steps, 1)
+		st := p.Steps[0]
+		require.NotNil(t, st.Replace)
+
+		op := StopOp{Kind: StopReplace, StopID: x.ID, Stop: TripStop{Name: "Museu Y"}}
+		st.FillReplace(op, "Museu Y", tt.unverified)
+		assert.Equal(t, []StopOp{op}, st.Ops)
+		require.Len(t, st.Changes, 1)
+		c := st.Changes[0]
+		assert.Equal(t, "Museu Y", c.NewStopName)
+		assert.Equal(t, tt.unverified, c.HoursUnverified)
+		assert.Equal(t, tt.line, st.Line)
+		assert.Equal(t, tt.line, c.Why)
+		assert.Equal(t, tt.line, FixSummary(p, []FixStep{st}))
+		assert.Equal(t, "Swapped Museu X for another place.", p.Steps[0].Line, "the plan's own step is not changed")
+	}
+}
+
+func TestClosedAsksWhichStop(t *testing.T) {
+	x := fixStop("Museu X", "Museum")
+	other := fixStop("Other", "Museum")
+	for name, id := range map[string]uuid.UUID{"no stop": uuid.Nil, "a stop on another day": other.ID, "an unknown id": uuid.New()} {
+		t.Run(name, func(t *testing.T) {
+			in := fixIn(FixClosed, 0, fixDay(x), fixDay(other))
+			in.StopID = id
+			p := PlanDayFix(in)
+			assert.Empty(t, p.Steps)
+			assert.Equal(t, "Which stop is closed?", p.Note)
+		})
+	}
+}
 
 // LaterDay keeps no record of what it already placed: the working copy is
 // what makes a second move see the first.
@@ -671,11 +748,16 @@ func TestFixSummaryCopy(t *testing.T) {
 	require.Len(t, cut.Steps, 1)
 	require.Len(t, move.Steps, 1)
 
+	unfilled := FixStep{
+		Line:    "Swapped Museu X for another place.",
+		Replace: &ReplaceNeed{StopID: b.ID, Category: "Museum"},
+		Changes: []FixChange{{Kind: FixReplaced, StopID: b.ID, StopName: "Museu X", Why: "Swapped Museu X for another place."}},
+	}
 	replaced := func(unverified bool) FixStep {
-		return FixStep{
-			Replace: &ReplaceNeed{StopID: b.ID, Category: "Museum"},
-			Changes: []FixChange{{Kind: FixReplaced, StopID: b.ID, StopName: "Museu X", NewStopName: "Museu Y", HoursUnverified: unverified}},
-		}
+		st := unfilled
+		st.Changes = append([]FixChange(nil), unfilled.Changes...)
+		st.FillReplace(StopOp{Kind: StopReplace, StopID: b.ID}, "Museu Y", unverified)
+		return st
 	}
 
 	tests := []struct {
@@ -696,6 +778,13 @@ func TestFixSummaryCopy(t *testing.T) {
 			cut.Steps,
 			"Skipped A. Not done, to keep the changes few: Moved B to day 3; Skipped C.",
 		},
+		{
+			"a dropped replacement",
+			FixPlan{Dropped: []string{unfilled.Line}},
+			cut.Steps,
+			"Skipped A. Not done, to keep the changes few: Swapped Museu X for another place.",
+		},
+		{"an unfilled replacement", FixPlan{}, []FixStep{unfilled}, "Swapped Museu X for another place."},
 		{
 			"kept and dropped",
 			FixPlan{Kept: []string{"B"}, Dropped: []string{"Skipped C."}},
