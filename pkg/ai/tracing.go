@@ -26,7 +26,8 @@ func WithoutMessageTrace(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noMessageTraceKey{}, true)
 }
 
-// MessageTraceOff reports whether ctx came from WithoutMessageTrace.
+// MessageTraceOff reports whether ctx came from WithoutMessageTrace. It is for
+// tests and assertions; callers must not branch on it.
 func MessageTraceOff(ctx context.Context) bool {
 	off, _ := ctx.Value(noMessageTraceKey{}).(bool)
 	return off

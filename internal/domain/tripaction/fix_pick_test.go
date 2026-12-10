@@ -126,9 +126,11 @@ func TestPickerNeverCallsTheModelWithTheFlagOff(t *testing.T) {
 }
 
 func TestPickerPromptHoldsNoCoordinates(t *testing.T) {
+	long := cand("Museu Dois", "Gallery Museum", 38.7200, -9.1500)
+	long.DescriptionPOI = strings.Repeat("é", 130)
 	f := newPickFx(t, []locitypes.POIDetailedInfo{
 		cand("Museu Um", "Museum", 38.7139, -9.1394),
-		cand("Museu Dois", "Gallery Museum", 38.7200, -9.1500),
+		long,
 	}, true)
 	f.llm.reply = `{"id":"x"}`
 	f.pick(trip.ReplaceNeed{Indoor: true, Category: "Park"}, nil)
@@ -139,13 +141,19 @@ func TestPickerPromptHoldsNoCoordinates(t *testing.T) {
 	if regexp.MustCompile(`-?\d{1,3}\.\d{3,}`).MatchString(p) || strings.Contains(p, "km") || strings.Contains(p, " m ") {
 		t.Fatalf("prompt holds a position or distance:\n%s", p)
 	}
+	if !strings.Contains(p, "It is going to rain") || !strings.Contains(p, `{"id"`) {
+		t.Fatalf("prompt lacks the reason or the ask:\n%s", p)
+	}
+	if !strings.Contains(p, strings.Repeat("é", 120)) || strings.Contains(p, strings.Repeat("é", 121)) {
+		t.Fatalf("description not cut at 120 runes:\n%s", p)
+	}
 	if !strings.Contains(p, "Museu Um") {
 		t.Fatalf("prompt lacks the candidates:\n%s", p)
 	}
 }
 
 func TestPickerSwitchesTracingOff(t *testing.T) {
-	f := newPickFx(t, []locitypes.POIDetailedInfo{cand("A Museum", "Museum", 38.71, -9.13)}, true)
+	f := newPickFx(t, []locitypes.POIDetailedInfo{cand("A Museum", "Museum", 38.71, -9.13), cand("B Museum", "Museum", 38.75, -9.15)}, true)
 	f.llm.reply = "{}"
 	f.pick(closedNeed, nil)
 	if !f.llm.traceOff {
@@ -158,6 +166,9 @@ func TestPickerFilters(t *testing.T) {
 	shut := cand("Shut Museum", "Museum", 38.71, -9.13)
 	hours := func(_ int, s placecheck.Stop) placecheck.Check {
 		if s.Name == "Shut Museum" {
+			if s.StartMinute == nil || *s.StartMinute != 600 || s.DurationMinutes == nil || *s.DurationMinutes != 90 {
+				t.Errorf("hours asked for the wrong slot: %v %v", s.StartMinute, s.DurationMinutes)
+			}
 			return placecheck.Check{Status: placecheck.StatusChecked, Hours: placecheck.HoursShutThatDay}
 		}
 		return placecheck.Check{}
@@ -172,22 +183,22 @@ func TestPickerFilters(t *testing.T) {
 	}{
 		{
 			"on the trip by id, by name, at 0,0 and shut", closedNeed,
-			[]locitypes.POIDetailedInfo{onTrip, cand("Folded Name", "Museum", 38.71, -9.13), cand("Nowhere", "Museum", 0, 0), shut, cand("Good Museum", "Museum", 38.72, -9.14)},
+			[]locitypes.POIDetailedInfo{onTrip, cand("Folded Name", "Museum", 38.71, -9.13), cand("Nowhere", "Museum", 0, 0), shut, cand("Good Museum", "Museum", 38.72, -9.14), cand("Other Museum", "Museum", 38.80, -9.20)},
 			[]string{"Good Museum"},
-			1,
+			2,
 		},
 		{
 			"rain drops a park and keeps a museum",
 			trip.ReplaceNeed{Indoor: true, Category: "Park"},
-			[]locitypes.POIDetailedInfo{cand("Green Park", "Park", 38.71, -9.13), cand("Rain Museum", "Museum", 38.72, -9.14)},
+			[]locitypes.POIDetailedInfo{cand("Green Park", "Park", 38.71, -9.13), cand("Rain Museum", "Museum", 38.72, -9.14), cand("Rain Gallery", "Gallery", 38.80, -9.20)},
 			[]string{"Rain Museum"},
-			1,
+			2,
 		},
 		{
 			"closed never swaps a cafe for a museum", closedNeed,
-			[]locitypes.POIDetailedInfo{cand("Nice Cafe", "Cafe", 38.71, -9.13), cand("Real Museum", "Art Museum", 38.72, -9.14)},
+			[]locitypes.POIDetailedInfo{cand("Nice Cafe", "Cafe", 38.71, -9.13), cand("Real Museum", "Art Museum", 38.72, -9.14), cand("Second Museum", "Museum", 38.80, -9.20)},
 			[]string{"Real Museum"},
-			1,
+			2,
 		},
 		{"only a cafe", closedNeed, []locitypes.POIDetailedInfo{cand("Nice Cafe", "Cafe", 38.71, -9.13)}, nil, 0},
 	}
@@ -272,7 +283,7 @@ func TestPickerLabelsUnknownHours(t *testing.T) {
 func TestPickerWithoutACategoryFindsNothing(t *testing.T) {
 	f := newPickFx(t, []locitypes.POIDetailedInfo{cand("A Museum", "Museum", 38.72, -9.14)}, true)
 	f.old.Category = ""
-	if _, _, ok := f.pick(trip.ReplaceNeed{}, nil); ok {
+	if _, _, ok := f.pick(trip.ReplaceNeed{Indoor: false, Category: ""}, nil); ok {
 		t.Fatal("picked with no category")
 	}
 	if len(f.finder.asked) != 0 {
@@ -289,4 +300,13 @@ func shownIn(prompt string) int {
 		}
 	}
 	return n
+}
+
+func TestPickerSkipsTheModelForASingleCandidate(t *testing.T) {
+	f := newPickFx(t, []locitypes.POIDetailedInfo{cand("Only Museum", "Museum", 38.72, -9.14)}, true)
+	f.llm.forbid = true
+	stop, _, ok := f.pick(closedNeed, nil)
+	if !ok || stop.Name != "Only Museum" {
+		t.Fatalf("got %+v ok=%v", stop, ok)
+	}
 }

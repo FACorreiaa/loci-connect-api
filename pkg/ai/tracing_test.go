@@ -43,9 +43,11 @@ func attrs(s sdktrace.ReadOnlySpan) map[string]bool {
 
 func TestWithoutMessageTraceDropsMessagesAtAllThreeSites(t *testing.T) {
 	catch := &spanCatcher{}
-	prev := otel.GetTracerProvider()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(catch)))
-	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(catch))
+	otel.SetTracerProvider(tp)
+	// The global provider's first delegate is permanent, so shutting tp down
+	// is what stops it recording once this test is over.
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 
 	client := newTracing(&stubClient{model: "m", responses: []*genai.GenerateContentResponse{usageResponse(3, 4, 0, 7)}}, "p")
 	calls := map[string]func(ctx context.Context){

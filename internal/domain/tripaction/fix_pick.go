@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ func (s *Service) pickReplacement(ctx context.Context, t *trip.Trip, city string
 	}
 	found, err := s.d.Finder.FindPOIsInCity(ctx, query, city)
 	if err != nil {
+		s.d.Logger.WarnContext(ctx, "fix day: replacement search failed", slog.Any("error", err))
 		return nil, false, false
 	}
 	cands := s.pickCandidates(t, old, day, need, hours, found)
@@ -59,7 +61,7 @@ func (s *Service) pickReplacement(ctx context.Context, t *trip.Trip, city string
 		return nil, false, false
 	}
 	chosen := cands[0] // nearest, the answer whenever the model has none
-	if s.d.Fix.LLMPick && s.d.LLM != nil {
+	if s.d.Fix.LLMPick && s.d.LLM != nil && len(cands) > 1 {
 		if c, picked := s.askPick(ctx, cands, need); picked {
 			chosen = c
 		}
@@ -68,7 +70,7 @@ func (s *Service) pickReplacement(ctx context.Context, t *trip.Trip, city string
 	stop = placeStop(chosen)
 	// replaceStop keeps only the order index, so the slot is copied here:
 	// an untimed stop stays untimed.
-	stop.StartMinute, stop.DurationMinutes = old.Start, old.Duration
+	stop.StartMinute, stop.DurationMinutes = copyInt32(old.Start), copyInt32(old.Duration)
 	var c placecheck.Check // nothing known: unverified
 	if hours != nil {
 		c = hours(day, placecheck.Stop{
@@ -115,7 +117,7 @@ func (s *Service) pickCandidates(t *trip.Trip, old trip.FixStop, day int, need t
 		}
 		if hours != nil {
 			c := hours(day, placecheck.Stop{
-				POIID: f.ID.String(), Name: f.Name, Category: f.Category,
+				POIID: poiIDOf(f), Name: f.Name, Category: f.Category,
 				StartMinute: old.Start, DurationMinutes: old.Duration,
 			})
 			if placecheck.KnownShut(c) {
@@ -206,4 +208,20 @@ func truncateRunes(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+func copyInt32(p *int32) *int32 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// poiIDOf is the POIID placeStop gives the place: empty for a nil id.
+func poiIDOf(f locitypes.POIDetailedInfo) string {
+	if f.ID == uuid.Nil {
+		return ""
+	}
+	return f.ID.String()
 }
