@@ -1,6 +1,7 @@
 package trip
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"time"
@@ -319,8 +320,9 @@ func worstHours(stops []FixStop, check func(FixStop) placecheck.Check) int {
 
 // biggestDetour is the touchable stop whose visit adds the most walking:
 // d(prev,s) + d(s,next) − d(prev,next) along today's OPEN stops that have a
-// position, starting from start when given. A stop at either end of that
-// route counts its one leg; a stop with no neighbour at all is not scored.
+// position, starting from start when given. The last stop scores d(prev,s),
+// the walking it saves. The first stop has start as its prev; with no start
+// it has no prev and is not scored, nor is a stop with no neighbour at all.
 // -1 when no stop is scored.
 func biggestDetour(stops []FixStop, start *routeorder.Position) int {
 	type point struct {
@@ -351,8 +353,6 @@ func biggestDetour(stops []FixStop, start *routeorder.Position) int {
 			d = routeorder.HaversineM(*prev, r.p) + routeorder.HaversineM(r.p, *next) - routeorder.HaversineM(*prev, *next)
 		case prev != nil:
 			d = routeorder.HaversineM(*prev, r.p)
-		case next != nil:
-			d = routeorder.HaversineM(r.p, *next)
 		default:
 			continue
 		}
@@ -509,20 +509,37 @@ func fixCheck(in FixInput) func(applied []FixStep) bool {
 	}
 }
 
-// clashes is every pair of timed OPEN stops of today, earlier in the list
-// first, that overlap or start out of order.
-func (w *workingDays) clashes(in FixInput) map[[2]uuid.UUID]bool {
+// clash is two timed stops that overlap, or that are out of start order,
+// keyed by the pair whatever its order in the list.
+type clash struct {
+	lo, hi uuid.UUID
+	order  bool // false: an overlap
+}
+
+func newClash(a, b uuid.UUID, order bool) clash {
+	if bytes.Compare(a[:], b[:]) > 0 {
+		a, b = b, a
+	}
+	return clash{lo: a, hi: b, order: order}
+}
+
+// clashes is every overlap and start-order break between timed OPEN stops
+// of today. A pair can hold both.
+func (w *workingDays) clashes(in FixInput) map[clash]bool {
 	var timed []Slot
 	for _, sl := range DaySlots(w.days[w.today].Stops, in.DayStartMinute, in.NowMinute) {
 		if sl.Timed {
 			timed = append(timed, sl)
 		}
 	}
-	out := map[[2]uuid.UUID]bool{}
+	out := map[clash]bool{}
 	for i, a := range timed {
 		for _, b := range timed[i+1:] {
-			if a.Start > b.Start || a.Start < b.End && b.Start < a.End {
-				out[[2]uuid.UUID{a.StopID, b.StopID}] = true
+			if a.Start < b.End && b.Start < a.End {
+				out[newClash(a.StopID, b.StopID, false)] = true
+			}
+			if a.Start > b.Start {
+				out[newClash(a.StopID, b.StopID, true)] = true
 			}
 		}
 	}

@@ -406,7 +406,7 @@ func TestCutOnePrefersAKnownShutStop(t *testing.T) {
 			"a done stop is never the pick",
 			[]FixStop{doneA, far, b, c},
 			map[uuid.UUID]placecheck.Check{a.ID: ck(placecheck.HoursShutThatDay)},
-			far,
+			b, // Far now starts the route and, with no position, is no detour
 		},
 		{
 			"open hours are no problem",
@@ -442,18 +442,49 @@ func TestCutOneFallsBackToTheBiggestDetour(t *testing.T) {
 }
 
 func TestCutOneStartsTheDetourAtThePosition(t *testing.T) {
-	a := fixAt(fixStop("A", "Museum"), 5)
-	b := fixAt(fixStop("B", "Museum"), 0)
-	c := fixAt(fixStop("C", "Museum"), 1)
+	a := fixAt(fixStop("A", "Museum"), 0)
+	b := fixAt(fixStop("B", "Museum"), 1)
+	c := fixAt(fixStop("C", "Museum"), 2)
 
-	// From A, the first leg A->B is the biggest detour.
+	// No position: A has no prev and is no candidate; B is on the way; the
+	// last stop saves its leg from B.
 	in := fixIn(FixCutOne, 0, fixDay(a, b, c))
-	requireSkipOf(t, PlanDayFix(in), a)
+	requireSkipOf(t, PlanDayFix(in), c)
 
-	// Standing at A, A costs nothing; B is the one off the way.
+	// Standing past C, going back to A and on to B is the detour.
 	in = fixIn(FixCutOne, 0, fixDay(a, b, c))
-	in.Position = &routeorder.Position{Lat: *a.Lat, Lon: *a.Lon}
-	requireSkipOf(t, PlanDayFix(in), b)
+	in.Position = &routeorder.Position{Lat: *c.Lat, Lon: *c.Lon + 0.005}
+	requireSkipOf(t, PlanDayFix(in), a)
+}
+
+// fixAtXY places a stop on the equator grid, x and y in hundredths of a
+// degree, where a degree is the same length both ways.
+func fixAtXY(s FixStop, x, y float64) FixStop {
+	lat, lon := y/100, x/100
+	s.Lat, s.Lon = &lat, &lon
+	return s
+}
+
+func TestCutOneScoresTheRouteEnds(t *testing.T) {
+	// A(0,0) B(1,0) C(2,0.5) D(3,0), no position. A has no prev: no
+	// candidate. B adds 1 + 1.118 - 2.062 = 0.056, C adds 2*1.118 - 2 =
+	// 0.236, and D, last, saves its leg from C: 1.118. D is still the cut.
+	a := fixAtXY(fixStop("A", "Museum"), 0, 0)
+	b := fixAtXY(fixStop("B", "Museum"), 1, 0)
+	c := fixAtXY(fixStop("C", "Museum"), 2, 0.5)
+	d := fixAtXY(fixStop("D", "Museum"), 3, 0)
+	requireSkipOf(t, PlanDayFix(fixIn(FixCutOne, 0, fixDay(a, b, c, d))), d)
+
+	// A first stop far off is not cut without a position: its single leg is
+	// not a detour. The far middle stop of the rest is.
+	farA := fixAtXY(fixStop("FarA", "Museum"), -50, 0)
+	bump := fixAtXY(fixStop("Bump", "Museum"), 2, 3)
+	requireSkipOf(t, PlanDayFix(fixIn(FixCutOne, 0, fixDay(farA, b, bump, d))), bump)
+
+	// With a position beside B, going out to FarA and back is the detour.
+	in := fixIn(FixCutOne, 0, fixDay(farA, b, bump, d))
+	in.Position = &routeorder.Position{Lat: 0, Lon: 0.01}
+	requireSkipOf(t, PlanDayFix(in), farA)
 }
 
 func TestCutOneTakesTheLastWithoutPositions(t *testing.T) {
@@ -645,6 +676,31 @@ func TestCapCheckIsOverlapAndOrder(t *testing.T) {
 
 func dfI32(v int32) *int32 { return &v }
 
+func TestCapCheckKeysClashesByPairAndKind(t *testing.T) {
+	x := fixTimed(fixStop("X", "Park"), 600, 90)
+	y := fixTimed(fixStop("Y", "Museum"), 660, 60) // overlaps X from the start
+	in := fixIn(FixCutOne, 0, fixDay(x, y))
+	today := in.Days[0].ID
+
+	// A same-day swap: the two exchange starts and list positions. They
+	// still overlap, as they did, and are in start order.
+	swap := FixStep{Ops: []StopOp{
+		{Kind: StopRetime, StopID: x.ID, Start: dfI32(660)},
+		{Kind: StopRetime, StopID: y.ID, Start: dfI32(600)},
+		{Kind: StopMoveOp, StopID: x.ID, ToDayID: today, ToIndex: 1},
+	}}
+	assert.True(t, fixCheck(in)([]FixStep{swap}), "a reorder does not make an old overlap new")
+
+	// Only out of order at the start; retimed into an overlap as well.
+	late := fixTimed(fixStop("Late", "Museum"), 720, 60)
+	a := fixTimed(fixStop("A", "Museum"), 600, 60)
+	in = fixIn(FixCutOne, 0, fixDay(late, a))
+	check := fixCheck(in)
+	assert.True(t, check(nil))
+	assert.False(t, check([]FixStep{{Ops: []StopOp{{Kind: StopRetime, StopID: a.ID, Start: dfI32(700)}}}}),
+		"an order break that becomes an overlap is a new clash")
+}
+
 func TestCapCheckIgnoresOldOverlaps(t *testing.T) {
 	long := fixTimed(fixStop("Long", "Museum"), 600, 90)
 	b := fixTimed(fixStop("B", "Museum"), 660, 60) // overlaps Long from the start
@@ -696,6 +752,8 @@ func TestFixStepFillReplace(t *testing.T) {
 		assert.Equal(t, tt.line, c.Why)
 		assert.Equal(t, tt.line, FixSummary(p, []FixStep{st}))
 		assert.Equal(t, "Swapped Museu X for another place.", p.Steps[0].Line, "the plan's own step is not changed")
+		assert.Equal(t, "Swapped Museu X for another place.", p.Steps[0].Changes[0].Why, "the plan's change is not written through the copy")
+		assert.Empty(t, p.Steps[0].Changes[0].NewStopName, "the plan's change is not written through the copy")
 	}
 }
 
@@ -735,6 +793,37 @@ func TestWorkingDaysSeeEarlierMoves(t *testing.T) {
 	// The input is not changed by the working copy.
 	assert.Len(t, in.Days[0].Stops, 2)
 	assert.Empty(t, in.Days[1].Stops)
+}
+
+func TestWorkingDaysTwoMovesIntoOneDay(t *testing.T) {
+	x := fixTimed(fixStop("X", "Museum"), 600, 60)
+	y := fixTimed(fixStop("Y", "Museum"), 720, 60)
+	z := fixTimed(fixStop("Z", "Museum"), 630, 60) // overlaps X
+	days := []FixDayInfo{fixDay(x, y, z), fixDay(), fixDay()}
+	in := fixIn(FixClosed, 0, days...)
+	w := newWorkingDays(in)
+	move := func(s FixStop) FixStep {
+		t.Helper()
+		st, ok := w.moveStep(w.checkDays(), s, in.hours(), fixTestDate, false)
+		require.True(t, ok)
+		w.apply(st)
+		return st
+	}
+
+	// Y first, then X, which starts earlier: X goes in before Y.
+	sy, sx := move(y), move(x)
+	assert.Equal(t, StopOp{Kind: StopMoveOp, StopID: y.ID, ToDayID: days[1].ID, ToIndex: 0}, sy.Ops[0])
+	assert.Equal(t, StopOp{Kind: StopMoveOp, StopID: x.ID, ToDayID: days[1].ID, ToIndex: 0}, sx.Ops[0])
+	// Z would overlap X there, so it goes a day further.
+	sz := move(z)
+	assert.Equal(t, days[2].ID, sz.Ops[0].ToDayID)
+
+	var got []string
+	for _, s := range w.days[1].Stops {
+		got = append(got, s.Name)
+	}
+	assert.Equal(t, []string{"X", "Y"}, got, "in start order, with no overlap")
+	assert.Empty(t, w.days[0].Stops)
 }
 
 func TestFixSummaryCopy(t *testing.T) {
