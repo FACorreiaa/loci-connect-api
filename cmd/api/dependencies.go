@@ -686,7 +686,7 @@ func (d *Dependencies) initIntegrations() {
 // Both of its provider links are Anthropic, direct: tools need it, and the answer
 // without tools stays on it, never the chat chain, because these prompts carry a
 // person's trips and free endpoints may log them.
-func (d *Dependencies) initAssistant(members assistant.TripResolver, friends assistant.FriendLister, mem assistant.MemoryReader, proposals assistant.TripProposer, edits assistant.TripEditor) error {
+func (d *Dependencies) initAssistant(members assistant.TripResolver, friends assistant.FriendLister, mem assistant.MemoryReader, proposals assistant.TripProposer, edits assistant.TripEditor, fixes assistant.TripFixer) error {
 	if !d.Config.Assistant.Enabled {
 		return nil
 	}
@@ -702,6 +702,9 @@ func (d *Dependencies) initAssistant(members assistant.TripResolver, friends ass
 			// own trip, one edit unit per edit_trip call (up to Limits.Proposals
 			// calls an ask).
 			Edits: edits, TripEditEnabled: envFlag("ASSISTANT_TRIP_EDIT_ENABLED", false),
+			// FIX_MY_DAY_ENABLED (default off) adds fix_day, beside edit_trip:
+			// it needs ASSISTANT_TRIP_EDIT_ENABLED on as well.
+			Fixes: fixes, FixDayEnabled: envFlag("FIX_MY_DAY_ENABLED", false),
 			// Read at call time: d.TripHandler gains options after this.
 			PresentTrip: func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft {
 				return d.TripHandler.PresentTrip(ctx, viewer, t)
@@ -1160,13 +1163,20 @@ func (d *Dependencies) initHandlers() error {
 		WithPlaces(d.POIRepo).
 		WithSessionTrips(trip.NewSessionTrips(d.DB.Pool, d.Logger)).
 		WithTracking(d.tripTracking)
+	// One shared cache for every third-party payload, backed by the app's
+	// TieredStore — in memory, mirrored to Redis when REDIS_URL is set. The
+	// adapters previously each kept a private map, which died with the process
+	// and was per-replica. "Fix my day"'s hourly forecast uses it too.
+	signalCache := localcontext.NewSignalCacheFromEnv(d.AppCache, d.Logger)
 	if d.DB != nil {
 		d.tripPurger = trip.NewPurger(d.DB.Pool, pglock.New(d.DB.Pool, trip.PurgerLockKey), d.Logger)
 		d.TripHandler = d.TripHandler.WithChecklist(trip.NewChecklistRepository(d.DB.Pool))
 		// Every stop with a poi_id shows the POI's first stored picture, so a
 		// trip claimed from a City Pack keeps the photos the pack showed.
 		d.TripHandler = d.TripHandler.WithStopImages(trip.NewStopImageStore(d.DB.Pool))
-		if checks := d.newStopChecks(); checks != nil {
+		// One planner: the stop checks, and the hours "Fix my day" holds.
+		checks := d.newStopChecks()
+		if checks != nil {
 			d.TripHandler = d.TripHandler.WithStopChecks(checks)
 			if d.tripSaves != nil {
 				d.tripSaves.OnSave(d.TripHandler.WarmStopChecks)
@@ -1274,6 +1284,7 @@ func (d *Dependencies) initHandlers() error {
 		// stop edits, react, and the owner applies.
 		var assistantProposals assistant.TripProposer
 		var assistantEdits assistant.TripEditor
+		var assistantFixes assistant.TripFixer
 		if chatImpl, ok := d.ChatService.(*chatservice.ServiceImpl); ok {
 			// A follow-up in a session that already has a trip keeps it
 			// rather than saving another.
@@ -1314,9 +1325,23 @@ func (d *Dependencies) initHandlers() error {
 				Regen:        chatImpl,
 				Sessions:     d.ChatRepo,
 				Logger:       d.Logger,
+				// "Fix my day", off unless FIX_MY_DAY_ENABLED (fixday_wiring.go).
+				// The forecast is asked for the city centre; hours come only
+				// from stored checks (nil with PLACE_CHECK_ENABLED off).
+				Fix:         fixConfig(),
+				FixStore:    tripaction.NewFixStore(d.DB.Pool),
+				Hourly:      localcontext.NewOpenMeteoAdapter(os.Getenv("OPENMETEO_BASE_URL"), os.Getenv("OPENMETEO_API_KEY"), signalCache),
+				Hours:       heldHours(checks),
+				PlaceInfo:   d.POIRepo,
+				DayFinisher: newDayFinisher(d.gamification),
 			})
 			d.tripActions = tripActions
 			chatImpl.SetTripEditor(tripActions)
+			// "Fix my day": the chips (FixDay) and a typed fix in chat. With
+			// FIX_MY_DAY_ENABLED off FixDay answers Unimplemented and no
+			// turn is routed to a fix.
+			d.TripHandler = d.TripHandler.WithDayFixer(tripActions, tripaction.LimitConnectError)
+			chatImpl.SetTripFixer(tripActions)
 			// Clients that render trip_edit and trip_pick get their turns
 			// routed, once the flags say so.
 			chatImpl.SetTripRouter(tripActions)
@@ -1345,14 +1370,14 @@ func (d *Dependencies) initHandlers() error {
 				d.TripHandler = d.TripHandler.WithStopFixes(tripActions)
 				d.Logger.Info("stop checks: offering moves for shut stops")
 			}
-			assistantProposals, assistantEdits = tripActions, tripActions
+			assistantProposals, assistantEdits, assistantFixes = tripActions, tripActions, tripActions
 			// Telegram gets the same proposals as buttons. The bridge was built
 			// earlier (initMessaging); WithTripPlanner attaches to it in place.
 			if d.Messaging != nil {
 				d.Messaging.WithTripPlanner(tripcards.New(d.ChatService, trip.NewSessionTrips(d.DB.Pool, d.Logger), tripActions, d.Logger))
 			}
 		}
-		if err := d.initAssistant(trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc), socialdomain.NewRepository(d.DB.Pool), memorySvc, assistantProposals, assistantEdits); err != nil {
+		if err := d.initAssistant(trip.NewMemberAccess(sharingRepo, membersRepo, socialSvc), socialdomain.NewRepository(d.DB.Pool), memorySvc, assistantProposals, assistantEdits, assistantFixes); err != nil {
 			return fmt.Errorf("assistant: %w", err)
 		}
 	}
@@ -1510,13 +1535,7 @@ func (d *Dependencies) initHandlers() error {
 	// This single adapter feeds three consumers below — the local-context
 	// handler, the trip handler's packing suggester and the compare service —
 	// so whichever provider is chosen here decides whether the forecast is real
-	// everywhere at once.
-	// One shared cache for every third-party payload, backed by the app's
-	// TieredStore — in memory, mirrored to Redis when REDIS_URL is set. The
-	// adapters previously each kept a private map, which died with the process
-	// and was per-replica.
-	signalCache := localcontext.NewSignalCacheFromEnv(d.AppCache, d.Logger)
-
+	// everywhere at once. It shares signalCache, built above.
 	weather, weatherEst := localcontext.NewWeatherAdapterFromEnv(d.Logger, signalCache)
 	// WithScoring lights up GetGoScore ("should I go this weekend?"). Without it
 	// the handler still serves weather; with it the score can resolve a city by
@@ -1548,8 +1567,11 @@ func (d *Dependencies) initHandlers() error {
 		if weatherEst {
 			briefWeather = nil
 		}
+		// TRIP_BRIEF_FIX_LINKS_ENABLED (default off) deep-links a brief into
+		// the "Fix my day" chips.
 		d.tripBriefRunner = tripbrief.NewRunner(tripbrief.NewRepository(d.DB.Pool), briefWeather, signals, d.briefSender,
-			pglock.New(d.DB.Pool, tripbrief.RunnerLockKey), d.Logger)
+			pglock.New(d.DB.Pool, tripbrief.RunnerLockKey), d.Logger).
+			WithFixLinks(envFlag("TRIP_BRIEF_FIX_LINKS_ENABLED", false))
 	}
 
 	d.LocalContextHandler = localcontext.
