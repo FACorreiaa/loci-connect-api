@@ -80,7 +80,15 @@ func planLate(in FixInput, w *workingDays) FixPlan {
 	for _, s := range beyond {
 		add(w.moveOrSkip(s, eval, in.TodayDate))
 	}
-	for _, s := range shifted {
+	// A stop the shift ran into a locked or booked stop comes first: until
+	// it is fixed no prefix is consistent, so an hours-only follow-up ahead
+	// of it could cost the cap the whole shift. Start order within each.
+	blocked := func(s FixStop) bool { return len(w.newBlocks(in, s.ID, before)) > 0 }
+	order := slices.Concat(
+		slices.DeleteFunc(slices.Clone(shifted), func(s FixStop) bool { return !blocked(s) }),
+		slices.DeleteFunc(slices.Clone(shifted), blocked),
+	)
+	for _, s := range order {
 		cur, ok := w.todayStop(s.ID)
 		if !ok {
 			continue
@@ -186,13 +194,14 @@ func (w *workingDays) lateFollowUp(in FixInput, s FixStop, before map[clash]bool
 		return w.moveOrSkip(s, in.hours(), in.TodayDate), true
 	}
 
-	today := w.days[w.today].Stops
-	slots := map[uuid.UUID]Slot{}
-	for _, sl := range DaySlots(today, in.DayStartMinute, in.NowMinute) {
-		slots[sl.StopID] = sl
-	}
+	// The stop's own length decides midnight and the shortened duration; a
+	// clash is the cap's, over DaySlots' slots.
 	start := int(*s.Start)
-	end, need, fits := slots[s.ID].End, false, true
+	dur := defaultStopMinutes
+	if s.Duration != nil {
+		dur = int(*s.Duration)
+	}
+	end, need, fits := start+dur, false, true
 	if end > midnightMinute {
 		need, end = true, midnightMinute
 	}
@@ -204,23 +213,26 @@ func (w *workingDays) lateFollowUp(in FixInput, s FixStop, before map[clash]bool
 			fits = false
 		}
 	}
-	for k := range w.clashes(in) {
-		other, ok := k.partner(s.ID)
-		if !ok || before[k] || w.touchableToday(other) {
-			continue
-		}
+	if blocks := w.newBlocks(in, s.ID, before); len(blocks) > 0 {
 		need = true
-		if o := slots[other]; k.order || o.Start <= start {
-			fits = false
-		} else {
-			end = min(end, o.Start)
+		slots := map[uuid.UUID]Slot{}
+		for _, sl := range DaySlots(w.days[w.today].Stops, in.DayStartMinute, in.NowMinute) {
+			slots[sl.StopID] = sl
+		}
+		for _, k := range blocks {
+			other, _ := k.partner(s.ID)
+			if o := slots[other]; k.order || o.Start <= start {
+				fits = false
+			} else {
+				end = min(end, o.Start)
+			}
 		}
 	}
 	if !need {
 		return FixStep{}, false
 	}
-	if dur := end - start; fits && dur >= shortestVisitMinutes {
-		return shortenStep(s, dur), true
+	if left := end - start; fits && left >= shortestVisitMinutes {
+		return shortenStep(s, left), true
 	}
 	return w.moveOrSkip(s, in.hours(), in.TodayDate), true
 }
@@ -236,8 +248,18 @@ func (k clash) partner(id uuid.UUID) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
 
-// touchableToday reports whether the stop of today with id may be changed.
-func (w *workingDays) touchableToday(id uuid.UUID) bool {
-	s, ok := w.todayStop(id)
-	return ok && s.touchable()
+// newBlocks is the clashes between stop id and a locked or booked stop of
+// today on the working copy that were not there at the start (before).
+func (w *workingDays) newBlocks(in FixInput, id uuid.UUID, before map[clash]bool) []clash {
+	var out []clash
+	for k := range w.clashes(in) {
+		other, ok := k.partner(id)
+		if !ok || before[k] {
+			continue
+		}
+		if o, ok := w.todayStop(other); ok && !o.touchable() {
+			out = append(out, k)
+		}
+	}
+	return out
 }

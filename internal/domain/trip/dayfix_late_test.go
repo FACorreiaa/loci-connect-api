@@ -263,6 +263,45 @@ func TestRunningLate(t *testing.T) {
 			requireShortened(t, p.Steps[1], late, 35)
 			return in, p
 		}},
+		{"a short stop that still ends by midnight is only shifted", func(t *testing.T) (FixInput, FixPlan) {
+			// 23:10 for 20 min, 25 min late: 23:35 to 23:55. Its estimated slot
+			// (30 min at least) would run past midnight; the stop does not.
+			a := fixTimed(fixStop("A", "Museum"), 600, 60)
+			late := fixTimed(fixStop("Late", "Bar"), 23*60+10, 20)
+			in := fixIn(FixRunningLate, 0, fixDay(a, late), fixDay())
+			in.NowMinute = 10*60 + 25
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 1)
+			requireShift(t, p.Steps[0], 25, []FixStop{a, late}, []int32{625, 1415})
+			return in, p
+		}},
+		{"a stop run into a locked one is fixed before hours-only follow-ups", func(t *testing.T) (FixInput, FixPlan) {
+			// H1-H3 each close 10 min after their old end, so they close early
+			// once shifted; T4 runs into locked LK. Only T4's fix is needed for
+			// a consistent day, so it comes first and H3's is what the cap drops.
+			var stops, hs []FixStop
+			closes := map[uuid.UUID]int{}
+			for i, name := range []string{"H1", "H2", "H3"} {
+				h := fixTimed(fixStop(name, "Museum"), int32(600+120*i), 60)
+				closes[h.ID] = 600 + 120*i + 70
+				stops, hs = append(stops, h), append(hs, h)
+			}
+			t4 := fixTimed(fixStop("T4", "Museum"), 960, 60)
+			lk := fixTimed(fixStop("LK", "Museum"), 1030, 30)
+			lk.Locked = true
+			stops = append(stops, t4, lk)
+			in := fixIn(FixRunningLate, 0, fixDay(stops...))
+			in.NowMinute = 10*60 + 25
+			in.Hours = lateCloses(closes)
+			p := PlanDayFix(in)
+			require.Len(t, p.Steps, 4)
+			requireShift(t, p.Steps[0], 25, []FixStop{hs[0], hs[1], hs[2], t4}, []int32{625, 745, 865, 985})
+			requireShortened(t, p.Steps[1], t4, 45)
+			requireShortened(t, p.Steps[2], hs[0], 45)
+			requireShortened(t, p.Steps[3], hs[1], 45)
+			assert.Equal(t, []string{"Shortened H3 to 45 min."}, p.Dropped)
+			return in, p
+		}},
 		{"shut by its new start: moved", func(t *testing.T) (FixInput, FixPlan) {
 			a, b, c := lateStops()
 			days := []FixDayInfo{fixDay(a, b, c), fixDay()}
