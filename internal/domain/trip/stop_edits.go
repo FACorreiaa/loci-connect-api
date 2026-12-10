@@ -215,6 +215,20 @@ func skipStop(t *Trip, stopID uuid.UUID) error {
 	return nil
 }
 
+// fixNeedsOpen refuses a fix's replace or move of a stop the traveller has
+// marked since the fix planned: a DONE stop replaced would lose the visit,
+// and their mark wins, as for a skip. Other sources may move or replace a
+// marked stop as before.
+func fixNeedsOpen(t *Trip, meta EditMeta, stopID uuid.UUID) error {
+	if meta.Source != FixSource {
+		return nil
+	}
+	if s, _ := FindStop(t, stopID); s != nil && !s.Open() {
+		return ErrStopNotOpen
+	}
+	return nil
+}
+
 // editDays loads the owner's trip, refuses a stale base version, applies fn
 // and saves the whole trip (days included; SavePlan writes only the plan).
 func (s *Service) editDays(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, fn func(*Trip) error) (*Trip, error) {
@@ -290,7 +304,8 @@ type EditMeta struct {
 // SKIPPED mark is written only for a stop the save keeps under an id it
 // already had (the added stop comes back open). The same holds for a skip of
 // a stop the batch then removes or replaces: no mark is written. A stop the
-// batch skipped is no longer open, so a later retime of it is refused. Every
+// batch skipped is no longer open, so a later retime of it is refused; in a
+// fix, so is a replace or move of a stop that is not open. Every
 // op but an add must name its stop, so a nil StopID (which would hit an added
 // stop left without an id) is refused.
 func (s *Service) EditStops(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, meta EditMeta, ops []StopOp) (*Trip, error) {
@@ -311,9 +326,13 @@ func (s *Service) EditStops(ctx context.Context, userID, tripID uuid.UUID, baseV
 			case StopRemove:
 				_, err = removeStop(t, op.StopID)
 			case StopReplace:
-				err = replaceStop(t, op.StopID, op.Stop)
+				if err = fixNeedsOpen(t, meta, op.StopID); err == nil {
+					err = replaceStop(t, op.StopID, op.Stop)
+				}
 			case StopMoveOp:
-				err = moveStop(t, op.StopID, op.ToDayID, op.ToIndex)
+				if err = fixNeedsOpen(t, meta, op.StopID); err == nil {
+					err = moveStop(t, op.StopID, op.ToDayID, op.ToIndex)
+				}
 			case StopRetime:
 				err = retimeStop(t, op.StopID, op.Start, op.Duration)
 			case StopSkip:

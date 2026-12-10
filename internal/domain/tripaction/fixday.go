@@ -53,6 +53,9 @@ const (
 	dryFrom, dryUntil = 9, 20
 
 	noDayTodayNote = "This trip has no day today."
+	// nothingNowNote answers a fix whose every change the save undid (a tick
+	// beat its only skip) when the plan has no sentence of its own.
+	nothingNowNote = "Nothing to change now."
 	// fixInFlightMessage is chat's inFlightMessage: a re-send whose first
 	// attempt is still running. chat/service imports this package, so the
 	// sentence is repeated here rather than shared.
@@ -68,8 +71,10 @@ var errNotToday = fmt.Errorf("%w: fixes are for today only", trip.ErrInvalidEdit
 // its changes; one still running is Aborted. A fix that writes nothing
 // (nothing to do, or an error) releases its claim.
 //
-// Nothing built from the request's position reaches a log, a span or the
-// stored summary.
+// No log line, span attribute or stored wording (the summary and each
+// change's Why) is built from the request's position: it is used only for
+// walking time, detours and the stop a "closed" means, and the running-late
+// lines name no minutes when a walk is in them.
 func (s *Service) FixDay(ctx context.Context, req trip.DayFixRequest) (*trip.DayFixResult, error) {
 	if !s.d.Fix.Enabled {
 		return nil, trip.ErrFixOff
@@ -188,7 +193,12 @@ func (s *Service) runFix(ctx context.Context, req trip.DayFixRequest, t *trip.Tr
 		refund()
 		return nil, err
 	}
-	return r.result(ctx, t, saved, p), nil
+	res := r.result(ctx, t, saved, p)
+	if res.NothingToDo {
+		// The save kept none of the fix (R12c): it costs nothing.
+		refund()
+	}
+	return res, nil
 }
 
 // fixRun is one fix: what it looked up, kept across the replan.
@@ -709,6 +719,15 @@ func (r *fixRun) result(ctx context.Context, t, saved *trip.Trip, p *fixPlanned)
 	res := &trip.DayFixResult{
 		Trip: saved, Summary: trip.FixSummary(p.plan, applied),
 		PriorVersion: t.Version, AppliedVersion: saved.Version,
+	}
+	if len(applied) == 0 {
+		// Every change was undone by a tick in the save's own window. The
+		// version stands (the client refetches it), but nothing was fixed.
+		res.NothingToDo = true
+		if res.Summary == "" {
+			res.Summary = nothingNowNote
+		}
+		return res
 	}
 	onTrip := stopIDsOf(saved)
 	seen := map[uuid.UUID]bool{}

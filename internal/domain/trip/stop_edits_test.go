@@ -422,3 +422,37 @@ func TestStopRetimeNeverTimesAnUntimedStop(t *testing.T) {
 	require.Nil(t, s.StartMinute, "still untimed")
 	require.Equal(t, int32(45), *s.DurationMinutes)
 }
+
+// R12d: a fix never moves or replaces a stop the traveller has marked since
+// it planned; other edits still may.
+func TestFixReplaceAndMoveNeedAnOpenStop(t *testing.T) {
+	run := func(status int16, source, kind string) (int, error) {
+		svc, mem, uid, tid := newServiceFixture()
+		stop, other := uuid.New(), uuid.New()
+		mem.trip.Days = []TripDay{
+			{ID: uuid.New(), DayNumber: 1, Stops: []TripStop{{ID: stop, Name: "A", Status: status}}},
+			{ID: other, DayNumber: 2},
+		}
+		op := StopOp{Kind: StopReplace, StopID: stop, Stop: TripStop{Name: "B"}}
+		if kind == "move" {
+			op = StopOp{Kind: StopMoveOp, StopID: stop, ToDayID: other}
+		}
+		_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: source}, []StopOp{op})
+		return mem.saves, err
+	}
+	for _, kind := range []string{"replace", "move"} {
+		for _, status := range []int16{StopStatusDone, StopStatusSkipped} {
+			saves, err := run(status, FixSource, kind)
+			require.ErrorIs(t, err, ErrStopNotOpen, "a fix's %s of status %d", kind, status)
+			require.Zero(t, saves)
+
+			saves, err = run(status, "ai_edit", kind)
+			require.NoError(t, err, "an ai_edit %s of status %d", kind, status)
+			require.Equal(t, 1, saves)
+		}
+		for _, status := range []int16{0, 1} {
+			_, err := run(status, FixSource, kind)
+			require.NoError(t, err, "a fix's %s of an open stop (%d)", kind, status)
+		}
+	}
+}

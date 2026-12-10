@@ -182,6 +182,10 @@ func (f *fakePlans) EditStops(_ context.Context, _, _ uuid.UUID, base int64, met
 			if di < 0 {
 				return nil, trip.ErrStopNotFound
 			}
+			// As stop_edits.go: a fix never replaces or moves a marked stop.
+			if op.Kind != trip.StopRemove && meta.Source == trip.FixSource && !days[di].Stops[si].Open() {
+				return nil, trip.ErrStopNotOpen
+			}
 			switch op.Kind {
 			case trip.StopReplace:
 				st := op.Stop

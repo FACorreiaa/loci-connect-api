@@ -3,6 +3,7 @@ package trip
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"testing"
 
 	"github.com/google/uuid"
@@ -58,7 +59,12 @@ func lateStops() (a, b, c FixStop) {
 // stops in want, in that order, to the starts given.
 func requireShift(t *testing.T, st FixStep, late int, want []FixStop, to []int32) {
 	t.Helper()
-	line := fmt.Sprintf("Moved the rest of today %d min later.", late)
+	requireShiftLine(t, st, fmt.Sprintf("Moved the rest of today %d min later.", late), want, to)
+}
+
+// requireShiftLine is requireShift with the step's line given.
+func requireShiftLine(t *testing.T, st FixStep, line string, want []FixStop, to []int32) {
+	t.Helper()
 	assert.Equal(t, line, st.Line)
 	require.Len(t, st.Ops, len(want))
 	require.Len(t, st.Changes, len(want))
@@ -177,7 +183,8 @@ func TestRunningLate(t *testing.T) {
 			in.Position = &pos
 			p := PlanDayFix(in)
 			require.Len(t, p.Steps, 1)
-			requireShift(t, p.Steps[0], 35, []FixStop{a, b, c}, []int32{635, 755, 935})
+			// L is 35, but the line names no minutes: they hold the walk (R12b).
+			requireShiftLine(t, p.Steps[0], "Moved the rest of today later.", []FixStop{a, b, c}, []int32{635, 755, 935})
 			return in, p
 		}},
 		{"no timed stops", func(t *testing.T) (FixInput, FixPlan) {
@@ -565,4 +572,50 @@ func TestRunningLate(t *testing.T) {
 			lateInvariants(t, in, p)
 		})
 	}
+}
+
+// R12b: with a walk from the position in L, no stored wording (the summary,
+// each Why) carries minutes, since they would be built from the position.
+func TestRunningLateWordingHoldsNoWalk(t *testing.T) {
+	a := fixAt(fixTimed(fixStop("A", "Museum"), 600, 60), 0)
+	b := fixTimed(fixStop("B", "Museum"), 720, 60)
+	lunch := fixTimed(fixStop("Lunch", "Restaurant"), 810, 60)
+	lunch.Locked = true
+	// 650 m due north of A: an 11-minute walk on top of 24 minutes late.
+	pos := routeorder.Position{Lat: *a.Lat + 650/(6371000*math.Pi/180), Lon: *a.Lon}
+
+	in := fixIn(FixRunningLate, 0, fixDay(a, b, lunch))
+	in.NowMinute = 10*60 + 24
+	in.Position = &pos
+	p := PlanDayFix(in)
+	require.Len(t, p.Steps, 2, "the shift, then B shortened before the locked lunch")
+	require.Equal(t, int32(635), *p.Steps[0].Ops[0].Start, "L is still 35 in the times")
+	require.Equal(t, int32(55), *p.Steps[1].Ops[0].Duration)
+	summary := FixSummary(p, p.Steps)
+	assert.Equal(t, "Moved the rest of today later. Shortened B.", summary)
+	digit := regexp.MustCompile(`[0-9]`)
+	texts := []string{summary}
+	for _, st := range p.Steps {
+		for _, c := range st.Changes {
+			texts = append(texts, c.Why)
+		}
+	}
+	for _, x := range texts {
+		assert.NotContains(t, x, "min", x)
+		assert.False(t, digit.MatchString(x), x)
+	}
+
+	// The same lateness with no position keeps its minutes.
+	in = fixIn(FixRunningLate, 0, fixDay(a, b, lunch))
+	in.NowMinute = 10*60 + 35
+	p = PlanDayFix(in)
+	assert.Equal(t, "Moved the rest of today 35 min later. Shortened B to 55 min.", FixSummary(p, p.Steps))
+
+	// A position at the stop walks 0 minutes: the minutes stay.
+	at := routeorder.Position{Lat: *a.Lat, Lon: *a.Lon}
+	in = fixIn(FixRunningLate, 0, fixDay(a, b, lunch))
+	in.NowMinute = 10*60 + 35
+	in.Position = &at
+	p = PlanDayFix(in)
+	assert.Equal(t, "Moved the rest of today 35 min later. Shortened B to 55 min.", FixSummary(p, p.Steps))
 }

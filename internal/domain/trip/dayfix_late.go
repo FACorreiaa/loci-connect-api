@@ -19,6 +19,11 @@ const (
 	nothingLateNote = "Nothing left today that can be moved."
 	shiftLine       = "Moved the rest of today %d min later."
 	shortenedLine   = "Shortened %s to %d min."
+	// With a walk from the traveller's position in L, the lines carry no
+	// minutes: the summary and each Why are stored, and no stored wording is
+	// built from a position (ruling R12b).
+	shiftWalkLine     = "Moved the rest of today later."
+	shortenedWalkLine = "Shortened %s."
 )
 
 const (
@@ -49,7 +54,7 @@ func planLate(in FixInput, w *workingDays) FixPlan {
 	if len(timed) == 0 {
 		return FixPlan{Note: noTimedNote}
 	}
-	late := lateMinutes(in, timed[0])
+	late, walked := lateMinutes(in, timed[0])
 	if late <= lateStepMinutes {
 		return FixPlan{Note: onTimeNote}
 	}
@@ -76,7 +81,7 @@ func planLate(in FixInput, w *workingDays) FixPlan {
 		w.apply(st)
 	}
 	if len(shifted) > 0 {
-		add(shiftStep(shifted, late))
+		add(shiftStep(shifted, late, walked))
 	}
 	// Until every new clash is fixed no prefix is consistent, so a step that
 	// fixes one comes first: a shifted stop that ran into a locked or booked
@@ -112,7 +117,7 @@ func planLate(in FixInput, w *workingDays) FixPlan {
 			add(w.moveOrSkip(cur, eval, in.TodayDate))
 			continue
 		}
-		if st, ok := w.lateFollowUp(in, cur, j.s, before); ok {
+		if st, ok := w.lateFollowUp(in, cur, j.s, before, walked); ok {
 			add(st)
 		}
 	}
@@ -142,24 +147,30 @@ func timedByStart(stops []FixStop) []FixStop {
 }
 
 // lateMinutes is L: now minus first's start, plus the walk to it when both
-// ends have a position, rounded up to lateStepMinutes.
-func lateMinutes(in FixInput, first FixStop) int {
+// ends have a position, rounded up to lateStepMinutes. walked: the walk
+// added minutes to L.
+func lateMinutes(in FixInput, first FixStop) (late int, walked bool) {
 	gap := in.NowMinute - int(*first.Start)
 	if in.Position != nil && first.Lat != nil && first.Lon != nil {
 		m := routeorder.HaversineM(*in.Position, routeorder.Position{Lat: *first.Lat, Lon: *first.Lon})
-		gap += int(math.Ceil(m * walkDetourFactor / walkSpeedMPS / 60))
+		walk := int(math.Ceil(m * walkDetourFactor / walkSpeedMPS / 60))
+		gap += walk
+		walked = walk > 0
 	}
 	if gap <= 0 {
-		return 0
+		return 0, walked
 	}
-	return (gap + lateStepMinutes - 1) / lateStepMinutes * lateStepMinutes
+	return (gap + lateStepMinutes - 1) / lateStepMinutes * lateStepMinutes, walked
 }
 
 // shiftStep moves each of stops late minutes later: one step, one RETIMED
 // change per stop. Every stop is touchable, timed, and stays at or before
-// lastStartMinute.
-func shiftStep(stops []FixStop, late int) FixStep {
+// lastStartMinute. walked: late holds a walk, so the line names no minutes.
+func shiftStep(stops []FixStop, late int, walked bool) FixStep {
 	line := fmt.Sprintf(shiftLine, late)
+	if walked {
+		line = shiftWalkLine
+	}
 	st := FixStep{Line: line}
 	for _, s := range stops {
 		from, to := *s.Start, *s.Start+int32(late)
@@ -174,8 +185,13 @@ func shiftStep(stops []FixStop, late int) FixStep {
 }
 
 // shortenStep cuts timed stop s to dur minutes. It keeps its start.
-func shortenStep(s FixStop, dur int) FixStep {
+// walked: dur follows from a shift that holds a walk, so the line names no
+// minutes.
+func shortenStep(s FixStop, dur int, walked bool) FixStep {
 	line := fmt.Sprintf(shortenedLine, s.Name, dur)
+	if walked {
+		line = fmt.Sprintf(shortenedWalkLine, s.Name)
+	}
 	var from *int32
 	if s.Duration != nil {
 		v := *s.Duration
@@ -214,7 +230,7 @@ func knownHours(c placecheck.Check) bool {
 // now starts after it) goes straight to the move. A move takes the stop
 // back to its planned start (see moveBackOrSkip). before is today's clashes
 // at the start of the plan, which a fix does not answer for.
-func (w *workingDays) lateFollowUp(in FixInput, s, orig FixStop, before map[clash]bool) (FixStep, bool) {
+func (w *workingDays) lateFollowUp(in FixInput, s, orig FixStop, before map[clash]bool, walked bool) (FixStep, bool) {
 	c := in.hours()(w.today, s.checkStop())
 	if knownHours(c) && (c.Hours == placecheck.HoursShutByThen || c.Hours == placecheck.HoursShutThatDay) {
 		return w.moveBackOrSkip(in, s, orig), true
@@ -260,7 +276,7 @@ func (w *workingDays) lateFollowUp(in FixInput, s, orig FixStop, before map[clas
 		return FixStep{}, false
 	}
 	if left := end - start; fits && left >= shortestVisitMinutes {
-		return shortenStep(s, left), true
+		return shortenStep(s, left, walked), true
 	}
 	return w.moveBackOrSkip(in, s, orig), true
 }

@@ -927,7 +927,7 @@ func TestFixKeepsPositionOutOfLogsAndSpans(t *testing.T) {
 	})
 	logs := &logBuffer{}
 	lat, lon := f64(38.7139), f64(-9.1394)
-	digits := regexp.MustCompile(`\d+\.\d{3,}`)
+	digits := regexp.MustCompile(`[0-9]`)
 
 	reqs := map[string]trip.DayFixRequest{
 		"late":   {Reason: trip.FixRunningLate},
@@ -960,9 +960,12 @@ func TestFixKeepsPositionOutOfLogsAndSpans(t *testing.T) {
 			g.svc.d.EditLog = nil
 			req.Lat, req.Lon = lat, lon
 			res := g.mustFix(t, req)
-			require.False(t, digits.MatchString(res.Summary), "summary %q", res.Summary)
-			for _, c := range res.Changes {
-				require.False(t, digits.MatchString(c.Why), "why %q", c.Why)
+			// Stored wording holds no number at all: no coordinate, no
+			// distance, no minutes that hold a walk (R12b).
+			require.NotEmpty(t, res.Summary)
+			for _, x := range append([]string{res.Summary}, whys(res.Changes)...) {
+				require.False(t, digits.MatchString(x), "stored wording %q", x)
+				require.NotContains(t, x, "min", "stored wording %q", x)
 			}
 		})
 	}
@@ -1061,23 +1064,66 @@ func TestFixDropsASkipATickBeatInTheSave(t *testing.T) {
 	require.Empty(t, f.finisher.calls, "no skip stood")
 }
 
-// The only skip of a fix beaten in the save: the version stands (it was
-// written, and Undo can take it back) and keeps its unit, with no change
-// to report and the plan's own sentence, which for Cut one is empty.
-func TestFixWhoseOnlySkipATickBeatKeepsTheVersion(t *testing.T) {
+// R12c: the only skip of a fix beaten in the save. The version was written
+// (the client refetches it), but nothing was fixed: the unit is refunded and
+// the answer is nothing to do, in the planner's words or, with none, a
+// sentence of the orchestrator's.
+func TestFixWhoseOnlySkipATickBeatIsFree(t *testing.T) {
 	f := newFixFixture(t, threeStops())
 	c := f.trips.t.Days[0].Stops[2].ID
 	f.svc.d.Plans = &tickInSave{fakePlans: f.plans, stop: c}
 
 	res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne})
 
-	require.False(t, res.NothingToDo)
-	require.Equal(t, int64(4), res.AppliedVersion)
+	require.True(t, res.NothingToDo)
+	require.Equal(t, "Nothing to change now.", res.Summary)
 	require.Empty(t, res.Changes)
 	require.Empty(t, res.ChangedStopIDs)
-	require.Empty(t, res.Summary)
+	require.Equal(t, int64(3), res.PriorVersion)
+	require.Equal(t, int64(4), res.AppliedVersion, "the written version, so the client refetches")
+	require.Equal(t, int64(4), res.Trip.Version)
 	require.Equal(t, 1, f.meter.spends[UnitEdit])
-	require.Zero(t, f.meter.refunds[UnitEdit])
+	require.Equal(t, 1, f.meter.refunds[UnitEdit])
+	require.True(t, f.meter.refundCtxOK)
 	require.Empty(t, f.finisher.calls)
-	require.True(t, f.log.rows[f.uid.String()+"r1"].Finished, "a re-send replays it")
+	require.Equal(t, 1, f.log.releases)
+}
+
+// R12d: a tick on the stop the plan replaces, between the load and the
+// save, refuses the write; the replan sees the stop DONE and leaves it.
+func TestFixReplansWhenATickHitsTheReplacedStop(t *testing.T) {
+	g := newPlacedFixture(t, func(f *fixFixture) [][]trip.TripStop {
+		return [][]trip.TripStop{{plain("Breakfast"), f.place("Museu do Azulejo", "Museum", 38.7247, -9.1136)}}
+	})
+	g.finder.found["Museum"] = []locitypes.POIDetailedInfo{cand("Museu Gulbenkian", "Art Museum", 38.737, -9.154)}
+	museum := g.trips.t.Days[0].Stops[1].ID
+	r := &racingPlans{fakePlans: g.plans, before: func(call int) {
+		if call == 1 {
+			days := append([]trip.TripDay(nil), g.trips.t.Days...)
+			days[0].Stops = append([]trip.TripStop(nil), days[0].Stops...)
+			days[0].Stops[1].Status = trip.StopStatusDone
+			g.trips.t.Days = days
+		}
+	}}
+	g.svc.d.Plans = r
+
+	res := g.mustFix(t, trip.DayFixRequest{Reason: trip.FixClosed, StopID: museum})
+
+	require.Equal(t, 1, r.calls, "the replan has nothing to write")
+	require.Equal(t, []trip.StopOpKind{trip.StopReplace}, opKinds(g.plans.edits[0].ops))
+	require.True(t, res.NothingToDo)
+	require.Equal(t, "Museu do Azulejo is already done.", res.Summary)
+	require.Equal(t, 1, g.meter.spends[UnitEdit])
+	require.Equal(t, 1, g.meter.refunds[UnitEdit])
+	s := savedStop(res.Trip, museum)
+	require.NotNil(t, s, "the visited stop is still on the trip")
+	require.Equal(t, trip.StopStatusDone, s.Status)
+}
+
+func whys(cs []trip.FixChange) []string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.Why
+	}
+	return out
 }
