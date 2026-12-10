@@ -3,6 +3,7 @@ package tripaction
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,18 +20,39 @@ var fixPhrases = []struct {
 	phrases []string
 }{
 	{trip.FixRunningLate, []string{"running late", "running behind", "behind schedule", "we are late", "we're late", "i am late", "i'm late", "overslept"}},
-	{trip.FixRaining, []string{"raining", "pouring", "rain started", "rained out"}},
+	// A bare "pouring" is not rain ("pouring wine at the tasting").
+	{trip.FixRaining, []string{"raining", "its pouring", "pouring rain", "pouring down", "rain started", "rained out"}},
 	{trip.FixClosed, []string{"is closed", "it's closed", "was closed", "are closed", "is shut", "it's shut", "closed today"}},
 	{trip.FixCutOne, []string{"cut one", "drop one", "skip one", "one less stop", "too much today", "too many stops"}},
 }
 
 var (
-	// otherDays are folded words that put a message on a day other than today.
-	otherDays = setOf("tomorrow", "yesterday",
+	// otherDays are folded words that put a message on a day other than
+	// today: named days, weeks, "next", and months ("may" only beside a
+	// number, see namesOtherDay).
+	otherDays = setOf("tomorrow", "yesterday", "weekend", "weekends", "week", "weeks", "next",
 		"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
-		"mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays")
+		"mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays",
+		"january", "february", "march", "april", "june", "july", "august", "september",
+		"october", "november", "december",
+		"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec")
 	// numberWords may follow "day" in place of digits ("day three").
 	numberWords = setOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+	// dayBefore are words that, just before "day", make it another day ("the last day").
+	dayBefore = setOf("last", "final", "first", "second", "third", "fourth", "fifth", "sixth",
+		"seventh", "eighth", "ninth", "tenth", "next", "other", "another")
+	// dayAfter are words that, just after "day", make it another day ("the day after").
+	dayAfter = setOf("after", "before")
+	// questionStarts are first words that make a dictated message a question
+	// ("is it raining", said without a question mark).
+	questionStarts = setOf("is", "will", "does", "are", "can", "could", "should", "do")
+	// cutOnes are the cut-one phrases that may take an object, and cutOneEnds
+	// the words that may follow them: anything else ("drop one of the
+	// museums", "cut one hour from lunch") is an ordinary edit.
+	cutOnes    = []string{"cut one", "drop one", "skip one"}
+	cutOneEnds = setOf("today", "stop", "please", "thing")
+	// ordinal is a numbered day of the month: "24th", "3rd", "1st", "2nd".
+	ordinal = regexp.MustCompile(`^[0-9]+(st|nd|rd|th)$`)
 )
 
 // FixPhrase is the fix a message asks for, by a fixed phrase table. A
@@ -48,6 +70,9 @@ func FixPhrase(message string) (trip.FixReason, bool) {
 		return 0, false
 	}
 	for _, row := range fixPhrases {
+		if row.reason == trip.FixCutOne && cutOneHasObject(msg) {
+			return 0, false
+		}
 		rest, hit := msg, false
 		for _, p := range row.phrases {
 			f := FoldName(p)
@@ -67,8 +92,9 @@ func FixPhrase(message string) (trip.FixReason, bool) {
 	return 0, false
 }
 
-// aboutToday is the folded message, and false when it is a question or
-// about another day: FixPhrase's first two guards.
+// aboutToday is the folded message, and false when it is a question (a
+// "?", or a dictated one that starts "is", "will", ...) or about another
+// day: FixPhrase's first two guards.
 func aboutToday(message string) (string, bool) {
 	if strings.Contains(message, "?") {
 		return "", false
@@ -77,7 +103,25 @@ func aboutToday(message string) (string, bool) {
 	if msg == "" || namesOtherDay(msg) {
 		return "", false
 	}
+	if first, _, _ := strings.Cut(msg, " "); questionStarts[first] {
+		return "", false
+	}
 	return msg, true
+}
+
+// cutOneHasObject reports whether a cut-one phrase in the folded message is
+// followed by anything but the end, "today", "stop", "please" or "thing".
+func cutOneHasObject(folded string) bool {
+	words := strings.Fields(folded)
+	for i := 0; i+1 < len(words); i++ {
+		for _, p := range cutOnes {
+			verb, _, _ := strings.Cut(p, " ")
+			if words[i] == verb && words[i+1] == "one" && i+2 < len(words) && !cutOneEnds[words[i+2]] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mayFix reports whether a bound edit-mode turn may be offered the
@@ -87,7 +131,7 @@ func aboutToday(message string) (string, bool) {
 // for a museum" may not, so its swap is never lost to a fix).
 func mayFix(message string) bool {
 	msg, ok := aboutToday(message)
-	if !ok {
+	if !ok || cutOneHasObject(msg) {
 		return false
 	}
 	for _, row := range fixPhrases {
@@ -102,11 +146,22 @@ func mayFix(message string) bool {
 // than today.
 func namesOtherDay(folded string) bool {
 	words := strings.Fields(folded)
+	beside := func(i int) bool {
+		return (i > 0 && numberish(words[i-1])) || (i+1 < len(words) && numberish(words[i+1]))
+	}
 	for i, w := range words {
-		if otherDays[w] {
+		switch {
+		case otherDays[w], ordinal.MatchString(w):
+			return true
+		case w == "may" && beside(i):
+			return true
+		case w != "day":
+			continue
+		}
+		if i > 0 && dayBefore[words[i-1]] {
 			return true
 		}
-		if w == "day" && i+1 < len(words) && (numberish(words[i+1]) || numberWords[words[i+1]]) {
+		if i+1 < len(words) && (numberish(words[i+1]) || numberWords[words[i+1]] || dayAfter[words[i+1]]) {
 			return true
 		}
 	}
@@ -160,15 +215,47 @@ func (s *Service) routeFix(ctx context.Context, in RouteInput) (Route, bool) {
 		// an ordinary edit, whose extractor still offers fix_day.
 		return Route{Kind: RouteEdit, TripID: in.TripID}, true
 	}
-	switch len(trips) {
-	case 0:
+	if len(trips) == 0 {
 		return Route{}, false
+	}
+	if other, err := s.namesAnotherTrip(ctx, in, trips); err != nil || other {
+		if err != nil {
+			s.d.Logger.WarnContext(ctx, "fix routing: trips unknown; routing as usual", slog.Any("error", err))
+		}
+		// "drop one from my Rome trip" is never a fix of Lisbon's today.
+		return Route{}, false
+	}
+	switch len(trips) {
 	case 1:
 		return Route{Kind: RouteFix, TripID: trips[0].ID, Reason: reason}, true
 	}
 	sortNewest(trips)
 	// The re-send with the chosen trip_id is the fix.
 	return pickRoute(trips), true
+}
+
+// namesAnotherTrip reports whether the message names (title or city, as
+// namesTrip) one of the caller's trips that has no day today. Without the
+// trip list it cannot tell, so it answers true: no fix on a guess.
+func (s *Service) namesAnotherTrip(ctx context.Context, in RouteInput, today []trip.TripSummary) (bool, error) {
+	if s.d.Owned == nil {
+		return true, nil
+	}
+	owned, err := s.d.Owned.ListTripSummaries(ctx, in.UserID, ownedScan)
+	if err != nil {
+		return false, err
+	}
+	isToday := map[uuid.UUID]bool{}
+	for _, t := range today {
+		isToday[t.ID] = true
+	}
+	msg := FoldName(in.Message)
+	for _, t := range owned {
+		if !isToday[t.ID] && namesTrip(msg, t) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // tripsToday is the caller's own trips with a day dated today in that

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/placecheck"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 )
 
@@ -35,6 +36,32 @@ func TestFixPhrase(t *testing.T) {
 		{"drop one of the museums on day 3", 0, false},
 		{"the castle is closed on monday", 0, false},
 		{"the castle is closed, swap it for a museum", 0, false},
+		// R14a: other days.
+		{"drop one on the last day", 0, false},
+		{"too many stops on the final day", 0, false},
+		{"the castle is closed on the 24th", 0, false},
+		{"the castle is closed on 24 December", 0, false},
+		{"its raining next week", 0, false},
+		{"it's raining all weekend", 0, false},
+		{"the market was closed the day before", 0, false},
+		{"we may be late, it's raining", trip.FixRaining, true},
+		{"the castle is closed on 3 may", 0, false},
+		// R14b: cut one with an object is an ordinary edit.
+		{"drop one of the museums", 0, false},
+		{"skip one museum", 0, false},
+		{"cut one hour from lunch", 0, false},
+		{"drop one stop", trip.FixCutOne, true},
+		{"cut one please", trip.FixCutOne, true},
+		{"skip one today", trip.FixCutOne, true},
+		// R14d: pouring is rain only as rain.
+		{"pouring wine at the tasting", 0, false},
+		{"it's pouring", trip.FixRaining, true},
+		{"pouring rain here", trip.FixRaining, true},
+		{"it's pouring down", trip.FixRaining, true},
+		// R14e: dictated questions.
+		{"is it raining", 0, false},
+		{"will it be pouring rain", 0, false},
+		{"can you drop one", 0, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.msg, func(t *testing.T) {
@@ -78,6 +105,7 @@ func TestRouteFix(t *testing.T) {
 	tomorrow := today.AddDate(0, 0, 1)
 	lisbon, porto := kept("Lisbon · 3 days", "Lisbon", 1), kept("Porto", "Porto", 2)
 	tokyo := kept("Tokyo", "Tokyo", 3)
+	rome := kept("Rome", "Rome", 5)
 	dayOf := func(s trip.TripSummary, date time.Time, zone string) DatedDay {
 		return DatedDay{Trip: s, DayID: uuid.New(), Date: date, CityZone: zone}
 	}
@@ -134,6 +162,21 @@ func TestRouteFix(t *testing.T) {
 		{
 			name: "today in UTC only, not in its city", msg: "it's raining", days: []DatedDay{kiritimati}, owned: []trip.TripSummary{kiritimati.Trip},
 			kind: RouteSearch, off: RouteSearch,
+		},
+		// R14c: a message that names another of the caller's trips is never
+		// a fix of the one dated today.
+		{
+			// An ordinary edit of Rome, never a fix of Lisbon.
+			name: "another trip named: drop one", msg: "drop one from my Rome trip", days: []DatedDay{lisbonToday},
+			owned: []trip.TripSummary{lisbon, rome}, kind: RouteEdit, trip: rome.ID, off: RouteEdit,
+		},
+		{
+			name: "another trip named: raining", msg: "it's raining on my Rome trip", days: []DatedDay{lisbonToday},
+			owned: []trip.TripSummary{lisbon, rome}, kind: RouteSearch, off: RouteSearch,
+		},
+		{
+			name: "today's trip named", msg: "it's raining on my Lisbon trip", days: []DatedDay{lisbonToday},
+			owned: []trip.TripSummary{lisbon, rome}, kind: RouteFix, trip: lisbon.ID, reason: trip.FixRaining, off: RouteSearch,
 		},
 		{
 			name: "two days of one trip is one trip", msg: "cut one", days: []DatedDay{lisbonToday, dayOf(lisbon, today, "Europe/Lisbon")},
@@ -423,7 +466,44 @@ func TestMayFix(t *testing.T) {
 		"drop one of the museums on day 3":           false,
 		"the castle is closed, swap it for a museum": false,
 		"move lunch to 2pm":                          false,
+		"drop one of the museums":                    false,
+		"is it raining":                              false,
+		"its raining next week":                      false,
 	} {
 		require.Equal(t, want, mayFix(msg), msg)
 	}
+}
+
+// R14d on the Edit path: a closed stop the extractor names that is not one
+// of today's never falls back to the stop nearby or the one known shut.
+func TestEditFixClosedOnAStopNotTodayAsks(t *testing.T) {
+	g := newPlacedFixture(t, func(f *fixFixture) [][]trip.TripStop {
+		return [][]trip.TripStop{
+			{
+				f.place("Museu Nacional do Azulejo", "Museum", 38.7247, -9.1136),
+				f.place("Time Out Market", "Market", 38.7069, -9.1459),
+			},
+			{f.place("Louvre", "Museum", 48.8606, 2.3376)},
+		}
+	})
+	g.svc.d.Hours = heldStub{check: func(_ int, s placecheck.Stop) placecheck.Check {
+		if s.Name == "Time Out Market" {
+			return placecheck.Check{Status: placecheck.StatusChecked, Hours: placecheck.HoursShutThatDay}
+		}
+		return placecheck.Check{}
+	}}
+	g.svc.d.Meter = failMeter{t}
+	g.svc.d.LLM = &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"closed","stop_name":"Louvre"}]}`}}
+
+	// About 60 m from the azulejo museum.
+	res, err := g.svc.Edit(context.Background(), EditRequest{
+		UserID: g.uid, TripID: g.tid, Message: "ugh, it's closed", RequestID: "e1",
+		EditMode: true, AutoApply: true, Lat: f64(38.7252), Lon: f64(-9.1131),
+	})
+	require.NoError(t, err)
+	require.True(t, res.Fix)
+	require.True(t, res.NothingToDo)
+	require.Equal(t, "Which stop is closed?", res.Summary)
+	require.Empty(t, g.plans.edits)
+	require.Equal(t, 1, g.log.releases)
 }

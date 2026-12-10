@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -167,10 +168,18 @@ func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, ow
 		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message,
 		Lat: req.Lat, Lon: req.Lon,
 	}
-	if fr.Reason == trip.FixClosed && today >= 0 && a.StopName != "" {
-		day := &t.Days[today]
-		if st, unsure := editStop(t, day, a.StopName); st != nil && !unsure && dayHolds(day, st.ID) {
-			fr.StopID = st.ID
+	if fr.Reason == trip.FixClosed && a.StopName != "" {
+		if today >= 0 {
+			day := &t.Days[today]
+			if st, unsure := editStop(t, day, a.StopName); st != nil && !unsure && dayHolds(day, st.ID) {
+				fr.StopID = st.ID
+			}
+		}
+		if fr.StopID == uuid.Nil {
+			// The traveller named a stop that is not surely one of today's:
+			// it is part of what they said, so closedStop never falls back
+			// to the stop nearby or the one known shut, and the fix asks.
+			fr.Message = strings.TrimSpace(req.Message + " " + a.StopName)
 		}
 	}
 	res, err := s.runFix(ctx, fr, t)
@@ -684,15 +693,24 @@ func rainFlags(fc *localcontext.HourlyForecast, loc *time.Location, today time.T
 // stop of today the message names, else the one OPEN stop within
 // closedNearMeters of the traveller, else the one OPEN stop known shut.
 // Nil when none of these picks exactly one stop; the planner then asks.
+//
+// The two fallbacks stand only for a message that names nothing ("it's
+// closed", "this place is shut", or none, as from the chip): one that names
+// something not on today ("the Louvre is closed") is never pinned on the
+// stop nearby or the one known shut.
 func closedStop(in trip.FixInput, message string) uuid.UUID {
 	stops := in.Days[in.Today].Stops
-	if msg := FoldName(message); msg != "" {
+	msg := FoldName(message)
+	if msg != "" {
 		if id, ok := onlyOne(stops, func(s trip.FixStop) bool {
 			name := FoldName(s.Name)
 			return name != "" && holdsWords(msg, name)
 		}); ok {
 			return id
 		}
+	}
+	if !namesNothing(msg) {
+		return uuid.Nil
 	}
 	if in.Position != nil {
 		if id, ok := onlyOne(stops, func(s trip.FixStop) bool {
@@ -712,6 +730,30 @@ func closedStop(in trip.FixInput, message string) uuid.UUID {
 		}
 	}
 	return uuid.Nil
+}
+
+// closedFillers are the words a "closed" message may hold and still name
+// nothing.
+var closedFillers = setOf("it", "its", "this", "that", "the", "here", "now", "today", "place", "one")
+
+// namesNothing reports whether the folded message, with its closed phrase
+// (and a bare "closed" or "shut") taken out, holds only closedFillers.
+func namesNothing(folded string) bool {
+	rest := folded
+	for _, row := range fixPhrases {
+		if row.reason != trip.FixClosed {
+			continue
+		}
+		for _, p := range row.phrases {
+			rest = dropWords(rest, FoldName(p))
+		}
+	}
+	for _, w := range strings.Fields(rest) {
+		if w != "closed" && w != "shut" && !closedFillers[w] {
+			return false
+		}
+	}
+	return true
 }
 
 // onlyOne is the id of the one stop match holds for; false for none or several.

@@ -664,6 +664,12 @@ func TestFixClosedResolvesTheNamedStop(t *testing.T) {
 		res := s.f.mustFix(t, trip.DayFixRequest{Reason: trip.FixClosed, Message: "it's closed", Lat: f64(38.7252), Lon: f64(-9.1131)})
 		require.Equal(t, []uuid.UUID{s.azulejo}, res.ChangedStopIDs)
 	})
+	t.Run("it's closed with a position is the stop within 150 m", func(t *testing.T) {
+		s := build(t)
+		s.f.svc.d.Hours = shut("Time Out Market")
+		res := s.f.mustFix(t, trip.DayFixRequest{Reason: trip.FixClosed, Message: "it's closed", Lat: f64(38.7252), Lon: f64(-9.1131)})
+		require.Equal(t, []uuid.UUID{s.azulejo}, res.ChangedStopIDs)
+	})
 	t.Run("the only known-shut stop", func(t *testing.T) {
 		s := build(t)
 		s.f.svc.d.Hours = shut("Time Out Market")
@@ -684,6 +690,12 @@ func TestFixClosedResolvesTheNamedStop(t *testing.T) {
 		},
 		"nothing to go on": func(setup) trip.DayFixRequest {
 			return trip.DayFixRequest{Reason: trip.FixClosed}
+		},
+		// R14d: a stop named that is not on today, a position near another
+		// open stop, and one known-shut stop: neither fallback is taken.
+		"a stop not on today is named": func(s setup) trip.DayFixRequest {
+			s.f.svc.d.Hours = shut("Time Out Market")
+			return trip.DayFixRequest{Reason: trip.FixClosed, Message: "the Louvre is closed", Lat: f64(38.7252), Lon: f64(-9.1131)}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
