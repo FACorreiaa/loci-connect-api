@@ -91,6 +91,7 @@ func TestLaterDay(t *testing.T) {
 
 	tests := []struct {
 		name      string
+		from      int // the day the stop is on; 1 (today) when left zero
 		mutate    func(days []Day)
 		eval      func(int, Stop) Check
 		needOpen  bool
@@ -99,10 +100,25 @@ func TestLaterDay(t *testing.T) {
 		wantOK    bool
 	}{
 		{
-			name:     "skips a past day, today and a fixed day",
-			mutate:   func(d []Day) { d[3].Fixed = true },
-			eval:     evalOn([]int{0, 1, 2, 3, 4}, nil),
-			needOpen: true, wantTo: 2, wantIndex: 0, wantOK: true,
+			name:     "skips a fixed day nearer than the next open one",
+			mutate:   func(d []Day) { d[2].Fixed = true },
+			eval:     evalOn([]int{2, 3}, nil),
+			needOpen: true, wantTo: 3, wantIndex: 0, wantOK: true,
+		},
+		{
+			name:     "skips a past day even when it is the only one open",
+			eval:     evalOn([]int{0}, nil),
+			needOpen: true, wantOK: false,
+		},
+		{
+			name: "skips a day dated today even when it is the only one open",
+			from: 2,
+			eval: evalOn([]int{1}, nil), needOpen: true, wantOK: false,
+		},
+		{
+			name: "skips a day dated today without needOpen too",
+			from: 2,
+			eval: evalOn(nil, []int{3, 4, 5, 6}), needOpen: false, wantOK: false,
 		},
 		{
 			name:     "skips another city",
@@ -122,7 +138,7 @@ func TestLaterDay(t *testing.T) {
 			needOpen: true, wantTo: 2, wantIndex: 0, wantOK: true,
 		},
 		{
-			name:     "needOpen refuses a day with no verification",
+			name:     "needOpen skips an unverified nearer day",
 			eval:     evalOn([]int{3}, nil),
 			needOpen: true, wantTo: 3, wantIndex: 0, wantOK: true,
 		},
@@ -150,11 +166,15 @@ func TestLaterDay(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			days := planFrom(tuesday.AddDate(0, 0, -1), make([][]Stop, 7)...)
-			days[1].Stops = []Stop{stop}
+			from := tc.from
+			if from == 0 {
+				from = 1
+			}
+			days[from].Stops = []Stop{stop}
 			if tc.mutate != nil {
 				tc.mutate(days)
 			}
-			to, index, ok := LaterDay(days, 1, stop, tc.eval, tuesday, tc.needOpen)
+			to, index, ok := LaterDay(days, from, stop, tc.eval, tuesday, tc.needOpen)
 			require.Equal(t, tc.wantOK, ok)
 			if ok {
 				require.Equal(t, tc.wantTo, to)
