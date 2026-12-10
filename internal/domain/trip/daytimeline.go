@@ -22,8 +22,10 @@ type Slot struct {
 // nothing it returns is ever written to a stop.
 //
 // It ports the iOS DayTimeline.slots with two changes: stops that are done or
-// skipped take no slot and no time, and the cursor never starts before
-// nowMinute, so an untimed stop is not placed in the past.
+// skipped take no slot and no time, and the cursor for untimed stops
+// never falls before nowMinute (not at the start, and not after a past timed
+// stop either), so an untimed stop is never placed in the past. Timed stops
+// keep their own start.
 func DaySlots(stops []FixStop, dayStartMinute *int32, nowMinute int) []Slot {
 	cursor := defaultDayStartMinute
 	if dayStartMinute != nil {
@@ -47,7 +49,7 @@ func DaySlots(stops []FixStop, dayStartMinute *int32, nowMinute int) []Slot {
 		dur = min(max(dur, minStopMinutes), maxStopMinutes)
 		end := start + dur
 		slots = append(slots, Slot{StopID: s.ID, Start: start, End: end, Timed: timed})
-		cursor = end + stopBufferMinutes
+		cursor = max(end+stopBufferMinutes, nowMinute)
 	}
 	return slots
 }
