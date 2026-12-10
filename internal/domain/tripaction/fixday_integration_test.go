@@ -28,6 +28,8 @@ type tickingPlans struct {
 	tripID uuid.UUID
 	once   sync.Once
 	ticked uuid.UUID
+	calls  int
+	first  error // what the first write answered
 }
 
 func (p *tickingPlans) EditStops(ctx context.Context, userID, tripID uuid.UUID, base int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error) {
@@ -45,7 +47,12 @@ func (p *tickingPlans) EditStops(ctx context.Context, userID, tripID uuid.UUID, 
 			return
 		}
 	})
-	return p.Service.EditStops(ctx, userID, tripID, base, meta, ops)
+	p.calls++
+	saved, err := p.Service.EditStops(ctx, userID, tripID, base, meta, ops)
+	if p.calls == 1 {
+		p.first = err
+	}
+	return saved, err
 }
 
 // fixRig is a fix on the real schema: a saved trip with three stops today
@@ -145,7 +152,7 @@ func TestFixDaySkipThenUndo(t *testing.T) {
 	ids := []uuid.UUID{day.Stops[0].ID, day.Stops[1].ID, day.Stops[2].ID}
 	before := r.snapshots(t)
 
-	res, err := r.svc.FixDay(ctx, trip.DayFixRequest{UserID: r.uid, TripID: r.trip.ID, Reason: trip.FixCutOne, RequestID: "fix-" + uuid.NewString()})
+	res, err := r.svc.FixDay(ctx, trip.DayFixRequest{UserID: r.uid, TripID: r.trip.ID, Reason: trip.FixCutOne, Timezone: "UTC", RequestID: "fix-" + uuid.NewString()})
 	require.NoError(t, err)
 
 	require.Equal(t, r.trip.Version, res.PriorVersion)
@@ -183,11 +190,13 @@ func TestFixDaySkipBeatenByATick(t *testing.T) {
 	ticking := &tickingPlans{Service: r.plans, tripID: r.trip.ID}
 	r.svc.d.Plans = ticking
 
-	res, err := r.svc.FixDay(ctx, trip.DayFixRequest{UserID: r.uid, TripID: r.trip.ID, Reason: trip.FixCutOne, RequestID: "fix-" + uuid.NewString()})
+	res, err := r.svc.FixDay(ctx, trip.DayFixRequest{UserID: r.uid, TripID: r.trip.ID, Reason: trip.FixCutOne, Timezone: "UTC", RequestID: "fix-" + uuid.NewString()})
 	require.NoError(t, err)
 
 	last, other := r.trip.Days[0].Stops[2].ID, r.trip.Days[0].Stops[1].ID
 	require.Equal(t, last, ticking.ticked, "the first plan skipped the last stop")
+	require.Equal(t, 2, ticking.calls)
+	require.ErrorIs(t, ticking.first, trip.ErrStopNotOpen, "the first write met the tick")
 	require.Equal(t, []trip.FixChangeKind{trip.FixSkipped}, kinds(res.Changes))
 	require.Equal(t, other, res.Changes[0].StopID, "planned again around the tick")
 	for _, c := range res.Changes {

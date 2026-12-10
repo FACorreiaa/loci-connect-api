@@ -74,14 +74,16 @@ func (f *fakeFixStore) DaysBetween(context.Context, uuid.UUID, time.Time, time.T
 type hourlyStub struct {
 	mu    sync.Mutex
 	calls int
+	asked [][2]float64
 	fc    localcontext.HourlyForecast
 	err   error
 	block chan struct{}
 }
 
-func (h *hourlyStub) Hourly(context.Context, float64, float64) (localcontext.HourlyForecast, error) {
+func (h *hourlyStub) Hourly(_ context.Context, lat, lon float64) (localcontext.HourlyForecast, error) {
 	h.mu.Lock()
 	h.calls++
+	h.asked = append(h.asked, [2]float64{lat, lon})
 	block := h.block
 	h.mu.Unlock()
 	if block != nil {
@@ -547,12 +549,13 @@ func TestFixFillsTheCityZoneForAnyReason(t *testing.T) {
 		require.Zero(t, h.count())
 		require.Empty(t, f.store.sets)
 	})
-	t.Run("zone set: one forecast for rain", func(t *testing.T) {
+	t.Run("zone set: one forecast for rain, at the city centre", func(t *testing.T) {
 		f := newFixFixture(t, threeStops())
 		h := &hourlyStub{fc: lisbonHours(0, nil)}
 		f.svc.d.Hourly = h
-		f.mustFix(t, trip.DayFixRequest{Reason: trip.FixRaining})
+		f.mustFix(t, trip.DayFixRequest{Reason: trip.FixRaining, Lat: f64(38.7139), Lon: f64(-9.1394)})
 		require.Equal(t, 1, h.count())
+		require.Equal(t, [][2]float64{lisbonCentre}, h.asked, "never the traveller's position")
 		require.Empty(t, f.store.sets)
 	})
 	t.Run("the filled zone decides today", func(t *testing.T) {
@@ -941,7 +944,16 @@ func TestFixKeepsPositionOutOfLogsAndSpans(t *testing.T) {
 					timedStop(f.place("Museu do Oriente", "Museum", 38.7038, -9.1729), 840, 90),
 				}, nil}
 			})
-			g.svc.d.Logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			g.svc.d.Logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{
+				Level: slog.LevelDebug,
+				// The clock's fractions of a second could read as a coordinate.
+				ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+					if len(groups) == 0 && a.Key == slog.TimeKey {
+						return slog.Attr{}
+					}
+					return a
+				},
+			}))
 			g.svc.d.Hourly = &hourlyStub{err: errors.New("weather down")}
 			g.finder.fail = map[string]error{"Park": errors.New("search down"), rainQuery: errors.New("search down")}
 			g.finisher.err = errors.New("ledger down")
@@ -1047,4 +1059,25 @@ func TestFixDropsASkipATickBeatInTheSave(t *testing.T) {
 	require.NotContains(t, res.Summary, "Fado")
 	require.NotEqual(t, f.plans.edits[0].meta.Summary, res.Summary, "the summary is rebuilt")
 	require.Empty(t, f.finisher.calls, "no skip stood")
+}
+
+// The only skip of a fix beaten in the save: the version stands (it was
+// written, and Undo can take it back) and keeps its unit, with no change
+// to report and the plan's own sentence, which for Cut one is empty.
+func TestFixWhoseOnlySkipATickBeatKeepsTheVersion(t *testing.T) {
+	f := newFixFixture(t, threeStops())
+	c := f.trips.t.Days[0].Stops[2].ID
+	f.svc.d.Plans = &tickInSave{fakePlans: f.plans, stop: c}
+
+	res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne})
+
+	require.False(t, res.NothingToDo)
+	require.Equal(t, int64(4), res.AppliedVersion)
+	require.Empty(t, res.Changes)
+	require.Empty(t, res.ChangedStopIDs)
+	require.Empty(t, res.Summary)
+	require.Equal(t, 1, f.meter.spends[UnitEdit])
+	require.Zero(t, f.meter.refunds[UnitEdit])
+	require.Empty(t, f.finisher.calls)
+	require.True(t, f.log.rows[f.uid.String()+"r1"].Finished, "a re-send replays it")
 }
