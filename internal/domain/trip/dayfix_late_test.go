@@ -619,3 +619,77 @@ func TestRunningLateWordingHoldsNoWalk(t *testing.T) {
 	p = PlanDayFix(in)
 	assert.Equal(t, "Moved the rest of today 35 min later. Shortened B to 55 min.", FixSummary(p, p.Steps))
 }
+
+// R-F1: a position more than maxWalkMinutes from today's first OPEN timed
+// stop is stale or a default (a web client with no geolocation sends a
+// city centre): the plan is the one with no position, for every reason
+// that reads one.
+func TestAFarPositionIsNoPosition(t *testing.T) {
+	// Porto, about 275 km north of the Lisbon stops.
+	porto := routeorder.Position{Lat: 41.15, Lon: -8.61}
+	a := fixAt(fixTimed(fixStop("A", "Museum"), 600, 60), 0)
+	b := fixAt(fixTimed(fixStop("B", "Museum"), 720, 60), 1)
+	c := fixAt(fixTimed(fixStop("C", "Museum"), 900, 60), 3)
+	far := fixStop("Far", "Museum")
+	farLat, farLon := 38.9, -9.15
+	far.Lat, far.Lon = &farLat, &farLon
+	ua, ub, uc := fixAt(fixStop("A", "Museum"), 0), fixAt(fixStop("B", "Museum"), 1), fixAt(fixStop("C", "Museum"), 2)
+
+	cases := map[string]func() FixInput{
+		"running late": func() FixInput {
+			in := fixIn(FixRunningLate, 0, fixDay(a, b, c), fixDay())
+			in.NowMinute = 10*60 + 20
+			return in
+		},
+		"cut one, timed": func() FixInput { return fixIn(FixCutOne, 0, fixDay(a, b, c, far)) },
+		"cut one, untimed": func() FixInput {
+			return fixIn(FixCutOne, 0, fixDay(ua, ub, uc))
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			want := PlanDayFix(build())
+			in := build()
+			in.Position = &porto
+			assert.Nil(t, in.UsablePosition())
+			assert.Equal(t, want, PlanDayFix(in))
+		})
+	}
+	t.Run("running late keeps its minutes", func(t *testing.T) {
+		in := fixIn(FixRunningLate, 0, fixDay(a, b, c), fixDay())
+		in.NowMinute = 10*60 + 20
+		in.Position = &porto
+		assert.Equal(t, "Moved the rest of today 20 min later.", PlanDayFix(in).Steps[0].Line)
+	})
+}
+
+// R-F1: the bound is maxWalkMinutes of walking to the first OPEN timed stop.
+func TestThePositionBoundIsAnHoursWalk(t *testing.T) {
+	a := fixAt(fixTimed(fixStop("A", "Museum"), 600, 60), 0)
+	b := fixAt(fixTimed(fixStop("B", "Museum"), 720, 60), 1)
+	// metres due north of A: a walk of metres*walkDetourFactor/walkSpeedMPS s.
+	north := func(metres float64) *routeorder.Position {
+		return &routeorder.Position{Lat: *a.Lat + metres/(6371000*math.Pi/180), Lon: *a.Lon}
+	}
+	perMinute := 60 * walkSpeedMPS / walkDetourFactor
+
+	in := fixIn(FixRunningLate, 0, fixDay(a, b))
+	in.NowMinute = 10 * 60
+	in.Position = north(perMinute*maxWalkMinutes - 5)
+	require.NotNil(t, in.UsablePosition(), "an hour's walk is believed")
+	p := PlanDayFix(in)
+	require.Len(t, p.Steps, 1)
+	assert.Equal(t, "Moved the rest of today later.", p.Steps[0].Line, "the walk is in L")
+	assert.Equal(t, int32(660), *p.Steps[0].Ops[0].Start)
+
+	in.Position = north(perMinute*maxWalkMinutes + 60)
+	assert.Nil(t, in.UsablePosition(), "past an hour it is not")
+	assert.Equal(t, FixPlan{Note: onTimeNote}, PlanDayFix(in), "no walk: on time")
+
+	// A done first stop does not count: the walk is to the first OPEN one.
+	done := a
+	done.Status = StopStatusDone
+	in = fixIn(FixRunningLate, 0, fixDay(done, b))
+	in.Position = &routeorder.Position{Lat: *b.Lat, Lon: *b.Lon}
+	assert.NotNil(t, in.UsablePosition())
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -91,6 +92,45 @@ func TestFixDayMapsTheRequest(t *testing.T) {
 	var ce *connect.Error
 	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnauthenticated {
 		t.Fatalf("want Unauthenticated, got %v", err)
+	}
+}
+
+// R-F1: a position is used only when both halves are set, finite, in
+// range and not (0,0); otherwise the fix runs with none, and no error.
+func TestFixDayDropsAnUnusablePosition(t *testing.T) {
+	uid, tripID := uuid.New(), uuid.New()
+	f := &fakeDayFixer{res: &DayFixResult{}}
+	h := fixHandler(f, nil)
+	call := func(lat, lon float64) DayFixRequest {
+		t.Helper()
+		f.got = DayFixRequest{}
+		_, err := h.FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{
+			TripId: tripID.String(), Reason: tripv1.FixReason_FIX_REASON_RUNNING_LATE, Latitude: &lat, Longitude: &lon,
+		}))
+		if err != nil {
+			t.Fatalf("(%v, %v): want no error, got %v", lat, lon, err)
+		}
+		return f.got
+	}
+	for _, p := range [][2]float64{
+		{math.NaN(), -9.1},
+		{38.7, math.NaN()},
+		{math.Inf(1), -9.1},
+		{38.7, math.Inf(-1)},
+		{90.0001, -9.1},
+		{-90.5, -9.1},
+		{38.7, 180.5},
+		{38.7, -181},
+		{0, 0},
+	} {
+		if g := call(p[0], p[1]); g.Lat != nil || g.Lon != nil {
+			t.Errorf("(%v, %v): want no position, got %v %v", p[0], p[1], g.Lat, g.Lon)
+		}
+	}
+	for _, p := range [][2]float64{{38.7, -9.1}, {90, 180}, {-90, -180}, {0, 12.5}, {51.5, 0}} {
+		if g := call(p[0], p[1]); g.Lat == nil || g.Lon == nil || *g.Lat != p[0] || *g.Lon != p[1] {
+			t.Errorf("(%v, %v): want the position, got %v %v", p[0], p[1], g.Lat, g.Lon)
+		}
 	}
 }
 

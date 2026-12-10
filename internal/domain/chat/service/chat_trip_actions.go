@@ -173,7 +173,6 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 		return common.TripTurn{}, nil
 	}
 
-	lat, lon := position(cc)
 	timeout := routeTimeout
 	if cc.TripID != uuid.Nil {
 		timeout = proposeTimeout
@@ -183,10 +182,9 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 	res, err := l.tripEditor.Edit(ctx, tripaction.EditRequest{
 		UserID: cc.UserID, TripID: route.TripID, SessionID: cc.RequestedSessionID,
 		Message: cc.Message, RequestID: cc.RequestID,
-		// AutoApply only ever comes with EditMode.
+		// AutoApply only ever comes with EditMode. No position: a fix the
+		// extractor finds runs with none (R-F1, see fixTurn).
 		EditMode: true, AutoApply: l.tripEdit.AutoApply,
-		// For a fix the extractor finds; never stored or logged.
-		Lat: lat, Lon: lon,
 	})
 	switch {
 	case refusal(err):
@@ -222,12 +220,14 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 func (l *ServiceImpl) fixTurn(cc common.ChatContext, route tripaction.Route) (common.TripTurn, error) {
 	ctx, cancel := context.WithTimeout(cc.Ctx, proposeTimeout)
 	defer cancel()
-	lat, lon := position(cc)
+	// No position (R-F1): chat's is read once at page load, or is a default
+	// city centre when the browser has none, so it is never a fix's. Only
+	// FixDay, which reads the device's position at the tap, carries one.
 	// ChatRequest carries no time zone: the fix uses the city's, and with
 	// none known says it cannot tell the local time (R-F2).
 	res, err := l.tripFixer.FixTurn(ctx, trip.DayFixRequest{
 		UserID: cc.UserID, TripID: route.TripID, Reason: route.Reason,
-		Message: cc.Message, RequestID: cc.RequestID, Lat: lat, Lon: lon,
+		Message: cc.Message, RequestID: cc.RequestID,
 	})
 	switch {
 	case refusal(err):
@@ -246,16 +246,6 @@ func (l *ServiceImpl) fixTurn(cc common.ChatContext, route tripaction.Route) (co
 		}}, nil
 	}
 	return editTurn(res, true), nil
-}
-
-// position is the turn's position as a fix takes it; nil without one.
-func position(cc common.ChatContext) (lat, lon *float64) {
-	loc := cc.UserLocation
-	if loc == nil || (loc.UserLat == 0 && loc.UserLon == 0) {
-		return nil, nil
-	}
-	la, lo := loc.UserLat, loc.UserLon
-	return &la, &lo
 }
 
 // refusal is an error the handler answers itself: a cap, or no meter.

@@ -313,10 +313,7 @@ func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, ow
 		}
 		return s.suggestFix(ctx, r, t, fixReasons[a.Reason], today, stop)
 	}
-	fr := trip.DayFixRequest{
-		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message,
-		Lat: req.Lat, Lon: req.Lon,
-	}
+	fr := trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message}
 	if fr.Reason == trip.FixClosed && a.StopName != "" {
 		if today >= 0 {
 			day := &t.Days[today]
@@ -890,10 +887,10 @@ func closedStop(in trip.FixInput, message string) uuid.UUID {
 	if !namesNothing(msg) {
 		return uuid.Nil
 	}
-	if in.Position != nil {
+	if pos := in.UsablePosition(); pos != nil {
 		if id, ok := onlyOne(stops, func(s trip.FixStop) bool {
 			return s.Open() && s.Lat != nil && s.Lon != nil &&
-				routeorder.HaversineM(*in.Position, routeorder.Position{Lat: *s.Lat, Lon: *s.Lon}) <= closedNearMeters
+				routeorder.HaversineM(*pos, routeorder.Position{Lat: *s.Lat, Lon: *s.Lon}) <= closedNearMeters
 		}); ok {
 			return id
 		}

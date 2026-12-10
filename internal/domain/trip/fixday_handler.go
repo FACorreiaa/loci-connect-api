@@ -3,6 +3,7 @@ package trip
 import (
 	"context"
 	"errors"
+	"math"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -62,7 +63,7 @@ func (h *Handler) FixDay(ctx context.Context, req *connect.Request[tripv1.FixDay
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid stop ID"))
 		}
 	}
-	if m.Latitude != nil && m.Longitude != nil {
+	if m.Latitude != nil && m.Longitude != nil && usablePosition(*m.Latitude, *m.Longitude) {
 		lat, lon := *m.Latitude, *m.Longitude
 		r.Lat, r.Lon = &lat, &lon
 	}
@@ -82,6 +83,15 @@ func (h *Handler) FixDay(ctx context.Context, req *connect.Request[tripv1.FixDay
 		out.Trip = h.respond(ctx, res.Trip)
 	}
 	return connect.NewResponse(out), nil
+}
+
+// usablePosition reports whether lat and lon are a position a fix may use:
+// finite, within ±90 and ±180, and not (0,0), which is what a client with
+// no position sends. Anything else is no position, not an error: the
+// position is optional (ruling R-F1). The values are never logged.
+func usablePosition(lat, lon float64) bool {
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+	return finite(lat) && finite(lon) && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 && (lat != 0 || lon != 0)
 }
 
 // fixDayErr maps a fixer error: a cap refusal, a fix that is off, a Connect

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -390,10 +391,10 @@ func TestRoutedFixTurnAlwaysAnswersAsAnEdit(t *testing.T) {
 		require.Equal(t, "req-1", fx.got.RequestID)
 		require.Empty(t, fx.got.Timezone, "ChatRequest has no time zone")
 		require.Equal(t, uuid.Nil, fx.got.DayID)
-		require.NotNil(t, fx.got.Lat)
-		require.NotNil(t, fx.got.Lon)
-		require.InDelta(t, 38.7, *fx.got.Lat, 1e-9)
-		require.InDelta(t, -9.1, *fx.got.Lon, 1e-9)
+		// R-F1: chat's position is read once at page load, or is a default
+		// city centre: a fix typed in chat runs with none.
+		require.Nil(t, fx.got.Lat, "the turn's UserLocation never reaches a fix")
+		require.Nil(t, fx.got.Lon)
 	})
 
 	t.Run("a write is a trip_edit with the trip, then its cards", func(t *testing.T) {
@@ -455,18 +456,27 @@ func TestRoutedFixTurnAlwaysAnswersAsAnEdit(t *testing.T) {
 	})
 }
 
-func TestRoutedEditCarriesThePosition(t *testing.T) {
+// R-F1: a routed edit (whose extractor may find a fix) carries no position:
+// the request is the same whether or not the turn had a UserLocation, so
+// the fix it may hand off runs with none.
+func TestRoutedEditCarriesNoPosition(t *testing.T) {
 	target := uuid.New()
-	ed := &fakeEditor{res: written(target, "Added Belém Tower.")}
-	l := routedService(t, ed, &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: target}},
-		TripEditConfig{Routing: true, AutoApply: true})
-	cc := capableTurn("ugh, it's bucketing down")
-	cc.UserLocation = &locitypes.UserLocation{UserLat: 38.7, UserLon: -9.1}
-	_, err := l.RouteTripTurn(cc)
-	require.NoError(t, err)
-	require.NotNil(t, ed.got.Lat)
-	require.InDelta(t, 38.7, *ed.got.Lat, 1e-9)
-	require.InDelta(t, -9.1, *ed.got.Lon, 1e-9)
+	base := capableTurn("ugh, it's bucketing down")
+	edit := func(loc *locitypes.UserLocation) tripaction.EditRequest {
+		ed := &fakeEditor{res: written(target, "Added Belém Tower.")}
+		l := routedService(t, ed, &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: target}},
+			TripEditConfig{Routing: true, AutoApply: true})
+		cc := base
+		cc.EventCh = make(chan locitypes.StreamEvent, 1)
+		cc.UserLocation = loc
+		_, err := l.RouteTripTurn(cc)
+		require.NoError(t, err)
+		require.Equal(t, 1, ed.callCount())
+		return ed.got
+	}
+	located := edit(&locitypes.UserLocation{UserLat: 38.7, UserLon: -9.1})
+	require.Equal(t, edit(nil), located)
+	require.NotContains(t, fmt.Sprintf("%+v", located), "38.7")
 }
 
 // todayStore is a tripaction.FixStore with one owned trip dated today.

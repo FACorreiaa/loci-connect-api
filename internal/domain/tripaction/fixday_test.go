@@ -20,6 +20,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/localcontext"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/placecheck"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip/routeorder"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
 
@@ -615,6 +616,22 @@ func TestFixRainThresholdIsAPercentage(t *testing.T) {
 	require.False(t, wet.NothingToDo, "60% is wet at the default 60")
 	require.NotEmpty(t, wet.Changes)
 	require.True(t, run(t, 70, 60).NothingToDo, "60% is dry at 70")
+}
+
+// R-F1: the 150 m rule reads the position only when it is within an hour's
+// walk of today's first OPEN timed stop; a stale or default one picks
+// nothing.
+func TestClosedStopIgnoresAFarPosition(t *testing.T) {
+	start := int32(600)
+	castelo := trip.FixStop{ID: uuid.New(), Name: "Castelo", Start: &start, Lat: f64(38.7139), Lon: f64(-9.1335)}
+	lello := trip.FixStop{ID: uuid.New(), Name: "Livraria Lello", Lat: f64(41.1469), Lon: f64(-8.6115)}
+	in := trip.FixInput{Reason: trip.FixClosed, Days: []trip.FixDayInfo{{Stops: []trip.FixStop{castelo, lello}}}}
+
+	in.Position = &routeorder.Position{Lat: 41.1470, Lon: -8.6116}
+	require.Equal(t, uuid.Nil, closedStop(in, "it's closed"), "beside a stop 275 km from the day's first: no position")
+
+	in.Position = &routeorder.Position{Lat: 38.7140, Lon: -9.1336}
+	require.Equal(t, castelo.ID, closedStop(in, "it's closed"), "beside the first stop: the 150 m rule")
 }
 
 func TestFixClosedResolvesTheNamedStop(t *testing.T) {

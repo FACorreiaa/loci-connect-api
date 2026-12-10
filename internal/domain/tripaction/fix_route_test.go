@@ -444,10 +444,9 @@ func TestEditFixByACoPlannerIsACard(t *testing.T) {
 	b := g.trips.t.Days[0].Stops[1].ID
 	g.svc.d.Meter = failMeter{t}
 	g.svc.d.LLM = &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"closed","stop_name":"B"}]}`}}
-	lat, lon := 38.7, -9.14
 	req := EditRequest{
 		UserID: g.co, TripID: g.tid, Message: "ugh, today is too much", RequestID: "e1",
-		EditMode: true, AutoApply: true, Lat: &lat, Lon: &lon,
+		EditMode: true, AutoApply: true,
 	}
 
 	res, err := g.svc.Edit(context.Background(), req)
@@ -602,10 +601,11 @@ func TestEditFixClosedOnAStopNotTodayAsks(t *testing.T) {
 	g.svc.d.Meter = failMeter{t}
 	g.svc.d.LLM = &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"closed","stop_name":"Louvre"}]}`}}
 
-	// About 60 m from the azulejo museum.
+	// An edit turn carries no position (R-F1): the known-shut stop is the
+	// fallback refused here.
 	res, err := g.svc.Edit(context.Background(), EditRequest{
 		UserID: g.uid, TripID: g.tid, Message: "it's closed", RequestID: "e1",
-		EditMode: true, AutoApply: true, Lat: f64(38.7252), Lon: f64(-9.1131),
+		EditMode: true, AutoApply: true,
 	})
 	require.NoError(t, err)
 	require.True(t, res.Fix)

@@ -39,6 +39,11 @@ const (
 	midnightMinute = 24 * 60
 	// shortestVisitMinutes is as short as a fix makes a stop.
 	shortestVisitMinutes = 30
+	// maxWalkMinutes is the longest walk from the traveller's position to
+	// today's first OPEN timed stop a fix believes. Past it the position is
+	// stale or a default (a web client with no geolocation sends a city
+	// centre), and the fix runs as if it had none (ruling R-F1).
+	maxWalkMinutes = 60
 )
 
 // planLate is Running late: every touchable OPEN timed stop of today moves L
@@ -148,19 +153,65 @@ func timedByStart(stops []FixStop) []FixStop {
 
 // lateMinutes is L: now minus first's start, plus the walk to it when both
 // ends have a position, rounded up to lateStepMinutes. walked: the walk
-// added minutes to L.
+// added minutes to L. in.Position is already UsablePosition (PlanDayFix).
 func lateMinutes(in FixInput, first FixStop) (late int, walked bool) {
 	gap := in.NowMinute - int(*first.Start)
-	if in.Position != nil && first.Lat != nil && first.Lon != nil {
-		m := routeorder.HaversineM(*in.Position, routeorder.Position{Lat: *first.Lat, Lon: *first.Lon})
-		walk := int(math.Ceil(m * walkDetourFactor / walkSpeedMPS / 60))
-		gap += walk
-		walked = walk > 0
+	if in.Position != nil {
+		if walk, ok := walkMinutes(*in.Position, first); ok {
+			gap += walk
+			walked = walk > 0
+		}
 	}
 	if gap <= 0 {
 		return 0, walked
 	}
 	return (gap + lateStepMinutes - 1) / lateStepMinutes * lateStepMinutes, walked
+}
+
+// walkMinutes is the walk from p to s in whole minutes, rounded up; false
+// when s has no position.
+func walkMinutes(p routeorder.Position, s FixStop) (int, bool) {
+	if s.Lat == nil || s.Lon == nil {
+		return 0, false
+	}
+	m := routeorder.HaversineM(p, routeorder.Position{Lat: *s.Lat, Lon: *s.Lon})
+	return int(math.Ceil(m * walkDetourFactor / walkSpeedMPS / 60)), true
+}
+
+// UsablePosition is in.Position as a fix may use it: for walking time,
+// detours and the stop a "closed" means. It is nil when there is none, or
+// when the walk from it to today's first OPEN timed stop that has a
+// position is longer than maxWalkMinutes (ruling R-F1). With no such stop
+// (an untimed day) the walk is to the nearest OPEN stop of today that has
+// a position; with no OPEN stop of today that has one, nothing could read
+// the position, and it is nil. Every reader of a FixInput's position goes
+// through here: PlanDayFix, and the orchestrator's closed-stop pick.
+func (in FixInput) UsablePosition() *routeorder.Position {
+	if in.Position == nil || in.Today < 0 || in.Today >= len(in.Days) {
+		return nil
+	}
+	stops := in.Days[in.Today].Stops
+	for _, s := range timedByStart(stops) {
+		if walk, ok := walkMinutes(*in.Position, s); ok {
+			if walk > maxWalkMinutes {
+				return nil
+			}
+			return in.Position
+		}
+	}
+	nearest := -1
+	for _, s := range stops {
+		if !s.Open() {
+			continue
+		}
+		if walk, ok := walkMinutes(*in.Position, s); ok && (nearest < 0 || walk < nearest) {
+			nearest = walk
+		}
+	}
+	if nearest < 0 || nearest > maxWalkMinutes {
+		return nil
+	}
+	return in.Position
 }
 
 // shiftStep moves each of stops late minutes later: one step, one RETIMED

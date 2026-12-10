@@ -67,7 +67,9 @@ type DayFixRequest struct {
 	StopID         uuid.UUID // optional
 	Message        string    // chat only: may name the closed stop
 	// Lat and Lon are the traveller's position, used only for walking time,
-	// detours and "the stop I am at". Never stored, logged or traced.
+	// detours and "the stop I am at". Never stored, logged or traced. Only
+	// the FixDay RPC sets them (R-F1); the planner believes them only within
+	// an hour's walk of today (FixInput.UsablePosition).
 	Lat, Lon    *float64 `json:"-"`
 	Timezone    string
 	BaseVersion int64 // 0: whatever the trip is at
@@ -141,8 +143,9 @@ type FixInput struct {
 	DayStartMinute *int32
 	WetHours       []bool       // 24 flags for today; nil when the forecast is unknown
 	DryDays        map[int]bool // by day index; a missing day is unknown, not dry
-	Position       *routeorder.Position
-	Hours          HoursFunc // nil: every hour is unknown
+	// Position is the traveller's, as sent; read it through UsablePosition.
+	Position *routeorder.Position
+	Hours    HoursFunc // nil: every hour is unknown
 }
 
 // hours is in.Hours, or an evaluator that knows nothing.
@@ -210,6 +213,8 @@ func PlanDayFix(in FixInput) FixPlan {
 	if in.Days[in.Today].Travel {
 		return FixPlan{Note: travelDayNote}
 	}
+	// A stale or default position is no position (R-F1).
+	in.Position = in.UsablePosition()
 	w := newWorkingDays(in)
 	switch in.Reason {
 	case FixRunningLate:

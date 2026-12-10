@@ -14,7 +14,9 @@ import (
 // own deadline passed.
 const notifyBudget = 5 * time.Second
 
-// EditRequest is one trip-bound chat turn to turn into changes.
+// EditRequest is one trip-bound chat turn to turn into changes. It carries
+// no position: a fix it hands off runs with none (R-F1); only the FixDay
+// RPC, which reads the device's position at the tap, carries one.
 type EditRequest struct {
 	UserID, TripID, SessionID uuid.UUID
 	Message                   string
@@ -27,10 +29,6 @@ type EditRequest struct {
 	// Loci's edit_trip sets it, so a typed fragment ("Lisbon") never writes a
 	// place the user did not name ("Lisbon Story Centre").
 	StrictNames bool
-	// Lat and Lon are the traveller's position, handed only to a fix the
-	// message turns out to ask for (walking time, detours, the stop they
-	// are at). Never stored, logged or traced.
-	Lat, Lon *float64 `json:"-"`
 }
 
 // Unresolved is a place or stop an edit-mode turn named that could not be
