@@ -181,6 +181,12 @@ func TestNeverTouched(t *testing.T) {
 			in.StopID, in.Hours = r.stopID, r.hours
 			in.NowMinute = 10*60 + 30
 			in.WetHours = wet
+			if r.reason == FixRaining {
+				// Only the tapped hour and the next are wet, so Booked
+				// (12:00) and Locked (14:00) sit in dry hours: only their
+				// being untouchable keeps them from being Jardim's partner.
+				in.WetHours = make([]bool, 24)
+			}
 			in.DryDays = map[int]bool{1: true}
 			in.Position = &pos
 
@@ -190,6 +196,11 @@ func TestNeverTouched(t *testing.T) {
 			}
 			if r.reason == FixClosed && r.stopID != target.ID {
 				assert.Empty(t, p.Steps)
+			}
+			if r.reason == FixRaining {
+				// Jardim is in the rain: no untouchable partner, no move
+				// past Elsewhere's overlap, so a replacement is asked for.
+				require.NotEmpty(t, p.Steps)
 			}
 			if r.reason == FixRunningLate {
 				// 10:30 against Jardim's 10:00: a real shift, and with

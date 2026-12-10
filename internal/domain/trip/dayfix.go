@@ -182,9 +182,6 @@ func PlanDayFix(in FixInput) FixPlan {
 	return FixPlan{}
 }
 
-// planRain is Raining. Task 9 gives it a body.
-func planRain(in FixInput, w *workingDays) FixPlan { return FixPlan{} }
-
 // planClosed is "This is closed": move the named stop to the nearest later
 // day it is known open on, else replace it with a place of the same kind,
 // else skip it. "Closed" is the traveller's word, so it needs no hours.
