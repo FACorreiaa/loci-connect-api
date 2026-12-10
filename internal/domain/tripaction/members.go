@@ -214,6 +214,11 @@ func (s *Service) proposeFixIn(ctx context.Context, r *fixRun, t *trip.Trip, a A
 		card.StopID = stop.ID.String()
 		summary = fmt.Sprintf(fixCardClosed, stop.Name)
 	}
+	if p := s.pendingFixCard(ctx, userID, t.ID, card, r.now); p != nil {
+		// A repeated ask (Ask Loci has no request id to dedupe on) is the
+		// card already waiting: no second card, no second push.
+		return p, nil
+	}
 	local := r.now.In(loc)
 	y, m, d := local.Date()
 	p := Proposal{
@@ -230,6 +235,29 @@ func (s *Service) proposeFixIn(ctx context.Context, r *fixRun, t *trip.Trip, a A
 		s.notify(ctx, []uuid.UUID{t.UserID}, t, s.nameOf(ctx, userID)+" suggested: "+summary)
 	}
 	return &p, nil
+}
+
+// pendingFixCard is userID's own pending, unexpired fix_day card on tripID
+// for card's day, reason and (for closed) stop; nil when there is none or
+// the board cannot say, in which case a new card is stored.
+func (s *Service) pendingFixCard(ctx context.Context, userID, tripID uuid.UUID, card Action, now time.Time) *Proposal {
+	if s.d.Board == nil {
+		return nil
+	}
+	open, err := s.d.Board.ListForTrip(ctx, tripID, nil)
+	if err != nil {
+		s.d.Logger.WarnContext(ctx, "fix card: open cards unknown; storing a new one", slog.Any("error", err))
+		return nil
+	}
+	for i := range open {
+		p := &open[i]
+		a := p.Action
+		if p.Status == StatusPending && now.Before(p.ExpiresAt) && p.UserID == userID &&
+			a.Kind == KindFixDay && a.DayID == card.DayID && a.Reason == card.Reason && a.StopID == card.StopID {
+			return p
+		}
+	}
+	return nil
 }
 
 // List is a trip's open proposals for anyone on it, newest first; with

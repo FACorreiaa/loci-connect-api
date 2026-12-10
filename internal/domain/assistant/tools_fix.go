@@ -103,7 +103,8 @@ func (s Sources) fixDay(ctx context.Context, userID uuid.UUID, input json.RawMes
 	}
 
 	// No position, time zone or day: the service reads today in the city's own
-	// zone, and the model never chooses the day.
+	// zone, and the model never chooses the day. No RequestID either:
+	// AskAssistantRequest carries no request or turn id to replay on.
 	res, err := s.Fixes.FixTurn(ctx, trip.DayFixRequest{
 		UserID: userID, TripID: tripID, Reason: reason, Message: ask.text,
 	})

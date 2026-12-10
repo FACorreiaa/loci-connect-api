@@ -178,10 +178,12 @@ func (s *Service) fixDay(ctx context.Context, req trip.DayFixRequest) (*trip.Day
 // FixTurn answers a typed or dictated fix: FixDay for the owner, a fix_day
 // card for a co-planner (decision 4), as an EditResult with Fix set.
 func (s *Service) FixTurn(ctx context.Context, req trip.DayFixRequest) (*EditResult, error) {
-	// TODO: a co-planner's re-sent FixTurn is not deduped (FixDay's claim
-	// never runs: its owner-scoped load fails first), so it would store a
-	// second card and push again. Latent: routeFix sends a co-planner's
-	// trip to RouteEdit, and Edit's claim does dedupe and replay the card.
+	// A co-planner's FixTurn makes no request-id claim (FixDay's owner-
+	// scoped load fails first). Chat never sends one here (routeFix gives a
+	// co-planner's trip to RouteEdit, whose claim dedupes), but Ask Loci
+	// does, with no request id: proposeFixIn reuses the proposer's pending
+	// card for the same day, reason and stop, so a repeated ask stores no
+	// second card and pushes no second time.
 	res, err := s.FixDay(ctx, req)
 	if errors.Is(err, trip.ErrNotFound) && s.together() {
 		// FixDay's load is owner-scoped: someone else on the trip suggests.

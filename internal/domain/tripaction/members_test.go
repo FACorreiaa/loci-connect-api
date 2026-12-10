@@ -905,3 +905,59 @@ func TestFixWithNoZoneDoesNotGuess(t *testing.T) {
 		require.Equal(t, []string{"Europe/Lisbon"}, g.store.sets)
 	})
 }
+
+// F5: Ask Loci calls FixTurn directly, with no request id to dedupe on, so
+// a repeated ask reuses the proposer's pending fix_day card for the same
+// trip, day, reason (and stop): no second card, no second push.
+func TestFixCardIsReusedWhileItIsPending(t *testing.T) {
+	ask := func(t *testing.T, g *fixTogether, reason trip.FixReason, msg string) *EditResult {
+		t.Helper()
+		res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: g.co, TripID: g.tid, Reason: reason, Message: msg})
+		require.NoError(t, err)
+		require.Len(t, res.Proposals, 1)
+		require.True(t, res.AwaitsOwner)
+		return res
+	}
+	t.Run("the same ask twice is one card", func(t *testing.T) {
+		g := newFixTogether(t, threeStops())
+		first := ask(t, g, trip.FixCutOne, "drop one")
+		second := ask(t, g, trip.FixCutOne, "drop one")
+		require.Equal(t, first.Proposals[0].ID, second.Proposals[0].ID)
+		require.Len(t, g.board.byID, 1)
+		require.Len(t, g.notify.sent, 1, "the owner is told once")
+		require.Equal(t, "Sent to the trip's planner.", second.Summary)
+
+		// From the editor too.
+		v := g.propose(t, g.fixCard(0, "cut_one", uuid.Nil))
+		require.Equal(t, first.Proposals[0].ID, v.ID)
+		require.Len(t, g.board.byID, 1)
+		require.Len(t, g.notify.sent, 1)
+	})
+	t.Run("another reason or stop is another card", func(t *testing.T) {
+		g := newFixTogether(t, threeStops())
+		ask(t, g, trip.FixCutOne, "drop one")
+		ask(t, g, trip.FixRaining, "it's raining")
+		ask(t, g, trip.FixClosed, "b is closed")
+		ask(t, g, trip.FixClosed, "c is closed")
+		require.Len(t, g.board.byID, 4)
+		require.Len(t, g.notify.sent, 4)
+	})
+	t.Run("a card no longer pending is not reused", func(t *testing.T) {
+		g := newFixTogether(t, threeStops())
+		first := ask(t, g, trip.FixCutOne, "drop one")
+		g.board.byID[first.Proposals[0].ID].Status = StatusDismissed
+		second := ask(t, g, trip.FixCutOne, "drop one")
+		require.NotEqual(t, first.Proposals[0].ID, second.Proposals[0].ID)
+		require.Len(t, g.notify.sent, 2)
+	})
+	t.Run("another proposer's card is not reused", func(t *testing.T) {
+		g := newFixTogether(t, threeStops())
+		other := uuid.New()
+		g.members.roles[other] = trip.RoleCoPlanner
+		first := ask(t, g, trip.FixCutOne, "drop one")
+		res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: other, TripID: g.tid, Reason: trip.FixCutOne})
+		require.NoError(t, err)
+		require.NotEqual(t, first.Proposals[0].ID, res.Proposals[0].ID)
+		require.Len(t, g.board.byID, 2)
+	})
+}
