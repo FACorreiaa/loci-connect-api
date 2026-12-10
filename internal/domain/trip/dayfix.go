@@ -1,6 +1,50 @@
 package trip
 
-import "github.com/google/uuid"
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/placecheck"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip/routeorder"
+)
+
+// FixReason is the chip the traveller tapped. The values are the proto's.
+type FixReason int
+
+const (
+	FixRunningLate FixReason = 1
+	FixRaining     FixReason = 2
+	FixClosed      FixReason = 3
+	FixCutOne      FixReason = 4
+)
+
+// FixChangeKind is what a fix did to one stop. The values are the proto's.
+type FixChangeKind int
+
+const (
+	FixRetimed   FixChangeKind = 1
+	FixMovedDay  FixChangeKind = 2
+	FixReplaced  FixChangeKind = 3
+	FixSkipped   FixChangeKind = 4
+	FixReordered FixChangeKind = 5
+)
+
+// FixChange is one stop a fix touched, as the traveller is told about it.
+type FixChange struct {
+	Kind                                         FixChangeKind
+	StopID                                       uuid.UUID
+	StopName                                     string
+	FromStart, ToStart, FromDuration, ToDuration *int32
+	ToDayID                                      uuid.UUID
+	ToDayNumber                                  int32
+	NewStopID                                    uuid.UUID // filled by the orchestrator after the save
+	NewStopName                                  string
+	HoursUnverified                              bool
+	Why                                          string
+}
 
 // FixStop is one stop of today as the "Fix my day" planner sees it: just
 // what it reasons over, nothing it could write back by accident.
@@ -21,3 +65,475 @@ type FixStop struct {
 // Open reports whether the traveller has not marked the stop done or skipped,
 // the same rule as TripStop.Open.
 func (s FixStop) Open() bool { return s.Status == 0 || s.Status == 1 }
+
+// touchable reports whether a fix may change the stop: OPEN, not locked and
+// not pinned (booked).
+func (s FixStop) touchable() bool { return s.Open() && !s.Locked && !s.Pinned }
+
+// checkStop is the stop as placecheck reads it.
+func (s FixStop) checkStop() placecheck.Stop {
+	return placecheck.Stop{POIID: s.POIID, Name: s.Name, Category: s.Category, StartMinute: s.Start, DurationMinutes: s.Duration}
+}
+
+// FixDayInfo is one day of the trip as the planner sees it.
+type FixDayInfo struct {
+	ID                uuid.UUID
+	Number            int32
+	Date              *time.Time
+	City              string // compared only with another day's
+	Travel, Completed bool
+	Stops             []FixStop
+}
+
+// HoursFunc answers for a stop as if it were on days[day]: the evaluator
+// placecheck.Planner.Held returns, holidays included.
+type HoursFunc func(day int, s placecheck.Stop) placecheck.Check
+
+// FixInput is everything PlanDayFix reasons over. It is built by the caller;
+// the planner does no I/O.
+type FixInput struct {
+	Reason         FixReason
+	Days           []FixDayInfo
+	Today          int       // index into Days
+	StopID         uuid.UUID // FixClosed: the stop named
+	NowMinute      int       // minutes from midnight, city zone
+	TodayDate      time.Time // the city's date, at UTC midnight
+	DayStartMinute *int32
+	WetHours       []bool       // 24 flags for today; nil when the forecast is unknown
+	DryDays        map[int]bool // by day index; a missing day is unknown, not dry
+	Position       *routeorder.Position
+	Hours          HoursFunc // nil: every hour is unknown
+}
+
+// hours is in.Hours, or an evaluator that knows nothing.
+func (in FixInput) hours() HoursFunc {
+	if in.Hours == nil {
+		return func(int, placecheck.Stop) placecheck.Check { return placecheck.Check{} }
+	}
+	return in.Hours
+}
+
+// ReplaceNeed asks the orchestrator for a place to put in a stop's slot.
+type ReplaceNeed struct {
+	StopID   uuid.UUID
+	Indoor   bool   // rain: the place must be indoor; closed: same kind
+	Category string // the old stop's category
+}
+
+// FixStep is one whole change to the day, written all or nothing.
+type FixStep struct {
+	Line    string      // one sentence; also each change's Why
+	Changes []FixChange // one row per stop the step touches
+	Ops     []StopOp
+	Replace *ReplaceNeed // set: Ops are filled by the orchestrator once a place is found
+	Else    *FixStep     // taken when no replacement is found; nil keeps the stop
+}
+
+// FixPlan is what PlanDayFix proposes.
+type FixPlan struct {
+	Steps   []FixStep
+	Kept    []string // names of stops left as they are, for the summary
+	Dropped []string // step lines the 4-change cap left out
+	Note    string   // the sentence for a plan with no steps
+}
+
+// maxFixSteps is the cap on one fix: what the traveller has to absorb.
+const maxFixSteps = 4
+
+const (
+	travelDayNote    = "Today is a travel day. Nothing to fix."
+	nothingToCutNote = "Nothing left today that can be cut."
+	lockedNote       = "%s is locked, so it stays."
+	bookedNote       = "%s has a booking, so it stays."
+	doneNote         = "%s is already done."
+	skippedNote      = "%s is already skipped."
+	skippedLine      = "Skipped %s."
+	movedLine        = "Moved %s to day %d."
+	swappedLine      = "Swapped %s for %s."
+	unverifiedLine   = " Its hours are not verified."
+	keptLine         = "Left as is: %s."
+	droppedLine      = "Not done, to keep the changes few: %s."
+)
+
+// PlanDayFix turns today's stops and a reason into steps. It is pure: no I/O
+// and no model. It never names a stop that is not OPEN, is locked or pinned,
+// or is on another day, and unknown hours never drive a change.
+func PlanDayFix(in FixInput) FixPlan {
+	if in.Today < 0 || in.Today >= len(in.Days) {
+		return FixPlan{}
+	}
+	if in.Days[in.Today].Travel {
+		return FixPlan{Note: travelDayNote}
+	}
+	w := newWorkingDays(in)
+	switch in.Reason {
+	case FixRunningLate:
+		return planLate(in, w)
+	case FixRaining:
+		return planRain(in, w)
+	case FixClosed:
+		return planClosed(in, w)
+	case FixCutOne:
+		return planCutOne(in, w)
+	}
+	return FixPlan{}
+}
+
+// planLate is Running late. Task 8 gives it a body.
+func planLate(in FixInput, w *workingDays) FixPlan { return FixPlan{} }
+
+// planRain is Raining. Task 9 gives it a body.
+func planRain(in FixInput, w *workingDays) FixPlan { return FixPlan{} }
+
+// planClosed is "This is closed": move the named stop to the nearest later
+// day it is known open on, else replace it with a place of the same kind,
+// else skip it. "Closed" is the traveller's word, so it needs no hours.
+func planClosed(in FixInput, w *workingDays) FixPlan {
+	s, ok := w.todayStop(in.StopID)
+	if !ok {
+		return FixPlan{}
+	}
+	if note := keptNote(s); note != "" {
+		return FixPlan{Note: note}
+	}
+	if st, ok := w.moveStep(w.checkDays(), s, in.hours(), in.TodayDate, true); ok {
+		return FixPlan{Steps: []FixStep{st}}
+	}
+	skip := skipStep(s)
+	if strings.TrimSpace(s.Category) == "" {
+		return FixPlan{Steps: []FixStep{skip}}
+	}
+	return FixPlan{Steps: []FixStep{{
+		Changes: []FixChange{{Kind: FixReplaced, StopID: s.ID, StopName: s.Name}},
+		Replace: &ReplaceNeed{StopID: s.ID, Category: s.Category},
+		Else:    &skip,
+	}}}
+}
+
+// keptNote says why a fix leaves s alone, or "" when it may touch it.
+func keptNote(s FixStop) string {
+	switch {
+	case s.Status == StopStatusSkipped:
+		return fmt.Sprintf(skippedNote, s.Name)
+	case !s.Open():
+		return fmt.Sprintf(doneNote, s.Name)
+	case s.Locked:
+		return fmt.Sprintf(lockedNote, s.Name)
+	case s.Pinned:
+		return fmt.Sprintf(bookedNote, s.Name)
+	}
+	return ""
+}
+
+// planCutOne skips one touchable stop of today: the one with the worst known
+// hours problem, else the one with the biggest detour, else the last.
+func planCutOne(in FixInput, w *workingDays) FixPlan {
+	stops := w.days[w.today].Stops
+	pick := worstHours(stops, func(s FixStop) placecheck.Check { return in.hours()(w.today, s.checkStop()) })
+	if pick < 0 {
+		pick = biggestDetour(stops, in.Position)
+	}
+	if pick < 0 {
+		for i, s := range stops {
+			if s.touchable() {
+				pick = i
+			}
+		}
+	}
+	if pick < 0 {
+		return FixPlan{Note: nothingToCutNote}
+	}
+	return FixPlan{Steps: []FixStep{skipStep(stops[pick])}}
+}
+
+// hoursProblems ranks known hours problems, worst first.
+var hoursProblems = []placecheck.Hours{
+	placecheck.HoursShutThatDay,
+	placecheck.HoursShutByThen,
+	placecheck.HoursClosesEarly,
+	placecheck.HoursOpensLater,
+}
+
+// hoursProblem is c's rank in hoursProblems, when the problem is known: the
+// place was found and the day is not a holiday with uncertain hours.
+func hoursProblem(c placecheck.Check) (int, bool) {
+	if placecheck.KnownShut(c) {
+		return 0, true
+	}
+	if c.Status != placecheck.StatusChecked || c.HolidayHoursUnknown {
+		return 0, false
+	}
+	for r, h := range hoursProblems[1:] {
+		if c.Hours == h {
+			return r + 1, true
+		}
+	}
+	return 0, false
+}
+
+// worstHours is the touchable stop with the worst known hours problem, the
+// earlier one on a tie; -1 when none has one.
+func worstHours(stops []FixStop, check func(FixStop) placecheck.Check) int {
+	pick, best := -1, len(hoursProblems)
+	for i, s := range stops {
+		if !s.touchable() {
+			continue
+		}
+		if r, ok := hoursProblem(check(s)); ok && r < best {
+			pick, best = i, r
+		}
+	}
+	return pick
+}
+
+// biggestDetour is the touchable stop whose visit adds the most walking:
+// d(prev,s) + d(s,next) − d(prev,next) along today's OPEN stops that have a
+// position, starting from start when given. A stop at either end of that
+// route counts its one leg; a stop with no neighbour at all is not scored.
+// -1 when no stop is scored.
+func biggestDetour(stops []FixStop, start *routeorder.Position) int {
+	type point struct {
+		i int
+		p routeorder.Position
+	}
+	var route []point
+	for i, s := range stops {
+		if s.Open() && s.Lat != nil && s.Lon != nil {
+			route = append(route, point{i, routeorder.Position{Lat: *s.Lat, Lon: *s.Lon}})
+		}
+	}
+	pick, best := -1, -1.0
+	for k, r := range route {
+		if !stops[r.i].touchable() {
+			continue
+		}
+		prev, next := start, (*routeorder.Position)(nil)
+		if k > 0 {
+			prev = &route[k-1].p
+		}
+		if k+1 < len(route) {
+			next = &route[k+1].p
+		}
+		var d float64
+		switch {
+		case prev != nil && next != nil:
+			d = routeorder.HaversineM(*prev, r.p) + routeorder.HaversineM(r.p, *next) - routeorder.HaversineM(*prev, *next)
+		case prev != nil:
+			d = routeorder.HaversineM(*prev, r.p)
+		case next != nil:
+			d = routeorder.HaversineM(r.p, *next)
+		default:
+			continue
+		}
+		if d > best {
+			pick, best = r.i, d
+		}
+	}
+	return pick
+}
+
+// skipStep marks s SKIPPED. It stays on its day.
+func skipStep(s FixStop) FixStep {
+	line := fmt.Sprintf(skippedLine, s.Name)
+	return FixStep{
+		Line:    line,
+		Changes: []FixChange{{Kind: FixSkipped, StopID: s.ID, StopName: s.Name, Why: line}},
+		Ops:     []StopOp{{Kind: StopSkip, StopID: s.ID}},
+	}
+}
+
+// workingDays is the planner's copy of the trip. Each step is applied to it
+// before the next is planned, so a second move sees the first.
+type workingDays struct {
+	days  []FixDayInfo
+	today int
+}
+
+func newWorkingDays(in FixInput) *workingDays {
+	days := make([]FixDayInfo, len(in.Days))
+	for i, d := range in.Days {
+		d.Stops = append([]FixStop(nil), d.Stops...)
+		days[i] = d
+	}
+	return &workingDays{days: days, today: in.Today}
+}
+
+// todayStop finds a stop of today by id.
+func (w *workingDays) todayStop(id uuid.UUID) (FixStop, bool) {
+	for _, s := range w.days[w.today].Stops {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return FixStop{}, false
+}
+
+// apply plays a step's skip, retime and move ops on the copy, as EditStops
+// would. Replace, add and remove ops are never planned (a replacement is
+// filled in by the orchestrator and takes the old stop's slot), so they
+// are not played.
+func (w *workingDays) apply(step FixStep) {
+	for _, op := range step.Ops {
+		di, si := w.find(op.StopID)
+		if di < 0 {
+			continue
+		}
+		s := &w.days[di].Stops[si]
+		switch op.Kind {
+		case StopSkip:
+			s.Status = StopStatusSkipped
+		case StopRetime:
+			if op.Start != nil {
+				v := *op.Start
+				s.Start = &v
+			}
+			if op.Duration != nil {
+				v := *op.Duration
+				s.Duration = &v
+			}
+		case StopMoveOp:
+			to := w.dayIndex(op.ToDayID)
+			if to < 0 {
+				continue
+			}
+			moved := *s
+			from := w.days[di].Stops
+			w.days[di].Stops = append(from[:si:si], from[si+1:]...)
+			stops := w.days[to].Stops
+			at := min(max(op.ToIndex, 0), len(stops))
+			w.days[to].Stops = append(stops[:at:at], append([]FixStop{moved}, stops[at:]...)...)
+		}
+	}
+}
+
+func (w *workingDays) find(id uuid.UUID) (day, index int) {
+	for d := range w.days {
+		for k := range w.days[d].Stops {
+			if w.days[d].Stops[k].ID == id {
+				return d, k
+			}
+		}
+	}
+	return -1, -1
+}
+
+func (w *workingDays) dayIndex(id uuid.UUID) int {
+	for d := range w.days {
+		if w.days[d].ID == id {
+			return d
+		}
+	}
+	return -1
+}
+
+// checkDays is the copy as placecheck reads it. Every stop is kept, in
+// order, so an index LaterDay returns is an index into the day's stops.
+func (w *workingDays) checkDays() []placecheck.Day {
+	out := make([]placecheck.Day, len(w.days))
+	for i, d := range w.days {
+		stops := make([]placecheck.Stop, len(d.Stops))
+		for k, s := range d.Stops {
+			stops[k] = s.checkStop()
+		}
+		out[i] = placecheck.Day{Date: d.Date, City: d.City, Fixed: d.Travel || d.Completed, Stops: stops}
+	}
+	return out
+}
+
+// moveStep moves s from today to the nearest later day placecheck allows
+// over days (see placecheck.LaterDay); false when there is none.
+func (w *workingDays) moveStep(days []placecheck.Day, s FixStop, eval HoursFunc, today time.Time, needOpen bool) (FixStep, bool) {
+	to, index, ok := placecheck.LaterDay(days, w.today, s.checkStop(), eval, today, needOpen)
+	if !ok {
+		return FixStep{}, false
+	}
+	d := w.days[to]
+	line := fmt.Sprintf(movedLine, s.Name, d.Number)
+	return FixStep{
+		Line:    line,
+		Changes: []FixChange{{Kind: FixMovedDay, StopID: s.ID, StopName: s.Name, ToDayID: d.ID, ToDayNumber: d.Number, Why: line}},
+		Ops:     []StopOp{{Kind: StopMoveOp, StopID: s.ID, ToDayID: d.ID, ToIndex: index}},
+	}, true
+}
+
+// fixCheck is the cap's check: with the steps applied, no two timed OPEN
+// stops of today overlap, and today's timed stops are in start order. Slots
+// are DaySlots', so a timed stop with no duration counts as 90 minutes.
+func fixCheck(in FixInput) func(applied []FixStep) bool {
+	return func(applied []FixStep) bool {
+		w := newWorkingDays(in)
+		for _, st := range applied {
+			w.apply(st)
+		}
+		var timed []Slot
+		for _, sl := range DaySlots(w.days[w.today].Stops, in.DayStartMinute, in.NowMinute) {
+			if sl.Timed {
+				timed = append(timed, sl)
+			}
+		}
+		for i, a := range timed {
+			for _, b := range timed[i+1:] {
+				if a.Start > b.Start || a.Start < b.End && b.Start < a.End {
+					return false
+				}
+			}
+		}
+		return true
+	}
+}
+
+// capSteps keeps the longest prefix of at most maxFixSteps steps for which
+// check holds; the prefix may be empty. The rest is dropped.
+func capSteps(steps []FixStep, check func(applied []FixStep) bool) (kept, dropped []FixStep) {
+	for n := min(len(steps), maxFixSteps); n > 0; n-- {
+		if check(steps[:n]) {
+			return steps[:n], steps[n:]
+		}
+	}
+	return steps[:0], steps
+}
+
+// line is the step's sentence. A replacement the orchestrator filled in
+// (its REPLACED change has the new name) and left without a Line is
+// worded from that change.
+func (st FixStep) line() string {
+	if st.Line != "" || st.Replace == nil {
+		return st.Line
+	}
+	for _, c := range st.Changes {
+		if c.Kind == FixReplaced && c.NewStopName != "" {
+			line := fmt.Sprintf(swappedLine, c.StopName, c.NewStopName)
+			if c.HoursUnverified {
+				line += unverifiedLine
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+// FixSummary is the sentence for a fix: the applied steps' lines, then the
+// stops it left as they are, then the steps the cap left out. With no
+// applied step it is the plan's note.
+func FixSummary(p FixPlan, applied []FixStep) string {
+	if len(applied) == 0 {
+		return p.Note
+	}
+	parts := make([]string, 0, len(applied)+2)
+	for _, st := range applied {
+		if l := st.line(); l != "" {
+			parts = append(parts, l)
+		}
+	}
+	if len(p.Kept) > 0 {
+		parts = append(parts, fmt.Sprintf(keptLine, strings.Join(p.Kept, ", ")))
+	}
+	if len(p.Dropped) > 0 {
+		lines := make([]string, len(p.Dropped))
+		for i, l := range p.Dropped {
+			lines[i] = strings.TrimSuffix(l, ".")
+		}
+		parts = append(parts, fmt.Sprintf(droppedLine, strings.Join(lines, "; ")))
+	}
+	return strings.Join(parts, " ")
+}
