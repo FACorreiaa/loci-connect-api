@@ -43,11 +43,8 @@ var (
 // what is left holds an edit verb. "too much today, drop one" is a fix;
 // "the castle is closed, swap it for a museum" is an ordinary edit.
 func FixPhrase(message string) (trip.FixReason, bool) {
-	if strings.Contains(message, "?") {
-		return 0, false
-	}
-	msg := FoldName(message)
-	if msg == "" || namesOtherDay(msg) {
+	msg, ok := aboutToday(message)
+	if !ok {
 		return 0, false
 	}
 	for _, row := range fixPhrases {
@@ -68,6 +65,37 @@ func FixPhrase(message string) (trip.FixReason, bool) {
 		return row.reason, true
 	}
 	return 0, false
+}
+
+// aboutToday is the folded message, and false when it is a question or
+// about another day: FixPhrase's first two guards.
+func aboutToday(message string) (string, bool) {
+	if strings.Contains(message, "?") {
+		return "", false
+	}
+	msg := FoldName(message)
+	if msg == "" || namesOtherDay(msg) {
+		return "", false
+	}
+	return msg, true
+}
+
+// mayFix reports whether a bound edit-mode turn may be offered the
+// extractor's fix_day kind: FixPhrase's guards, applied to any wording. Not
+// a question, not about another day, and no edit verb left once every fix
+// phrase is taken out ("too much today, drop one" may fix; "swap the castle
+// for a museum" may not, so its swap is never lost to a fix).
+func mayFix(message string) bool {
+	msg, ok := aboutToday(message)
+	if !ok {
+		return false
+	}
+	for _, row := range fixPhrases {
+		for _, p := range row.phrases {
+			msg = dropWords(msg, FoldName(p))
+		}
+	}
+	return !hasEditVerb(msg)
 }
 
 // namesOtherDay reports whether the folded message is about a day other

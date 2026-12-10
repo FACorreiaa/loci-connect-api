@@ -385,3 +385,45 @@ func (g failGen) GenerateText(context.Context, string) (string, error) {
 	g.t.Error("the model must not be asked")
 	return "", errors.New("not asked")
 }
+
+// Review Focus 1 on a bound edit turn: a question, another day or an
+// ordinary edit is never offered fix_day, so a model that answers one
+// anyway changes nothing today.
+func TestEditNeverOffersAFixToAGuardedMessage(t *testing.T) {
+	for _, msg := range []string{
+		"is the Louvre closed on Mondays?",
+		"drop one of the museums on day 3",
+		"add a museum in case it's raining tomorrow",
+		"the castle is closed, swap it for a museum",
+		"remove the castle",
+	} {
+		t.Run(msg, func(t *testing.T) {
+			f := newFixFixture(t, threeStops(), nil)
+			gen := &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"cut_one"}]}`}}
+			f.svc.d.LLM = gen
+			f.svc.d.Meter = failMeter{t}
+
+			res, err := f.svc.Edit(context.Background(), EditRequest{
+				UserID: f.uid, TripID: f.tid, Message: msg, EditMode: true, AutoApply: true,
+			})
+			require.NoError(t, err)
+			require.NotContains(t, gen.prompts[0], "fix_day")
+			require.False(t, res.Fix)
+			require.Empty(t, f.plans.edits, "today is untouched")
+		})
+	}
+}
+
+func TestMayFix(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"ugh, it's bucketing down":                   true,
+		"too much today, drop one":                   true,
+		"we're running late, fix the afternoon":      true,
+		"is the Louvre closed on Mondays?":           false,
+		"drop one of the museums on day 3":           false,
+		"the castle is closed, swap it for a museum": false,
+		"move lunch to 2pm":                          false,
+	} {
+		require.Equal(t, want, mayFix(msg), msg)
+	}
+}

@@ -135,7 +135,9 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	snap := snapshotOf(t, s.d.Now())
 	snap.EditMode = req.EditMode
 	today := -1
-	if req.EditMode && s.d.Fix.Enabled {
+	// A question, another day or an ordinary edit is never offered a fix
+	// (mayFix): a silent change to today must be what the message asks for.
+	if req.EditMode && s.d.Fix.Enabled && mayFix(req.Message) {
 		today = s.dayToday(ctx, t, req.UserID)
 		snap.FixToday = today >= 0
 	}
