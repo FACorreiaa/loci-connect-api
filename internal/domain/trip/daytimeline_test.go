@@ -48,6 +48,18 @@ func TestDaySlots(t *testing.T) {
 			[]want{{840, 870, true}, {885, 1125, false}},
 		},
 		{
+			"untimed after a past timed stop starts at now",
+			[]FixStop{stop(i32(480), nil, 0), stop(nil, nil, 0)},
+			nil, 840,
+			[]want{{480, 570, true}, {840, 930, false}},
+		},
+		{
+			"timed stop without duration gets 90",
+			[]FixStop{stop(i32(600), nil, 0)},
+			nil, 480,
+			[]want{{600, 690, true}},
+		},
+		{
 			"done and skipped take no time",
 			[]FixStop{stop(nil, nil, 0), stop(nil, nil, StopStatusDone), stop(i32(700), nil, StopStatusSkipped), stop(nil, nil, 0)},
 			nil, 480,
