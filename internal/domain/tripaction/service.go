@@ -102,8 +102,16 @@ type Deps struct {
 	SessionTrips trip.SessionTrips
 	// EditLog dedupes a re-sent edit turn by request_id. Nil never dedupes (tests).
 	EditLog EditLog
-	Logger  *slog.Logger
-	Now     func() time.Time
+	// Fix holds the "Fix my day" flags; the zero value is everything off.
+	Fix    FixConfig
+	Logger *slog.Logger
+	Now    func() time.Time
+}
+
+// FixConfig is the "Fix my day" feature's switches.
+type FixConfig struct {
+	Enabled, LLMPick bool
+	RainThreshold    int // percent; 60 when zero
 }
 
 // Service proposes, applies and dismisses the agent's trip actions.
