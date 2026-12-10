@@ -26,7 +26,7 @@ type openMeteoHourlyResponse struct {
 	Timezone string `json:"timezone"`
 	Hourly   struct {
 		Time          []string `json:"time"`
-		Precipitation []int    `json:"precipitation_probability"`
+		Precipitation []*int   `json:"precipitation_probability"`
 	} `json:"hourly"`
 }
 
@@ -99,7 +99,11 @@ func (r openMeteoHourlyResponse) toHourly() (HourlyForecast, error) {
 		if err != nil {
 			return HourlyForecast{}, fmt.Errorf("open-meteo hourly: bad time %q", s)
 		}
-		hours = append(hours, HourlyPrecip{At: at, ProbPct: min(max(r.Hourly.Precipitation[i], 0), 100)})
+		// A null hour is unknown, not dry: leave it out rather than read it as 0%.
+		if r.Hourly.Precipitation[i] == nil {
+			continue
+		}
+		hours = append(hours, HourlyPrecip{At: at, ProbPct: min(max(*r.Hourly.Precipitation[i], 0), 100)})
 	}
 	return HourlyForecast{Timezone: r.Timezone, Hours: hours}, nil
 }

@@ -34,6 +34,9 @@ func TestHourlyParsesZoneAndPercent(t *testing.T) {
 	if at.Hour() != 14 || at.Location().String() != "Europe/Lisbon" {
 		t.Errorf("at: got %v", at)
 	}
+	if strings.Contains(query, "apikey") {
+		t.Errorf("keyless adapter sent an apikey: %q", query)
+	}
 	for _, want := range []string{"timezone=auto", "hourly=precipitation_probability", "forecast_days=16"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("query %q lacks %q", query, want)
@@ -88,5 +91,18 @@ func TestHourlyRejectsUnevenArrays(t *testing.T) {
 		http.StatusOK)
 	if _, err := a.Hourly(context.Background(), 38.72, -9.14); err == nil {
 		t.Fatal("want an error for uneven arrays")
+	}
+}
+
+func TestHourlyNullChanceIsUnknownNotDry(t *testing.T) {
+	a, _ := openMeteoServer(t,
+		`{"timezone":"Europe/Lisbon","hourly":{"time":["2026-12-09T14:00","2026-12-09T15:00","2026-12-09T16:00"],"precipitation_probability":[70,null,20]}}`,
+		http.StatusOK)
+	got, err := a.Hourly(context.Background(), 38.72, -9.14)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hours) != 2 || got.Hours[0].At.Hour() != 14 || got.Hours[1].At.Hour() != 16 {
+		t.Fatalf("want the 14:00 and 16:00 hours only, got %+v", got.Hours)
 	}
 }

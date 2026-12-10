@@ -34,3 +34,14 @@ func TestTodayInAcrossMidnight(t *testing.T) {
 		t.Errorf("honolulu: got %v, want %v", got, want)
 	}
 }
+
+func TestValidZone(t *testing.T) {
+	for _, z := range []string{"", "Local", "Mars/Base"} {
+		if validZone(z) == nil {
+			t.Errorf("%q should be rejected", z)
+		}
+	}
+	if err := validZone("Europe/Lisbon"); err != nil {
+		t.Errorf("Europe/Lisbon: %v", err)
+	}
+}

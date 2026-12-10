@@ -55,6 +55,9 @@ func (s *fixStore) CityZone(ctx context.Context, cityID uuid.UUID) (string, *flo
 }
 
 func (s *fixStore) SetCityZone(ctx context.Context, cityID uuid.UUID, zone string) error {
+	if err := validZone(zone); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(ctx, `UPDATE cities SET timezone = $2 WHERE id = $1`, cityID, zone); err != nil {
 		return fmt.Errorf("set city zone: %w", err)
 	}
@@ -111,6 +114,17 @@ func (s *fixStore) DaysBetween(ctx context.Context, userID uuid.UUID, from, to t
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// validZone accepts only a real IANA zone name.
+func validZone(zone string) error {
+	if zone == "" || zone == "Local" {
+		return fmt.Errorf("set city zone: %q is not an IANA zone", zone)
+	}
+	if _, err := time.LoadLocation(zone); err != nil {
+		return fmt.Errorf("set city zone: unknown zone %q", zone)
+	}
+	return nil
 }
 
 // fixZone is the first valid IANA zone of city, request, user; else UTC.
