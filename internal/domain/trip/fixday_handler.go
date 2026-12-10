@@ -38,6 +38,12 @@ func (h *Handler) FixDay(ctx context.Context, req *connect.Request[tripv1.FixDay
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid trip ID"))
 	}
+	if m.GetReason() < tripv1.FixReason_FIX_REASON_RUNNING_LATE || m.GetReason() > tripv1.FixReason_FIX_REASON_CUT_ONE {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unknown fix reason"))
+	}
+	if m.StopId != nil && *m.StopId == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("stop ID must not be empty"))
+	}
 	r := DayFixRequest{
 		UserID:      uid,
 		TripID:      tripID,

@@ -564,7 +564,8 @@ func fixReasonFromProto(r tripv1.FixReason) FixReason { return FixReason(r) }
 
 // FixChangesToProto maps a fix's changes. The enum values are the proto's.
 // Only from_start_minute is optional on the wire; the other minutes are plain
-// numbers, so an unset one is 0.
+// numbers, so an unset one is 0. to_start_minute is meaningful only when
+// from_start_minute is set: an untimed REORDERED swap sends from unset and to 0.
 func FixChangesToProto(cs []FixChange) []*tripv1.FixChange {
 	out := make([]*tripv1.FixChange, len(cs))
 	for i, c := range cs {

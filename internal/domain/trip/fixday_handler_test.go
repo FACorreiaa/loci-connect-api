@@ -65,7 +65,7 @@ func TestFixDayMapsTheRequest(t *testing.T) {
 		t.Fatalf("position not passed: %v %v", g.Lat, g.Lon)
 	}
 
-	_, err = h.FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: tripID.String(), Latitude: &lat}))
+	_, err = h.FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: tripID.String(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE, Latitude: &lat}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +74,12 @@ func TestFixDayMapsTheRequest(t *testing.T) {
 	}
 
 	for _, bad := range []*tripv1.FixDayRequest{
-		{TripId: "nope"},
-		{TripId: tripID.String(), DayId: "nope"},
-		{TripId: tripID.String(), StopId: ptr("nope")},
+		{TripId: "nope", Reason: tripv1.FixReason_FIX_REASON_CUT_ONE},
+		{TripId: tripID.String(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE, DayId: "nope"},
+		{TripId: tripID.String(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE, StopId: ptr("nope")},
+		{TripId: tripID.String(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE, StopId: ptr("")},
+		{TripId: tripID.String()},
+		{TripId: tripID.String(), Reason: tripv1.FixReason(5)},
 	} {
 		_, err = h.FixDay(fixCtx(uid), connect.NewRequest(bad))
 		var ce *connect.Error
@@ -84,7 +87,7 @@ func TestFixDayMapsTheRequest(t *testing.T) {
 			t.Fatalf("want InvalidArgument for %+v, got %v", bad, err)
 		}
 	}
-	_, err = h.FixDay(context.Background(), connect.NewRequest(&tripv1.FixDayRequest{TripId: tripID.String()}))
+	_, err = h.FixDay(context.Background(), connect.NewRequest(&tripv1.FixDayRequest{TripId: tripID.String(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE}))
 	var ce *connect.Error
 	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnauthenticated {
 		t.Fatalf("want Unauthenticated, got %v", err)
@@ -110,7 +113,7 @@ func TestFixDayMapsTheResponse(t *testing.T) {
 			Unlocked: []*achievementv1.Achievement{{Id: "a1"}},
 		},
 	}}
-	resp, err := fixHandler(f, nil).FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString()}))
+	resp, err := fixHandler(f, nil).FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +142,14 @@ func TestFixDayMapsTheResponse(t *testing.T) {
 		t.Fatalf("finish: %+v", d)
 	}
 
+	f.res = &DayFixResult{}
+	resp, err = fixHandler(f, nil).FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE}))
+	if err != nil || resp.Msg.Trip != nil {
+		t.Fatalf("nil trip must stay unset: %v", err)
+	}
+
 	f.res = &DayFixResult{Trip: &Trip{ID: uuid.New()}}
-	resp, err = fixHandler(f, nil).FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString()}))
+	resp, err = fixHandler(f, nil).FixDay(fixCtx(uid), connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE}))
 	if err != nil || resp.Msg.Finish != nil {
 		t.Fatalf("no finish must stay unset: %v %+v", err, resp.Msg.Finish)
 	}
@@ -174,7 +183,7 @@ func TestFixDayErrorCodes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := fixHandler(&fakeDayFixer{err: tc.err}, limit).FixDay(fixCtx(uuid.New()),
-				connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString()}))
+				connect.NewRequest(&tripv1.FixDayRequest{TripId: uuid.NewString(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE}))
 			var ce *connect.Error
 			if !errors.As(err, &ce) || ce.Code() != tc.code {
 				t.Fatalf("want %v, got %v", tc.code, err)
