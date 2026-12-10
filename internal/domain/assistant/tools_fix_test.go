@@ -195,3 +195,33 @@ func TestFixDayToolCapReadsAsTheLimitSentence(t *testing.T) {
 	require.Equal(t, limit.Error(), res.Result)
 	require.Empty(t, tripEditsIn(events))
 }
+
+func TestFixDayToolRunsOncePerAsk(t *testing.T) {
+	f, fx := newFixDayFixture(t, true, true)
+	fx.res = &tripaction.EditResult{TripID: f.trips.t.ID, Fix: true, NothingToDo: true, Summary: "ok"}
+	in := fixDayInput(f.trips.t.ID.String(), "cut_one")
+	f.model.turns = []scriptedTurn{
+		{stop: "tool_use", uses: []anthropic.ToolBlock{use("1", "fix_day", in)}},
+		{stop: "tool_use", uses: []anthropic.ToolBlock{use("2", "fix_day", in)}},
+		{text: "Done.", stop: "end_turn"},
+	}
+	f.run(t, editAsk("too much today, drop one"))
+
+	require.Len(t, fx.reqs, 1, "the fixer ran once")
+	res := f.lastToolResult(t)
+	require.True(t, res.IsError)
+	require.Equal(t, "the day was already fixed in this message.", res.Result)
+}
+
+func TestFixDayToolRefusedCallDoesNotCount(t *testing.T) {
+	f, fx := newFixDayFixture(t, true, true)
+	fx.res = &tripaction.EditResult{TripID: f.trips.t.ID, Fix: true, NothingToDo: true, Summary: "ok"}
+	id := f.trips.t.ID.String()
+	f.model.turns = []scriptedTurn{
+		{stop: "tool_use", uses: []anthropic.ToolBlock{use("1", "fix_day", fixDayInput(id, "raining"))}},
+		{stop: "tool_use", uses: []anthropic.ToolBlock{use("2", "fix_day", fixDayInput(id, "cut_one"))}},
+		{text: "Done.", stop: "end_turn"},
+	}
+	f.run(t, editAsk("too much today, drop one"))
+	require.Len(t, fx.reqs, 1, "the wrong reason was refused first, the right one ran")
+}

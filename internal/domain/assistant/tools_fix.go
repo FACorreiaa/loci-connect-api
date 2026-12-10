@@ -96,6 +96,12 @@ func (s Sources) fixDay(ctx context.Context, userID uuid.UUID, input json.RawMes
 		return nil, err
 	}
 
+	// One fix per message: a second call would be a second FixTurn, and two
+	// stops skipped for one request. Only a call that reaches the fixer counts.
+	if ask.fixed != nil && !ask.fixed.CompareAndSwap(false, true) {
+		return nil, modelError("the day was already fixed in this message.")
+	}
+
 	// No position, time zone or day: the service reads today in the city's own
 	// zone, and the model never chooses the day.
 	res, err := s.Fixes.FixTurn(ctx, trip.DayFixRequest{
