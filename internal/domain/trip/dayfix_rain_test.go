@@ -386,6 +386,57 @@ func rainCases() []rainCase {
 		})
 	}
 	{
+		// Swapping Y and M would push X, dry at 13:00, to 14:00-15:30.
+		museum := fixTimed(fixStop("T", "Museum"), 9*60, 180)
+		m := rainDur(fixStop("M", "Museum"), 30)
+		x := fixStop("X", "Park")
+		y := fixStop("Y", "Park")
+		in := fixIn(FixRaining, 0, fixDay(museum, m, x, y), fixDay())
+		in.NowMinute, in.WetHours = 9*60, rainWet(15)
+		add("a swap never pushes a park it left alone into the rain", in, func(t *testing.T, in FixInput, p FixPlan) {
+			require.Len(t, p.Steps, 1)
+			requireRainReplace(t, p.Steps[0], y)
+			assert.NotContains(t, fixTouched(p), x.ID)
+		})
+	}
+	{
+		// A, B, Q, X, P untimed after a 9:00-12:00 museum: A 12:15, B 14:00
+		// (dry), Q 15:15, X 16:30, P 18:00. Swapping A and Q would pull B
+		// to 13:30, into the rain; P, the next dry partner, wets nothing.
+		museum := fixTimed(fixStop("T", "Museum"), 9*60, 180)
+		a := fixStop("A", "Park")
+		b := rainDur(fixStop("B", "Park"), 60)
+		q := rainDur(fixStop("Q", "Museum"), 60)
+		x := rainDur(fixStop("X", "Museum"), 75)
+		pm := rainDur(fixStop("P", "Museum"), 180)
+		in := fixIn(FixRaining, 0, fixDay(museum, a, b, q, x, pm), fixDay())
+		in.NowMinute, in.WetHours = 9*60, rainWet(12, 13, 17)
+		add("a swap that wets a park dry at the start takes the next partner", in, func(t *testing.T, in FixInput, p FixPlan) {
+			require.Len(t, p.Steps, 1)
+			assert.Equal(t, "Swapped A and P.", p.Steps[0].Line)
+			assert.NotContains(t, fixTouched(p), b.ID)
+		})
+	}
+	{
+		// A, B, Q, X, P untimed after a 9:00-12:00 museum; A and B start in
+		// the rain. A swaps with Q (as long, so B stays put). B with P would
+		// push A to 17:15, into the rain again: refused, B is replaced.
+		museum := fixTimed(fixStop("T", "Museum"), 9*60, 180)
+		a := fixStop("A", "Park")
+		b := rainDur(fixStop("B", "Park"), 60)
+		q := fixStop("Q", "Museum")
+		x := rainDur(fixStop("X", "Museum"), 75)
+		pm := rainDur(fixStop("P", "Museum"), 180)
+		in := fixIn(FixRaining, 0, fixDay(museum, a, b, q, x, pm), fixDay())
+		in.NowMinute, in.WetHours = 9*60, rainWet(12, 13, 14, 17)
+		add("a later swap never puts an earlier swapped park back in the rain", in, func(t *testing.T, in FixInput, p FixPlan) {
+			require.Len(t, p.Steps, 2)
+			assert.Equal(t, "Swapped A and Q.", p.Steps[0].Line)
+			requireRainReplace(t, p.Steps[1], b)
+			assert.NotContains(t, fixTouched(p), pm.ID)
+		})
+	}
+	{
 		var stops []FixStop
 		var parks, museums []FixStop
 		for i := range 6 {
@@ -530,12 +581,32 @@ func rainReplay(t *testing.T, in FixInput, p FixPlan) []rainPlace {
 	return out
 }
 
-// rainStaysDry replays the plan and checks that no outdoor stop it swapped
-// is in a wet hour of today on the saved trip: its own times when timed,
-// DaySlots' estimate when not. A stop moved off today is not checked. The
-// wet hours are the forecast's with the hour of now and the next forced.
+// rainStaysDry replays the plan and checks, on the saved trip, that no
+// outdoor stop it swapped is in a wet hour of today, and that no OPEN
+// outdoor stop of today that was dry before the plan is wet after it.
+// Slots are a stop's own times when timed, DaySlots' estimate when not. A
+// stop moved off today is not checked. The wet hours are the forecast's
+// with the hour of now and the next forced.
 func rainStaysDry(t *testing.T, in FixInput, p FixPlan) {
 	t.Helper()
+	wet := make([]bool, 24)
+	copy(wet, in.WetHours)
+	for _, h := range []int{in.NowMinute / 60, in.NowMinute/60 + 1} {
+		if h < 24 {
+			wet[h] = true
+		}
+	}
+	rained := func(sl Slot) []int {
+		var out []int
+		for h := max(sl.Start/60, 0); h < 24 && h*60 < sl.End; h++ {
+			if wet[h] {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+	before := rainTestSlots(in, in.Days[in.Today].Stops)
+
 	tr := rainReplayTrip(t, in, p)
 	byID := map[uuid.UUID]FixStop{}
 	for _, s := range in.Days[in.Today].Stops {
@@ -547,24 +618,15 @@ func rainStaysDry(t *testing.T, in FixInput, p FixPlan) {
 		f.Start, f.Duration = s.StartMinute, s.DurationMinutes
 		today = append(today, f)
 	}
-	wet := make([]bool, 24)
-	copy(wet, in.WetHours)
-	for _, h := range []int{in.NowMinute / 60, in.NowMinute/60 + 1} {
-		if h < 24 {
-			wet[h] = true
+	after := rainTestSlots(in, today)
+
+	for _, s := range in.Days[in.Today].Stops {
+		sl, ok := before[s.ID]
+		if !ok || !IsOutdoor(s.Category) || len(rained(sl)) > 0 {
+			continue
 		}
-	}
-	slots := map[uuid.UUID]Slot{}
-	for _, sl := range DaySlots(today, in.DayStartMinute, in.NowMinute) {
-		slots[sl.StopID] = sl
-	}
-	for _, s := range today {
-		if s.Start != nil {
-			dur := int32(90)
-			if s.Duration != nil {
-				dur = *s.Duration
-			}
-			slots[s.ID] = Slot{StopID: s.ID, Start: int(*s.Start), End: int(*s.Start + dur)}
+		if now, ok := after[s.ID]; ok {
+			assert.Empty(t, rained(now), "%s was dry before the plan and is in the rain after it", s.Name)
 		}
 	}
 	for _, st := range p.Steps {
@@ -573,13 +635,36 @@ func rainStaysDry(t *testing.T, in FixInput, p FixPlan) {
 			if c.Kind != FixReordered || !IsOutdoor(s.Category) {
 				continue
 			}
-			sl, ok := slots[s.ID]
+			sl, ok := after[s.ID]
 			require.True(t, ok, "a swapped stop stays on today")
-			for h := sl.Start / 60; h < 24 && h*60 < sl.End; h++ {
-				assert.False(t, wet[h], "%s is in the rain at %d:00 after the plan", s.Name, h)
-			}
+			assert.Empty(t, rained(sl), "%s is in the rain after the plan", s.Name)
 		}
 	}
+}
+
+// rainTestSlots is when each OPEN stop happens: its own start and length
+// (90 when it has none) when timed, DaySlots' estimate when not.
+func rainTestSlots(in FixInput, stops []FixStop) map[uuid.UUID]Slot {
+	slots := map[uuid.UUID]Slot{}
+	for _, sl := range DaySlots(stops, in.DayStartMinute, in.NowMinute) {
+		slots[sl.StopID] = sl
+	}
+	for _, s := range stops {
+		if s.Open() && s.Start != nil {
+			dur := int32(90)
+			if s.Duration != nil {
+				dur = *s.Duration
+			}
+			slots[s.ID] = Slot{StopID: s.ID, Start: int(*s.Start), End: int(*s.Start + dur)}
+		}
+	}
+	return slots
+}
+
+// rainDur gives untimed s a length of its own.
+func rainDur(s FixStop, dur int32) FixStop {
+	s.Duration = &dur
+	return s
 }
 
 // rainReplayTrip is the trip after rainReplay's edits.

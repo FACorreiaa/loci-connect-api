@@ -25,17 +25,23 @@ const (
 // a swap with it would send the other stop to a time that has passed.
 //
 // Every step is tried on a copy first and taken only when, with it, the
-// day is consistent and every outdoor stop swapped so far is still out of
-// the rain: a later move or swap shifts untimed estimates, and could pull
-// a swapped stop back into a wet hour. A swap that fails this tries the
-// next partner; a move that fails it falls to the replacement.
+// day is consistent, every outdoor stop swapped so far is still out of the
+// rain, and so is every OPEN outdoor stop that was dry when the plan
+// started: a move or swap shifts untimed estimates, and could pull a park
+// the plan swapped, or one it left alone, into a wet hour. A swap that
+// fails this tries the next partner; a move that fails it falls to the
+// replacement.
 func planRain(in FixInput, w *workingDays) FixPlan {
 	wet := rainHours(in)
 	var order []uuid.UUID
+	var dry []uuid.UUID // OPEN outdoor stops of today out of the rain at the start
 	anyWet := false
 	for _, s := range w.days[w.today].Stops {
 		order = append(order, s.ID)
 		anyWet = anyWet || w.inRain(in, wet, s)
+		if s.Open() && IsOutdoor(s.Category) && !rainy(wet, w.rainSlot(in, s)) {
+			dry = append(dry, s.ID)
+		}
 	}
 	if !anyWet {
 		return FixPlan{Note: noRainNote}
@@ -43,7 +49,7 @@ func planRain(in FixInput, w *workingDays) FixPlan {
 
 	check := fixCheck(in)
 	partners := map[uuid.UUID]bool{}
-	var swapped []uuid.UUID // outdoor stops the plan swapped, still on today
+	keepDry := dry // dry, plus each outdoor stop the plan swapped
 	var steps []FixStep
 	for _, id := range order {
 		// The day as the earlier steps left it: a move or a swap can shift
@@ -53,13 +59,13 @@ func planRain(in FixInput, w *workingDays) FixPlan {
 			continue
 		}
 		accept := func(st FixStep, also uuid.UUID) bool {
-			return check(append(steps[:len(steps):len(steps)], st)) && w.staysDry(in, wet, st, append(swapped[:len(swapped):len(swapped)], also))
+			return check(append(steps[:len(steps):len(steps)], st)) && w.staysDry(in, wet, st, append(keepDry[:len(keepDry):len(keepDry)], also))
 		}
 		st, partner, ok := w.rainSwap(in, wet, s, partners, func(st FixStep) bool { return accept(st, s.ID) })
 		switch {
 		case ok:
 			partners[partner] = true
-			swapped = append(swapped, s.ID)
+			keepDry = append(keepDry, s.ID)
 		default:
 			if st, ok = w.moveStep(w.dryDays(in), s, in.hours(), in.TodayDate, false); !ok || !accept(st, uuid.Nil) {
 				st = replaceStep(s, true, nil)
@@ -168,7 +174,8 @@ func (w *workingDays) staysDry(in FixInput, wet []bool, st FixStep, ids []uuid.U
 // when s is and untimed when s is not, and is not already a partner. A
 // candidate is refused when, after the swap, either stop is known shut at
 // its new time, or accept refuses it (planRain's: a new overlap or order
-// break among timed stops, or s or a stop swapped earlier in a wet hour).
+// break among timed stops, or s, a stop swapped earlier or an outdoor stop
+// dry at the start in a wet hour).
 // It returns the step and the partner's id.
 func (w *workingDays) rainSwap(in FixInput, wet []bool, s FixStop, partners map[uuid.UUID]bool, accept func(FixStep) bool) (FixStep, uuid.UUID, bool) {
 	eval := in.hours()
