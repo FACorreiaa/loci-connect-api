@@ -559,3 +559,57 @@ func placeOptionToProto(o flights.PlaceOption) *tripv1.FlightPlaceOption {
 	}
 	return &tripv1.FlightPlaceOption{Iata: o.IATA, Name: o.Name, City: o.City, CountryCode: o.CountryCode, Kind: kind}
 }
+
+func fixReasonFromProto(r tripv1.FixReason) FixReason { return FixReason(r) }
+
+// FixChangesToProto maps a fix's changes. The enum values are the proto's.
+// Only from_start_minute is optional on the wire; the other minutes are plain
+// numbers, so an unset one is 0.
+func FixChangesToProto(cs []FixChange) []*tripv1.FixChange {
+	out := make([]*tripv1.FixChange, len(cs))
+	for i, c := range cs {
+		out[i] = &tripv1.FixChange{
+			Kind:                tripv1.FixChangeKind(c.Kind),
+			StopId:              uuidOrEmpty(c.StopID),
+			StopName:            c.StopName,
+			FromStartMinute:     c.FromStart,
+			ToStartMinute:       derefInt32(c.ToStart),
+			FromDurationMinutes: derefInt32(c.FromDuration),
+			ToDurationMinutes:   derefInt32(c.ToDuration),
+			ToDayId:             uuidOrEmpty(c.ToDayID),
+			ToDayNumber:         c.ToDayNumber,
+			NewStopId:           uuidOrEmpty(c.NewStopID),
+			NewStopName:         c.NewStopName,
+			HoursUnverified:     c.HoursUnverified,
+			Why:                 c.Why,
+		}
+	}
+	return out
+}
+
+// DayFinishToProto maps what finishing the day paid; nil in, nil out.
+func DayFinishToProto(f *DayFinish) *tripv1.DayFinish {
+	if f == nil {
+		return nil
+	}
+	return &tripv1.DayFinish{
+		PointsAwarded: int32(f.PointsAwarded), //nolint:gosec // points are small
+		DayFinished:   f.DayFinished,
+		TripFinished:  f.TripFinished,
+		Unlocked:      f.Unlocked,
+	}
+}
+
+func uuidOrEmpty(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
+}
+
+func derefInt32(p *int32) int32 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}

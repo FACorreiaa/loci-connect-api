@@ -95,6 +95,11 @@ type Handler struct {
 	// Unimplemented.
 	tracking TrackingRepository
 
+	// Optional, attached via WithDayFixer. Nil makes FixDay answer
+	// Unimplemented.
+	dayFixer DayFixer
+	limitErr func(error) *connect.Error
+
 	// now is the clock invites expire by. Nil is time.Now; tests set it.
 	now func() time.Time
 }
