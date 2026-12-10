@@ -84,13 +84,14 @@ func suggestMoves(days []Day, checks [][]Check, eval func(day int, s Stop) Check
 
 // shutAllDay reports a stop the map is sure does not open on its day.
 func shutAllDay(c Check) bool {
-	return c.Status == StatusChecked && c.Hours == HoursShutThatDay && !c.HolidayHoursUnknown
+	return KnownShut(c)
 }
 
-// openDay is the nearest other day s could move to.
-func openDay(days []Day, from int, s Stop, eval func(int, Stop) Check, usable func(Day) bool, today time.Time, taken [][]span) (int, Check, bool) {
-	order := make([]int, 0, len(days))
-	for k := range days {
+// nearestFirst lists the indexes of n days other than from, nearest first;
+// of two as near, the later one.
+func nearestFirst(n, from int) []int {
+	order := make([]int, 0, n)
+	for k := 0; k < n; k++ {
 		if k != from {
 			order = append(order, k)
 		}
@@ -102,6 +103,12 @@ func openDay(days []Day, from int, s Stop, eval func(int, Stop) Check, usable fu
 		}
 		return order[a] > order[b]
 	})
+	return order
+}
+
+// openDay is the nearest other day s could move to.
+func openDay(days []Day, from int, s Stop, eval func(int, Stop) Check, usable func(Day) bool, today time.Time, taken [][]span) (int, Check, bool) {
+	order := nearestFirst(len(days), from)
 	sp, timed := spanOf(s)
 	for _, k := range order {
 		d := days[k]
@@ -109,10 +116,7 @@ func openDay(days []Day, from int, s Stop, eval func(int, Stop) Check, usable fu
 			continue
 		}
 		on := eval(k, s)
-		if on.Status != StatusChecked || on.Holiday != "" || on.HolidayHoursUnknown {
-			continue
-		}
-		if timed && on.Hours != HoursOpen || !timed && on.Hours != HoursOpenThatDay {
+		if !KnownOpen(on, timed) {
 			continue
 		}
 		if timed && overlaps(sp, taken[k]) {
