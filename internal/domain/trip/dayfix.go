@@ -135,7 +135,10 @@ type FixPlan struct {
 	Steps   []FixStep
 	Kept    []string // names of stops left as they are, for the summary
 	Dropped []string // step lines the 4-change cap left out
-	Note    string   // the sentence for a plan with no steps
+	// Note is the sentence for a plan with no steps. Raining also sets it on
+	// a plan whose steps are all replacements, for when none is found and
+	// nothing is applied; the orchestrator must keep it.
+	Note string
 }
 
 // maxFixSteps is the cap on one fix: what the traveller has to absorb.
