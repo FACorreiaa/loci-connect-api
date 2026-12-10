@@ -54,6 +54,11 @@ const (
 	dryFrom, dryUntil = 9, 20
 
 	noDayTodayNote = "This trip has no day today."
+	// sentToOwnerNote answers a co-planner's fix: a card went to the owner.
+	sentToOwnerNote = "Sent to the trip's planner."
+	// whichStopNote is trip's own answer to a "closed" that names no stop
+	// of today's, repeated here as it is unexported there.
+	whichStopNote = "Which stop is closed?"
 	// nothingNowNote answers a fix whose every change the save undid (a tick
 	// beat its only skip) when the plan has no sentence of its own.
 	nothingNowNote = "Nothing to change now."
@@ -139,17 +144,95 @@ func (s *Service) fixDay(ctx context.Context, req trip.DayFixRequest) (*trip.Day
 }
 
 // FixTurn answers a typed or dictated fix: FixDay for the owner, a fix_day
-// card for a co-planner (Task 15), as an EditResult with Fix set.
+// card for a co-planner (decision 4), as an EditResult with Fix set.
 func (s *Service) FixTurn(ctx context.Context, req trip.DayFixRequest) (*EditResult, error) {
-	// TODO(Task 15): a caller on the trip who may edit but is not its owner
-	// gets a fix_day card for the owner (proposeFix). Until then (ruling R4)
-	// a non-owner gets what FixDay answers: trip.ErrNotFound, as its load
-	// is owner-scoped.
 	res, err := s.FixDay(ctx, req)
+	if errors.Is(err, trip.ErrNotFound) && s.together() {
+		// FixDay's load is owner-scoped: someone else on the trip suggests.
+		return s.fixTurnSuggest(ctx, req)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return FixEdit(res, req.TripID), nil
+}
+
+// fixTurnSuggest is FixTurn for a caller who is on the trip and may edit it
+// but does not own it: a fix_day card for the owner on the request's day
+// (else the trip's day today). A viewer, or anyone not on the trip, gets
+// trip.ErrNotFound. The request's position is not read.
+func (s *Service) fixTurnSuggest(ctx context.Context, req trip.DayFixRequest) (*EditResult, error) {
+	t, owner, err := s.proposer(ctx, req.UserID, req.TripID)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil || owner {
+		return nil, trip.ErrNotFound
+	}
+	var today int
+	if req.DayID == uuid.Nil {
+		today = s.dayToday(ctx, t, req.UserID)
+	} else if today = dayIndexOf(t, req.DayID); today < 0 {
+		return nil, trip.ErrDayNotFound
+	}
+	stop := uuid.Nil
+	if req.Reason == trip.FixClosed && today >= 0 {
+		day := &t.Days[today]
+		switch {
+		case req.StopID != uuid.Nil:
+			if dayHolds(day, req.StopID) {
+				stop = req.StopID
+			}
+		default:
+			stop = namedToday(day, req.Message)
+		}
+	}
+	return s.suggestFix(ctx, req.UserID, t, req.Reason, today, stop)
+}
+
+// suggestFix is a co-planner's fix on t: a fix_day card for the owner on
+// t.Days[today] (proposeFix, SourceChat), never a change, nothing spent. No
+// day today (-1) answers so, and a closed with no stop surely on today asks
+// which, as the owner's fix would; neither makes a card.
+func (s *Service) suggestFix(ctx context.Context, userID uuid.UUID, t *trip.Trip, reason trip.FixReason, today int, stop uuid.UUID) (*EditResult, error) {
+	res := &EditResult{TripID: t.ID, PriorVersion: t.Version, AppliedVersion: t.Version, Fix: true}
+	switch {
+	case today < 0:
+		res.NothingToDo, res.Summary = true, noDayTodayNote
+		return res, nil
+	case reason == trip.FixClosed && stop == uuid.Nil:
+		res.NothingToDo, res.Summary = true, whichStopNote
+		return res, nil
+	}
+	a := Action{Kind: KindFixDay, Reason: fixReasonName(reason), DayID: t.Days[today].ID.String()}
+	if reason == trip.FixClosed {
+		a.StopID = stop.String()
+	}
+	p, err := s.proposeFix(ctx, userID, t, a, SourceChat, t.Version)
+	if err != nil {
+		return nil, err
+	}
+	res.AwaitsOwner, res.Summary, res.Proposals = true, sentToOwnerNote, []Proposal{*p}
+	return res, nil
+}
+
+// namedToday is the one stop of d the message names (closedStop's first
+// rule); Nil for none or several.
+func namedToday(d *trip.TripDay, message string) uuid.UUID {
+	msg := FoldName(message)
+	if msg == "" {
+		return uuid.Nil
+	}
+	found, n := uuid.Nil, 0
+	for _, st := range d.Stops {
+		if name := FoldName(st.Name); name != "" && holdsWords(msg, name) {
+			found, n = st.ID, n+1
+		}
+	}
+	if n != 1 {
+		return uuid.Nil
+	}
+	return found
 }
 
 // editFix is Edit's hand-off of an extracted fix_day on t, under Edit's own
@@ -157,12 +240,21 @@ func (s *Service) FixTurn(ctx context.Context, req trip.DayFixRequest) (*EditRes
 // and refunds it itself when it writes nothing or fails. today is the
 // index of t's day dated today, -1 when none was found: a stop the
 // extractor named counts only when it is surely one of that day's.
+//
+// A co-planner's fix is the fix_day card FixTurn makes (suggestFix): it
+// spends nothing, and Edit's claim records the card so a re-send replays it.
 func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, a Action, today int) (*EditResult, error) {
 	if !owner {
-		// TODO(Task 15): a co-planner's fix is a fix_day card for the owner,
-		// as FixTurn's. Until then (ruling R4) it is FixDay's answer for a
-		// non-owner, and nothing is spent or written.
-		return nil, trip.ErrNotFound
+		stop := uuid.Nil
+		if fixReasons[a.Reason] == trip.FixClosed && today >= 0 {
+			day := &t.Days[today]
+			if a.StopName == "" {
+				stop = namedToday(day, req.Message)
+			} else if st, unsure := editStop(t, day, a.StopName); st != nil && !unsure && dayHolds(day, st.ID) {
+				stop = st.ID
+			}
+		}
+		return s.suggestFix(ctx, req.UserID, t, fixReasons[a.Reason], today, stop)
 	}
 	fr := trip.DayFixRequest{
 		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message,

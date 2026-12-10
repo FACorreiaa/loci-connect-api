@@ -60,8 +60,8 @@ var statuses = map[Status]chatv1.ProposalStatus{
 	StatusDismissed: chatv1.ProposalStatus_PROPOSAL_STATUS_DISMISSED,
 }
 
-// ActionFromProto is the stop edit a member suggests from the editor. Other
-// kinds come only from chat, so they are refused here.
+// ActionFromProto is the stop edit, or the fix of today, a member suggests
+// from the editor. Other kinds come only from chat, so they are refused here.
 func ActionFromProto(a *chatv1.TripAction) (Action, error) {
 	stop := func(ps *tripv1.TripStop) *trip.TripStop {
 		s := trip.StopFromProto(ps)
@@ -79,8 +79,14 @@ func ActionFromProto(a *chatv1.TripAction) (Action, error) {
 			Kind: KindMoveStop, StopID: k.MoveStop.GetStopId(),
 			ToDayID: k.MoveStop.GetToDayId(), ToIndex: int(k.MoveStop.GetToIndex()),
 		}, nil
+	case *chatv1.TripAction_FixDay:
+		reason := fixReasonName(trip.FixReason(k.FixDay.GetReason()))
+		if reason == "" {
+			return Action{}, bad("unknown fix reason %d", k.FixDay.GetReason())
+		}
+		return Action{Kind: KindFixDay, Reason: reason, DayID: k.FixDay.GetDayId(), StopID: k.FixDay.GetStopId()}, nil
 	}
-	return Action{}, bad("only stop edits can be suggested from the trip")
+	return Action{}, bad("only stop edits and fixes can be suggested from the trip")
 }
 
 func stopToProto(s *trip.TripStop) *tripv1.TripStop {
@@ -140,6 +146,10 @@ func actionToProto(a Action) *chatv1.TripAction {
 	case KindMoveStop:
 		return &chatv1.TripAction{Kind: &chatv1.TripAction_MoveStop{MoveStop: &chatv1.MoveStopAction{
 			StopId: a.StopID, ToDayId: a.ToDayID, ToIndex: int32(a.ToIndex),
+		}}}
+	case KindFixDay:
+		return &chatv1.TripAction{Kind: &chatv1.TripAction_FixDay{FixDay: &chatv1.FixDayAction{
+			Reason: tripv1.FixReason(fixReasons[a.Reason]), DayId: a.DayID, StopId: a.StopID,
 		}}}
 	}
 	return &chatv1.TripAction{}

@@ -2,6 +2,7 @@ package tripaction
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -396,22 +397,75 @@ func TestEditOffersNoFixWithTheFlagOff(t *testing.T) {
 	require.True(t, res.Empty())
 }
 
-// R4: until Task 15's card, a co-planner's extracted fix is FixDay's answer
-// for a non-owner, and nothing is spent or written.
-func TestEditFixByACoPlannerWritesNothing(t *testing.T) {
-	f := newFixFixture(t, threeStops())
-	co := uuid.New()
-	f.svc.d.Members = &fakeMembers{trips: f.trips, roles: map[uuid.UUID]trip.Role{co: trip.RoleCoPlanner}}
-	f.svc.d.Board = &memBoard{
-		memStore:  &memStore{byID: map[uuid.UUID]*Proposal{}},
-		reactions: map[uuid.UUID]map[uuid.UUID]int{}, appliedBy: map[uuid.UUID]uuid.UUID{},
+// Decision 4 on the Edit path: a co-planner's extracted fix_day is the same
+// fix_day card FixTurn makes, not an error. It spends nothing and writes
+// nothing; the turn's claim records the card, so a re-send replays it.
+func TestEditFixByACoPlannerIsACard(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	b := g.trips.t.Days[0].Stops[1].ID
+	g.svc.d.Meter = failMeter{t}
+	g.svc.d.LLM = &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"closed","stop_name":"B"}]}`}}
+	lat, lon := 38.7, -9.14
+	req := EditRequest{
+		UserID: g.co, TripID: g.tid, Message: "ugh, today is too much", RequestID: "e1",
+		EditMode: true, AutoApply: true, Lat: &lat, Lon: &lon,
 	}
-	f.svc.d.Meter = failMeter{t}
 
-	_, err := f.editFix(t, co, `{"actions":[{"kind":"fix_day","reason":"cut_one"}]}`)
-	require.ErrorIs(t, err, trip.ErrNotFound)
-	require.Empty(t, f.plans.edits)
-	require.Equal(t, 1, f.log.releases)
+	res, err := g.svc.Edit(context.Background(), req)
+
+	require.NoError(t, err)
+	require.True(t, res.Fix)
+	require.True(t, res.AwaitsOwner)
+	require.False(t, res.NothingToDo)
+	require.Equal(t, "Sent to the trip's planner.", res.Summary)
+	require.Nil(t, res.Trip)
+	require.Equal(t, res.PriorVersion, res.AppliedVersion)
+	require.Len(t, res.Proposals, 1)
+	p := res.Proposals[0]
+	require.Equal(t, KindFixDay, p.Action.Kind)
+	require.Equal(t, Action{Kind: KindFixDay, Reason: "closed", DayID: g.days[0].String(), StopID: b.String()}, p.Action)
+	require.Equal(t, "Fix today: B is closed.", p.Summary)
+	require.Equal(t, SourceChat, p.Source)
+	require.Equal(t, g.co, p.UserID)
+	require.NotNil(t, g.board.byID[p.ID])
+	raw, err := json.Marshal(g.board.byID[p.ID])
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "38.7", "a position never reaches a card")
+	require.NotContains(t, string(raw), "-9.14")
+	require.Empty(t, g.plans.edits)
+	require.Len(t, g.notify.sent, 1)
+	require.Equal(t, []uuid.UUID{g.uid}, g.notify.sent[0].to)
+
+	rec := g.log.rows[g.co.String()+"e1"]
+	require.NotNil(t, rec)
+	require.Equal(t, []uuid.UUID{p.ID}, rec.ProposalIDs)
+
+	again, err := g.svc.Edit(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, again.Replayed)
+	require.Len(t, again.Proposals, 1, "a re-send replays the card")
+	require.Equal(t, p.ID, again.Proposals[0].ID)
+	require.Len(t, g.board.byID, 1, "and stores no second one")
+	require.Len(t, g.notify.sent, 1)
+}
+
+func TestEditFixByACoPlannerNamingNoStopTodayAsks(t *testing.T) {
+	g := newFixTogether(t, threeStops(), []trip.TripStop{plain("D")})
+	g.svc.d.Meter = failMeter{t}
+	g.svc.d.LLM = &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"closed","stop_name":"D"}]}`}}
+
+	res, err := g.svc.Edit(context.Background(), EditRequest{
+		UserID: g.co, TripID: g.tid, Message: "ugh, today is too much", RequestID: "e1", EditMode: true, AutoApply: true,
+	})
+
+	require.NoError(t, err)
+	require.True(t, res.Fix)
+	require.True(t, res.NothingToDo)
+	require.Equal(t, "Which stop is closed?", res.Summary)
+	require.Empty(t, res.Proposals)
+	require.Empty(t, g.board.byID)
+	require.Empty(t, g.notify.sent)
+	require.Equal(t, 1, g.log.releases)
 }
 
 func TestFixTurn(t *testing.T) {
@@ -425,7 +479,7 @@ func TestFixTurn(t *testing.T) {
 	require.Equal(t, 1, f.meter.spends[UnitEdit])
 
 	_, err = f.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: uuid.New(), TripID: f.tid, Reason: trip.FixCutOne})
-	require.ErrorIs(t, err, trip.ErrNotFound, "R4: a non-owner gets what FixDay answers")
+	require.ErrorIs(t, err, trip.ErrNotFound, "someone not on the trip does not find it")
 }
 
 // failGen fails the test if the model is asked.

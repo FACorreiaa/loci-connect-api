@@ -80,6 +80,7 @@ func TestTripActionErrorCodes(t *testing.T) {
 		tripaction.ErrInvalid:     connect.CodeInvalidArgument,
 		tripaction.ErrForbidden:   connect.CodePermissionDenied,
 		tripaction.ErrTogetherOff: connect.CodeUnimplemented,
+		trip.ErrFixOff:            connect.CodeUnimplemented,
 	} {
 		h := (&ChatHandler{}).WithTripActions(fakeTripActions{err: err})
 		_, got := h.ApplyTripAction(signedIn(), connect.NewRequest(&chatv1.ApplyTripActionRequest{ProposalId: uuid.NewString()}))

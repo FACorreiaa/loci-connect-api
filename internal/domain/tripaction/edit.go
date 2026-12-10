@@ -154,7 +154,8 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	}
 	if actions[0].Kind == KindFixDay {
 		// vetActions keeps a fix alone. The fix spends (and refunds) the
-		// turn's one unit itself; this turn's claim records the outcome.
+		// turn's one unit itself; this turn's claim records the outcome,
+		// and a co-planner's card with it.
 		fixed, err := s.editFix(ctx, req, t, owner, actions[0], today)
 		switch {
 		case err != nil:
@@ -163,7 +164,7 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 		case fixed.NothingToDo:
 			release()
 		default:
-			s.finish(bg, req, fixed, nil)
+			s.finish(bg, req, fixed, fixed.Proposals)
 		}
 		return fixed, nil
 	}

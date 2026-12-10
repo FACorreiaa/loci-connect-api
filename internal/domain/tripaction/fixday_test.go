@@ -1146,3 +1146,66 @@ func whys(cs []trip.FixChange) []string {
 	}
 	return out
 }
+
+// Decision 4: a co-planner's typed fix is a fix_day card for the owner.
+func TestFixTurnFromACoPlannerSuggests(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	g.svc.d.Meter = failMeter{t}
+	lat, lon := 38.7, -9.14
+
+	res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{
+		UserID: g.co, TripID: g.tid, Reason: trip.FixCutOne, Message: "cut one", Lat: &lat, Lon: &lon,
+	})
+
+	require.NoError(t, err)
+	require.True(t, res.Fix)
+	require.True(t, res.AwaitsOwner)
+	require.Equal(t, "Sent to the trip's planner.", res.Summary)
+	require.Nil(t, res.Trip, "no write")
+	require.Equal(t, int64(3), res.PriorVersion)
+	require.Equal(t, int64(3), res.AppliedVersion)
+	require.Len(t, res.Proposals, 1)
+	p := res.Proposals[0]
+	require.Equal(t, Action{Kind: KindFixDay, Reason: "cut_one", DayID: g.days[0].String()}, p.Action)
+	require.Equal(t, "Fix today: cut one stop.", p.Summary)
+	require.Equal(t, SourceChat, p.Source)
+	require.Equal(t, StatusPending, g.board.byID[p.ID].Status)
+	require.Empty(t, g.plans.edits, "no write")
+	require.Len(t, g.notify.sent, 1, "the owner hears once")
+	require.Equal(t, []uuid.UUID{g.uid}, g.notify.sent[0].to)
+	require.Equal(t, "Ana suggested: Fix today: cut one stop.", g.notify.sent[0].body)
+
+	t.Run("closed names the stop from the message", func(t *testing.T) {
+		b := g.trips.t.Days[0].Stops[1].ID
+		res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{
+			UserID: g.co, TripID: g.tid, Reason: trip.FixClosed, Message: "b is closed",
+		})
+		require.NoError(t, err)
+		require.Len(t, res.Proposals, 1)
+		require.Equal(t, b.String(), res.Proposals[0].Action.StopID)
+		require.Equal(t, "Fix today: B is closed.", res.Proposals[0].Summary)
+	})
+	t.Run("closed naming nothing asks", func(t *testing.T) {
+		before := len(g.board.byID)
+		res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{
+			UserID: g.co, TripID: g.tid, Reason: trip.FixClosed, Message: "it's closed", Lat: &lat, Lon: &lon,
+		})
+		require.NoError(t, err)
+		require.True(t, res.NothingToDo)
+		require.Equal(t, "Which stop is closed?", res.Summary)
+		require.Empty(t, res.Proposals)
+		require.Len(t, g.board.byID, before)
+	})
+	t.Run("a viewer", func(t *testing.T) {
+		before := len(g.board.byID)
+		_, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: g.viewer, TripID: g.tid, Reason: trip.FixCutOne})
+		require.ErrorIs(t, err, trip.ErrNotFound)
+		require.Len(t, g.board.byID, before)
+	})
+	t.Run("flag off", func(t *testing.T) {
+		g.svc.d.Fix.Enabled = false
+		defer func() { g.svc.d.Fix.Enabled = true }()
+		_, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: g.co, TripID: g.tid, Reason: trip.FixCutOne})
+		require.ErrorIs(t, err, trip.ErrFixOff)
+	})
+}

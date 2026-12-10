@@ -523,6 +523,13 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 	if err != nil {
 		return nil, nil, err
 	}
+	if p.Action.Kind == KindFixDay {
+		// A fix is the owner's to run and to pay for, whoever else may apply
+		// cards. Refused before the claim, so the card stays pending.
+		if err := s.ownsTrip(ctx, userID, p.TripID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if p.Status != StatusPending {
 		return nil, nil, ErrNotPending
 	}
@@ -556,7 +563,7 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 		refund()
 		return nil, nil, err
 	}
-	t, err := s.apply(ctx, userID, p, opt, baseVersion)
+	t, said, err := s.apply(ctx, userID, p, opt, baseVersion)
 	if err != nil {
 		refund()
 		// The likeliest failure is the context itself (the client left, or
@@ -569,9 +576,26 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 		}
 		return nil, nil, err
 	}
-	msg := s.confirm(ctx, p, opt)
+	msg := s.confirm(ctx, p, opt, said)
 	s.applied(ctx, userID, p, t, msg.Content)
 	return t, msg, nil
+}
+
+// ownsTrip is nil when userID owns tripID, else ErrForbidden. Without
+// planning together, applicable only ever hands the caller their own card,
+// on a trip they own.
+func (s *Service) ownsTrip(ctx context.Context, userID, tripID uuid.UUID) error {
+	if !s.together() {
+		return nil
+	}
+	_, role, err := s.d.Members.Resolve(ctx, userID, tripID)
+	if err != nil {
+		return err
+	}
+	if role != trip.RoleOwner {
+		return ErrForbidden
+	}
+	return nil
 }
 
 // ApplyCurrent applies a proposal against the trip as it is now. It is for
@@ -637,7 +661,48 @@ func pick(p *Proposal, option *int) (*Option, error) {
 	}
 }
 
-func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt *Option, base int64) (*trip.Trip, error) {
+// apply makes p's change at base. said is what the change itself reported,
+// for the confirmation: set only for a fix, whose summary is known only once
+// it has run.
+func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt *Option, base int64) (t *trip.Trip, said string, err error) {
+	if p.Action.Kind == KindFixDay {
+		return s.applyFix(ctx, userID, p, base)
+	}
+	t, err = s.applyChange(ctx, userID, p, opt, base)
+	return t, "", err
+}
+
+// applyFix runs a fix_day card as the owner's fix (Apply has checked the
+// owner), planned at that moment against the day as it is: the card's
+// reason, day and stop, BaseVersion base, no position and no request id.
+// FixDay spends the owner's one edit unit and refunds it when the fix writes
+// nothing or fails. Nothing to do is not a failure: it returns the unchanged
+// trip, and the card closes as applied.
+func (s *Service) applyFix(ctx context.Context, userID uuid.UUID, p *Proposal, base int64) (*trip.Trip, string, error) {
+	a := p.Action
+	reason, ok := fixReasons[a.Reason]
+	if !ok {
+		return nil, "", fmt.Errorf("%w: fix reason %q", trip.ErrInvalidEdit, a.Reason)
+	}
+	dayID, err := uuid.Parse(a.DayID)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: day id %q", trip.ErrInvalidEdit, a.DayID)
+	}
+	req := trip.DayFixRequest{UserID: userID, TripID: p.TripID, DayID: dayID, Reason: reason, BaseVersion: base}
+	if a.StopID != "" {
+		if req.StopID, err = uuid.Parse(a.StopID); err != nil {
+			return nil, "", fmt.Errorf("%w: stop id %q", trip.ErrInvalidEdit, a.StopID)
+		}
+	}
+	res, err := s.FixDay(ctx, req)
+	if err != nil {
+		return nil, "", err
+	}
+	return res.Trip, res.Summary, nil
+}
+
+// applyChange makes any change but a fix.
+func (s *Service) applyChange(ctx context.Context, userID uuid.UUID, p *Proposal, opt *Option, base int64) (*trip.Trip, error) {
 	a := p.Action
 	switch a.Kind {
 	case KindSetDates:
@@ -736,9 +801,9 @@ func parentSession(t *trip.Trip, p *Proposal) uuid.UUID {
 }
 
 // confirm builds the thread message for an applied proposal and posts it
-// when the proposal came from a thread. Posting is best effort: the trip has
-// already changed.
-func (s *Service) confirm(ctx context.Context, p *Proposal, opt *Option) *locitypes.ConversationMessage {
+// when the proposal came from a thread. said is what the change reported
+// (apply). Posting is best effort: the trip has already changed.
+func (s *Service) confirm(ctx context.Context, p *Proposal, opt *Option, said string) *locitypes.ConversationMessage {
 	var text string
 	switch p.Action.Kind {
 	case KindSetDates:
@@ -753,6 +818,10 @@ func (s *Service) confirm(ctx context.Context, p *Proposal, opt *Option) *locity
 		text = fmt.Sprintf("Itinerary re-planned as %d days.", p.Action.Days)
 	case KindAddStop, KindRemoveStop, KindReplaceStop, KindMoveStop:
 		text = p.Summary
+	case KindFixDay:
+		// The fix's own summary ("Skipped B.", or why there was nothing to
+		// do), not the card's line: the plan was made at confirm.
+		text = said
 	}
 	msg := locitypes.ConversationMessage{
 		ID: uuid.New(), Role: locitypes.RoleAssistant, Content: text, MessageType: locitypes.TypeResponse,

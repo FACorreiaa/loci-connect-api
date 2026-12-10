@@ -2,6 +2,7 @@ package tripaction
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"testing"
 	"time"
@@ -490,4 +491,217 @@ func TestProposeActions_NothingLeftAfterVettingIsNoProposals(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got)
 	require.Empty(t, g.notify.sent)
+}
+
+// --- a co-planner's fix (decision 4) ---
+
+// fixTogether is fixFixture's Lisbon trip planned together: co is a
+// co-planner, viewer a viewer, and cards are stored on board.
+type fixTogether struct {
+	*fixFixture
+	board      *memBoard
+	members    *fakeMembers
+	notify     *fakeNotify
+	co, viewer uuid.UUID
+}
+
+func newFixTogether(t *testing.T, days ...[]trip.TripStop) *fixTogether {
+	t.Helper()
+	f := newFixFixture(t, days...)
+	store := &memStore{byID: map[uuid.UUID]*Proposal{}}
+	g := &fixTogether{
+		fixFixture: f, notify: &fakeNotify{}, co: uuid.New(), viewer: uuid.New(),
+		board: &memBoard{memStore: store, reactions: map[uuid.UUID]map[uuid.UUID]int{}, appliedBy: map[uuid.UUID]uuid.UUID{}},
+	}
+	g.members = &fakeMembers{trips: f.trips, roles: map[uuid.UUID]trip.Role{g.co: trip.RoleCoPlanner, g.viewer: trip.RoleViewer}}
+	d := f.svc.d
+	d.Store, d.Members, d.Board, d.Notify, d.Analytics = store, g.members, g.board, g.notify, &fakeAnalytics{}
+	f.svc = NewService(d)
+	return g
+}
+
+// fixCard is a fix_day on the trip's day i, naming stop (closed) when set.
+func (g *fixTogether) fixCard(i int, reason string, stop uuid.UUID) Action {
+	a := Action{Kind: KindFixDay, Reason: reason, DayID: g.days[i].String()}
+	if stop != uuid.Nil {
+		a.StopID = stop.String()
+	}
+	return a
+}
+
+func (g *fixTogether) propose(t *testing.T, a Action) *View {
+	t.Helper()
+	v, err := g.svc.ProposeEdit(context.Background(), g.co, g.tid, a, g.trips.t.Version)
+	require.NoError(t, err)
+	return v
+}
+
+func TestProposeFixStoresACardThatExpiresAtLocalMidnight(t *testing.T) {
+	for _, c := range []struct {
+		zone      string
+		now, date time.Time
+		want      [3]int // the local midnight it expires at
+	}{
+		{"Europe/Lisbon", time.Date(2026, 12, 9, 21, 0, 0, 0, time.UTC), time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), [3]int{2026, 12, 10}},
+		// 00:30 on the 10th in Tokyo while it is still the 9th in UTC.
+		{"Asia/Tokyo", time.Date(2026, 12, 9, 15, 30, 0, 0, time.UTC), time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), [3]int{2026, 12, 11}},
+		// 23:00 on the 9th in Honolulu while it is already the 10th in UTC.
+		{"Pacific/Honolulu", time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), [3]int{2026, 12, 10}},
+	} {
+		t.Run(c.zone, func(t *testing.T) {
+			g := newFixTogether(t, threeStops())
+			g.now = c.now
+			g.trips.t.Days[0].Date = &c.date
+			g.store.zones[g.city] = c.zone
+			b := g.trips.t.Days[0].Stops[1]
+			a := g.fixCard(0, "closed", b.ID)
+			// Whatever else rides on the action is not stored.
+			a.StopName, a.PlaceQuery, a.Stop, a.Day = "Somewhere else", "a bar", &trip.TripStop{Name: "X"}, 2
+
+			v := g.propose(t, a)
+
+			loc, err := time.LoadLocation(c.zone)
+			require.NoError(t, err)
+			want := time.Date(c.want[0], time.Month(c.want[1]), c.want[2], 0, 0, 0, 0, loc)
+			require.True(t, v.ExpiresAt.Equal(want), "expires %s, want %s", v.ExpiresAt, want)
+			require.Equal(t, "Fix today: B is closed.", v.Summary)
+			require.Equal(t, SourceEditor, v.Source)
+			require.Equal(t, StatusPending, v.Status)
+
+			stored := g.board.byID[v.ID]
+			require.NotNil(t, stored)
+			raw, err := json.Marshal(stored.Action)
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(raw, &fields))
+			require.Equal(t, map[string]any{
+				"kind": "fix_day", "reason": "closed", "day_id": g.days[0].String(), "stop_id": b.ID.String(),
+			}, fields)
+			require.NotContains(t, string(raw), "lat")
+
+			require.Len(t, g.notify.sent, 1)
+			require.Equal(t, []uuid.UUID{g.uid}, g.notify.sent[0].to)
+			require.Equal(t, "Ana suggested: Fix today: B is closed.", g.notify.sent[0].body)
+			require.Empty(t, g.plans.edits, "a card changes nothing")
+			require.Zero(t, g.meter.spends[UnitEdit], "and costs nothing")
+		})
+	}
+}
+
+func TestProposeFixSummaries(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	for reason, want := range map[string]string{
+		"running_late": "Fix today: running late.",
+		"raining":      "Fix today: it's raining.",
+		"cut_one":      "Fix today: cut one stop.",
+	} {
+		v := g.propose(t, g.fixCard(0, reason, uuid.Nil))
+		require.Equal(t, want, v.Summary)
+	}
+}
+
+func TestProposeFixRefusesAnotherDay(t *testing.T) {
+	g := newFixTogether(t, threeStops(), threeStops())
+	ctx := context.Background()
+	tomorrow := g.trips.t.Days[1].Stops[0].ID
+
+	for name, a := range map[string]Action{
+		"tomorrow":              g.fixCard(1, "cut_one", uuid.Nil),
+		"a stop on another day": g.fixCard(0, "closed", tomorrow),
+		"closed names no stop":  g.fixCard(0, "closed", uuid.Nil),
+		"a day not on the trip": {Kind: KindFixDay, Reason: "cut_one", DayID: uuid.NewString()},
+		"an unknown reason":     g.fixCard(0, "bored", uuid.Nil),
+		"a stop with a bad id":  {Kind: KindFixDay, Reason: "closed", DayID: g.days[0].String(), StopID: "nope"},
+	} {
+		_, err := g.svc.ProposeEdit(ctx, g.co, g.tid, a, 3)
+		require.ErrorIs(t, err, ErrInvalid, name)
+	}
+	_, err := g.svc.ProposeEdit(ctx, g.co, g.tid, g.fixCard(1, "cut_one", uuid.Nil), 3)
+	require.ErrorContains(t, err, "fixes are for today only")
+
+	_, err = g.svc.ProposeEdit(ctx, g.viewer, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3)
+	require.ErrorIs(t, err, ErrForbidden, "a viewer suggests nothing")
+
+	require.Empty(t, g.board.byID)
+	require.Empty(t, g.notify.sent)
+}
+
+func TestProposeFixIsOffWithTheFlag(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	g.svc.d.Fix.Enabled = false
+
+	_, err := g.svc.ProposeEdit(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3)
+
+	require.ErrorIs(t, err, trip.ErrFixOff)
+	require.Empty(t, g.board.byID)
+	require.Empty(t, g.notify.sent)
+}
+
+func TestConfirmFixRunsAgainstTheCurrentDay(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	b, c := g.trips.t.Days[0].Stops[1].ID, g.trips.t.Days[0].Stops[2].ID
+	v := g.propose(t, g.fixCard(0, "cut_one", uuid.Nil))
+	require.Zero(t, g.meter.spends[UnitEdit], "proposing spends nothing")
+
+	// After the card, C is ticked done (a tick does not move the version).
+	g.trips.t.Days[0].Stops[2].Status = trip.StopStatusDone
+
+	tr, msg, err := g.svc.Apply(context.Background(), g.uid, v.ID, nil, 3)
+
+	require.NoError(t, err)
+	require.Len(t, g.plans.edits, 1, "one write")
+	call := g.plans.edits[0]
+	require.Equal(t, int64(3), call.base)
+	require.Equal(t, g.uid, call.meta.ActorID, "the owner's fix")
+	require.Equal(t, trip.FixSource, call.meta.Source)
+	require.Equal(t, 1, g.meter.spends[UnitEdit], "one unit, at confirm")
+	require.Zero(t, g.meter.refunds[UnitEdit])
+	require.Equal(t, trip.StopStatusSkipped, savedStop(tr, b).Status, "planned on the day as it is now")
+	require.Equal(t, trip.StopStatusDone, savedStop(tr, c).Status)
+	require.Equal(t, int64(4), tr.Version)
+	require.Equal(t, "Skipped B.", msg.Content, "the confirmation is the fix's summary")
+	require.Equal(t, StatusApplied, g.board.byID[v.ID].Status)
+	require.Equal(t, g.uid, g.board.appliedBy[v.ID])
+}
+
+func TestConfirmFixWithNothingToDoClosesTheCard(t *testing.T) {
+	g := newFixTogether(t, []trip.TripStop{timedStop(plain("A"), 600, 60), timedStop(plain("B"), 720, 60)})
+	v := g.propose(t, g.fixCard(0, "running_late", uuid.Nil))
+
+	tr, msg, err := g.svc.Apply(context.Background(), g.uid, v.ID, nil, 3)
+
+	require.NoError(t, err)
+	require.NotNil(t, tr)
+	require.Equal(t, int64(3), tr.Version, "the trip unchanged")
+	require.Empty(t, g.plans.edits)
+	require.Zero(t, g.meter.spends[UnitEdit]-g.meter.refunds[UnitEdit], "a no-op is free")
+	require.Equal(t, "You're on time. Nothing to fix.", msg.Content)
+	require.Equal(t, StatusApplied, g.board.byID[v.ID].Status, "the card is closed")
+}
+
+func TestConfirmFixIsTheOwnersOnly(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	g.members.mayApply = true
+	v := g.propose(t, g.fixCard(0, "cut_one", uuid.Nil))
+
+	_, _, err := g.svc.Apply(context.Background(), g.co, v.ID, nil, 3)
+	require.ErrorIs(t, err, ErrForbidden)
+	_, _, err = g.svc.ApplyCurrent(context.Background(), g.co, v.ID, nil)
+	require.ErrorIs(t, err, ErrForbidden)
+
+	require.Equal(t, StatusPending, g.board.byID[v.ID].Status, "the card stays pending")
+	require.Empty(t, g.plans.edits)
+	require.Zero(t, g.meter.spends[UnitEdit])
+}
+
+func TestExpiredFixCardIsRefused(t *testing.T) {
+	g := newFixTogether(t, threeStops(), threeStops())
+	v := g.propose(t, g.fixCard(0, "cut_one", uuid.Nil))
+	g.now = time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) // midnight in Lisbon
+
+	_, _, err := g.svc.Apply(context.Background(), g.uid, v.ID, nil, 3)
+
+	require.ErrorIs(t, err, ErrExpired)
+	require.Empty(t, g.plans.edits)
+	require.Zero(t, g.meter.spends[UnitEdit])
 }

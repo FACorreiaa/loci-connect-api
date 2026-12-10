@@ -160,3 +160,29 @@ func TestEditToProtoCarriesChangesAndFinish(t *testing.T) {
 	require.Nil(t, plain.Changes, "no fix: field 10 unset")
 	require.Nil(t, plain.Finish, "no fix: field 11 unset")
 }
+
+func TestFixDayActionProtoRoundTrip(t *testing.T) {
+	day, stop := uuid.NewString(), uuid.NewString()
+	for reason, want := range map[string]tripv1.FixReason{
+		"running_late": tripv1.FixReason_FIX_REASON_RUNNING_LATE,
+		"raining":      tripv1.FixReason_FIX_REASON_RAINING,
+		"closed":       tripv1.FixReason_FIX_REASON_CLOSED,
+		"cut_one":      tripv1.FixReason_FIX_REASON_CUT_ONE,
+	} {
+		a := Action{Kind: KindFixDay, Reason: reason, DayID: day}
+		if reason == "closed" {
+			a.StopID = stop
+		}
+		pa := actionToProto(a)
+		require.Equal(t, want, pa.GetFixDay().GetReason(), reason)
+		require.Equal(t, day, pa.GetFixDay().GetDayId())
+		require.Equal(t, a.StopID, pa.GetFixDay().GetStopId())
+		got, err := ActionFromProto(pa)
+		require.NoError(t, err, reason)
+		require.Equal(t, a, got)
+	}
+	_, err := ActionFromProto(&chatv1.TripAction{Kind: &chatv1.TripAction_FixDay{FixDay: &chatv1.FixDayAction{DayId: day}}})
+	require.ErrorIs(t, err, ErrInvalid, "an unspecified reason")
+	_, err = ActionFromProto(&chatv1.TripAction{Kind: &chatv1.TripAction_FixDay{FixDay: &chatv1.FixDayAction{Reason: 99, DayId: day}}})
+	require.ErrorIs(t, err, ErrInvalid, "an unknown reason")
+}

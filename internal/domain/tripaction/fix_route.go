@@ -196,6 +196,16 @@ var fixReasons = map[string]trip.FixReason{
 	"cut_one":      trip.FixCutOne,
 }
 
+// fixReasonName is r's word in fixReasons; empty for none.
+func fixReasonName(r trip.FixReason) string {
+	for name, v := range fixReasons {
+		if v == r {
+			return name
+		}
+	}
+	return ""
+}
+
 // routeFix is Route's first step, with the flag on: a fix phrase on the
 // caller's own trip with a day today in its city. ok is false when routing
 // should go on as if no phrase had matched.
