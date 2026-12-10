@@ -1326,11 +1326,15 @@ func (d *Dependencies) initHandlers() error {
 				Sessions:     d.ChatRepo,
 				Logger:       d.Logger,
 				// "Fix my day", off unless FIX_MY_DAY_ENABLED (fixday_wiring.go).
-				// The forecast is asked for the city centre; hours come only
-				// from stored checks (nil with PLACE_CHECK_ENABLED off).
-				Fix:         fixConfig(),
-				FixStore:    tripaction.NewFixStore(d.DB.Pool),
-				Hourly:      localcontext.NewOpenMeteoAdapter(os.Getenv("OPENMETEO_BASE_URL"), os.Getenv("OPENMETEO_API_KEY"), signalCache),
+				// The forecast is asked for the city centre, and only where
+				// the weather licence allows (nil on OpenWeather without
+				// OPENMETEO_API_KEY); hours come only from stored checks (nil
+				// with PLACE_CHECK_ENABLED off).
+				Fix:      fixConfig(d.Logger),
+				FixStore: tripaction.NewFixStore(d.DB.Pool),
+				Hourly: newFixForecast(func(baseURL, apiKey string) *localcontext.OpenMeteoAdapter {
+					return localcontext.NewOpenMeteoAdapter(baseURL, apiKey, signalCache)
+				}, d.Logger),
 				Hours:       heldHours(checks),
 				PlaceInfo:   d.POIRepo,
 				DayFinisher: newDayFinisher(d.gamification),

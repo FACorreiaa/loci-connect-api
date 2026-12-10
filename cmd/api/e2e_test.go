@@ -517,13 +517,16 @@ func TestEditEngineIsWired(t *testing.T) {
 // TestFixMyDayIsWired proves "Fix my day" is attached in the fully built
 // server once FIX_MY_DAY_ENABLED is on: FixDay on a day that is not today
 // answers InvalidArgument from the fixer, where an unattached handler or a
-// fixer with the flag off answers Unimplemented; and a typed fix is routed
-// to the trip with a day today, which only the fix store can find. The trips
-// have no city, so no forecast is asked.
+// fixer with the flag off answers Unimplemented; a typed fix is routed to
+// the trip with a day today, which only the fix store can find; and over
+// StreamChat that fix is answered as a trip_edit, which only the chat's
+// fixer (SetTripFixer) can do. The trips have no city, so no forecast is
+// asked.
 func TestFixMyDayIsWired(t *testing.T) {
 	keepLocal(t)
-	geminiStub(t)
+	modelCalls := geminiStub(t)
 	t.Setenv("FIX_MY_DAY_ENABLED", "true")
+	t.Setenv("TRIP_EDIT_ROUTING_ENABLED", "true")
 	baseURL, deps, cleanup := bootServer(t)
 	defer cleanup()
 
@@ -531,6 +534,7 @@ func TestFixMyDayIsWired(t *testing.T) {
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	authClient := authconnect.NewAuthServiceClient(httpClient, baseURL)
 	tripClient := tripconnect.NewTripServiceClient(httpClient, baseURL)
+	chatClient := chatconnect.NewChatServiceClient(httpClient, baseURL)
 
 	email := fmt.Sprintf("fix-wired-%s@example.com", uuid.NewString())
 	const password = "Sup3rStr0ngP@ss!"
@@ -563,14 +567,43 @@ func TestFixMyDayIsWired(t *testing.T) {
 	// (routeFix answers nothing without one).
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	var todayTrip uuid.UUID
+	var todayTrip, todayDay, lastStop uuid.UUID
 	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
 		`INSERT INTO trips (user_id, city_name, title, constraints, version) VALUES ($1, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
 		userID).Scan(&todayTrip))
-	_, err = deps.DB.Pool.Exec(ctx, `INSERT INTO trip_days (trip_id, day_number, date) VALUES ($1, 1, $2)`, todayTrip, today)
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trip_days (trip_id, day_number, date) VALUES ($1, 1, $2) RETURNING id`, todayTrip, today).Scan(&todayDay))
+	_, err = deps.DB.Pool.Exec(ctx, `INSERT INTO trip_stops (day_id, order_index, name) VALUES ($1, 0, 'Alfama')`, todayDay)
 	require.NoError(t, err)
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trip_stops (day_id, order_index, name) VALUES ($1, 1, 'LX Factory') RETURNING id`, todayDay).Scan(&lastStop))
 	require.NotNil(t, deps.tripActions)
 	route, err := deps.tripActions.Route(ctx, tripaction.RouteInput{UserID: userID, Message: "too much today, drop one"})
 	require.NoError(t, err)
 	require.Equal(t, tripaction.Route{Kind: tripaction.RouteFix, TripID: todayTrip, Reason: trip.FixCutOne}, route)
+
+	// The chat's fixer: the same message, typed by a client that renders
+	// trip_edit, is the fix (TRIP_EDIT_ROUTING_ENABLED routes it).
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	chatReq := connect.NewRequest(&chatv1.ChatRequest{
+		Message: "too much today, drop one", CityName: proto.String("Lisbon"),
+		Capabilities: []chatv1.ClientCapability{chatv1.ClientCapability_CLIENT_CAPABILITY_TRIP_EDIT},
+	})
+	chatReq.Header().Set("Authorization", "Bearer "+login.Msg.GetAccessToken())
+	stream, err := chatClient.StreamChat(callCtx, chatReq)
+	require.NoError(t, err)
+	var events []*chatv1.StreamEvent
+	for stream.Receive() {
+		events = append(events, proto.Clone(stream.Msg()).(*chatv1.StreamEvent))
+	}
+	require.NoError(t, stream.Err())
+	require.NoError(t, stream.Close())
+	require.NotEmpty(t, events)
+	edit := events[0]
+	require.Equal(t, chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_EDIT, edit.GetEventType(), "the fix answers first")
+	require.Equal(t, todayTrip.String(), edit.GetTripEdit().GetTripId())
+	require.Equal(t, []string{lastStop.String()}, edit.GetTripEdit().GetChangedStopIds(), "the last stop is skipped")
+	require.Equal(t, chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE, events[len(events)-1].GetEventType())
+	require.Zero(t, modelCalls.Load(), "no model, no search")
 }

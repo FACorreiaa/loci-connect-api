@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/gamification"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/localcontext"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 )
@@ -52,9 +53,58 @@ func TestDayFinisherMapsLikeMarkStop(t *testing.T) {
 }
 
 // A dependency that is not built is a nil interface, never a nil pointer
-// inside one: the fix checks != nil.
+// inside one: the fix checks != nil. Compared with == nil, because testify's
+// Nil also passes a typed nil.
 func TestFixDepsAreNilWhenNotBuilt(t *testing.T) {
-	require.Nil(t, newDayFinisher(nil))
-	require.NotNil(t, newDayFinisher(gamification.NewService(nil, nil, nil, nil, false)))
-	require.Nil(t, heldHours(nil))
+	require.True(t, newDayFinisher(nil) == nil)
+	require.True(t, newDayFinisher(gamification.NewService(nil, nil, nil, nil, false)) != nil)
+	require.True(t, heldHours(nil) == nil)
+	require.True(t, newFixForecast(func(string, string) *localcontext.OpenMeteoAdapter { return nil }, nil) == nil,
+		"a nil adapter is a nil interface")
+}
+
+// The fix's forecast follows the weather licence, as air quality does: on
+// OpenWeather, Open-Meteo is asked only with a paid key.
+func TestFixForecastFollowsTheWeatherLicence(t *testing.T) {
+	cases := []struct {
+		name                   string
+		provider, owKey, omKey string
+		wantForecast           bool
+	}{
+		{"openweather, no Open-Meteo key", "openweather", "ow-key", "", false},
+		{"openweather by its key alone, no Open-Meteo key", "", "ow-key", "", false},
+		{"openweather with an Open-Meteo key", "openweather", "ow-key", "om-key", true},
+		{"openmeteo", "openmeteo", "", "", true},
+		{"nothing set: open-meteo", "", "", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("WEATHER_PROVIDER", c.provider)
+			t.Setenv("OPENWEATHER_API_KEY", c.owKey)
+			t.Setenv("OPENMETEO_API_KEY", c.omKey)
+			t.Setenv("OPENMETEO_BASE_URL", "http://open-meteo.test")
+			var gotKey, gotBase string
+			got := newFixForecast(func(base, key string) *localcontext.OpenMeteoAdapter {
+				gotBase, gotKey = base, key
+				return localcontext.NewOpenMeteoAdapter(base, key, nil)
+			}, nil)
+			if !c.wantForecast {
+				require.True(t, got == nil, "no forecast: a nil interface")
+				return
+			}
+			require.True(t, got != nil)
+			require.Equal(t, c.omKey, gotKey)
+			require.Equal(t, "http://open-meteo.test", gotBase)
+		})
+	}
+}
+
+func TestRainThresholdIsAPercentage(t *testing.T) {
+	for in, want := range map[int]int{-5: 1, 0: 1, 1: 1, 60: 60, 100: 100, 101: 100, 250: 100} {
+		require.Equal(t, want, rainThreshold(in, nil), "%d", in)
+	}
+	t.Setenv("FIX_DAY_RAIN_THRESHOLD", "250")
+	require.Equal(t, 100, fixConfig(nil).RainThreshold)
+	t.Setenv("FIX_DAY_RAIN_THRESHOLD", "")
+	require.Equal(t, 60, fixConfig(nil).RainThreshold, "the default")
 }
