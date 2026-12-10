@@ -520,8 +520,9 @@ func TestEditEngineIsWired(t *testing.T) {
 // fixer with the flag off answers Unimplemented; a typed fix is routed to
 // the trip with a day today, which only the fix store can find; and over
 // StreamChat that fix is answered as a trip_edit, which only the chat's
-// fixer (SetTripFixer) can do. The trips have no city, so no forecast is
-// asked.
+// fixer (SetTripFixer) can do. The trips' city has its zone stored (UTC, as
+// the dates are), so no forecast is asked: without a zone, stored or from
+// the forecast, a fix never guesses one (R-F2).
 func TestFixMyDayIsWired(t *testing.T) {
 	keepLocal(t)
 	modelCalls := geminiStub(t)
@@ -547,11 +548,16 @@ func TestFixMyDayIsWired(t *testing.T) {
 	userID, err := uuid.Parse(login.Msg.GetUserId())
 	require.NoError(t, err)
 
+	cityID := uuid.New()
+	_, err = deps.DB.Pool.Exec(ctx,
+		`INSERT INTO cities (id, name, country, timezone) VALUES ($1, 'Fix Wired City', 'PT', 'UTC')`, cityID)
+	require.NoError(t, err)
+
 	// One day, a month from now: never today anywhere.
 	var tripID, dayID uuid.UUID
 	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
-		`INSERT INTO trips (user_id, city_name, title, constraints, version) VALUES ($1, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
-		userID).Scan(&tripID))
+		`INSERT INTO trips (user_id, city_id, city_name, title, constraints, version) VALUES ($1, $2, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
+		userID, cityID).Scan(&tripID))
 	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
 		`INSERT INTO trip_days (trip_id, day_number, date) VALUES ($1, 1, now() + interval '30 days') RETURNING id`,
 		tripID).Scan(&dayID))
@@ -569,8 +575,8 @@ func TestFixMyDayIsWired(t *testing.T) {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	var todayTrip, todayDay, lastStop uuid.UUID
 	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
-		`INSERT INTO trips (user_id, city_name, title, constraints, version) VALUES ($1, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
-		userID).Scan(&todayTrip))
+		`INSERT INTO trips (user_id, city_id, city_name, title, constraints, version) VALUES ($1, $2, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
+		userID, cityID).Scan(&todayTrip))
 	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
 		`INSERT INTO trip_days (trip_id, day_number, date) VALUES ($1, 1, $2) RETURNING id`, todayTrip, today).Scan(&todayDay))
 	_, err = deps.DB.Pool.Exec(ctx, `INSERT INTO trip_stops (day_id, order_index, name) VALUES ($1, 0, 'Alfama')`, todayDay)

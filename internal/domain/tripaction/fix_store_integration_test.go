@@ -52,13 +52,6 @@ func TestFixStoreCityZoneRoundTrip(t *testing.T) {
 	zone, _, _, err = s.CityZone(ctx, city)
 	require.NoError(t, err)
 	require.Equal(t, "Europe/Lisbon", zone)
-
-	uid, _ := newUserAndTrip(t)
-	_, err = testDB.Exec(ctx, `UPDATE users SET timezone = 'Asia/Tokyo' WHERE id = $1`, uid)
-	require.NoError(t, err)
-	uz, err := s.UserZone(ctx, uid)
-	require.NoError(t, err)
-	require.Equal(t, "Asia/Tokyo", uz)
 }
 
 func TestFixStoreDaysBetween(t *testing.T) {

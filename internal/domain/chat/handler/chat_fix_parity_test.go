@@ -124,9 +124,14 @@ func newFixParity(t *testing.T, fix tripaction.FixConfig) *fixParity {
 	now := time.Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	tomorrow := today.AddDate(0, 0, 1)
+	// The city's zone is stored, as a fix needs (R-F2): UTC, so the dates
+	// above are today in it.
+	cityID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO cities (id, name, country, timezone) VALUES ($1, 'Lisbon', 'PT', 'UTC')`, cityID)
+	require.NoError(t, err)
 	repo := trip.NewRepository(pool, log)
 	saved, err := repo.SaveTrip(ctx, &trip.Trip{
-		UserID: uid, CityName: "Lisbon", Title: "Lisbon", ChangeSource: "editor",
+		UserID: uid, CityID: &cityID, CityName: "Lisbon", Title: "Lisbon", ChangeSource: "editor",
 		Days: []trip.TripDay{
 			{DayNumber: 1, Date: &today, Stops: []trip.TripStop{{Name: "Alfama"}, {Name: "Sé de Lisboa"}, {Name: "LX Factory"}}},
 			{DayNumber: 2, Date: &tomorrow},

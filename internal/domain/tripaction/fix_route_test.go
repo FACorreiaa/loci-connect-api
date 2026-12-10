@@ -84,7 +84,6 @@ func TestFixPhrase(t *testing.T) {
 type routeFixStore struct {
 	mu    sync.Mutex
 	days  []DatedDay
-	user  string
 	calls int
 	from  time.Time
 	to    time.Time
@@ -95,8 +94,6 @@ func (f *routeFixStore) CityZone(context.Context, uuid.UUID) (string, *float64, 
 }
 
 func (f *routeFixStore) SetCityZone(context.Context, uuid.UUID, string) error { return nil }
-
-func (f *routeFixStore) UserZone(context.Context, uuid.UUID) (string, error) { return f.user, nil }
 
 func (f *routeFixStore) DaysBetween(_ context.Context, _ uuid.UUID, from, to time.Time) ([]DatedDay, error) {
 	f.mu.Lock()
@@ -242,19 +239,32 @@ func TestRouteFixReadsNothingWithoutAPhrase(t *testing.T) {
 	assert.Zero(t, store.calls)
 }
 
-// A day whose city has no zone yet is today in the user's zone.
-func TestRouteFixFallsBackToTheUsersZone(t *testing.T) {
+// R-F2: a day whose city has no stored zone is never routed as a fix: the
+// router asks for no forecast and does not guess from the home zone or UTC.
+func TestRouteFixNeedsTheCitysStoredZone(t *testing.T) {
 	today := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	lisbon := kept("Lisbon", "Lisbon", 1)
-	for zone, want := range map[string]RouteKind{"": RouteFix, "Europe/Lisbon": RouteFix, "Pacific/Kiritimati": RouteSearch} {
-		store := &routeFixStore{days: []DatedDay{{Trip: lisbon, DayID: uuid.New(), Date: today}}, user: zone}
+	for zone, want := range map[string]RouteKind{
+		"": RouteSearch, "Local": RouteSearch, "Mars/Base": RouteSearch,
+		"Europe/Lisbon": RouteFix, "Pacific/Kiritimati": RouteSearch,
+	} {
+		store := &routeFixStore{days: []DatedDay{{Trip: lisbon, DayID: uuid.New(), Date: today, CityZone: zone}}}
 		s := NewService(Deps{
 			Owned: &fakeOwned{trips: []trip.TripSummary{lisbon}}, SessionTrips: fakeSessionTrips{},
 			Fix: FixConfig{Enabled: true}, FixStore: store, Now: func() time.Time { return routeNow },
 		})
 		got, err := s.Route(context.Background(), RouteInput{UserID: uuid.New(), Message: "it's pouring"})
 		require.NoError(t, err)
-		assert.Equal(t, want, got.Kind, "user zone %q", zone)
+		assert.Equal(t, want, got.Kind, "city zone %q", zone)
+
+		// Bound to the trip, it is an ordinary edit, never a fix.
+		got, err = s.Route(context.Background(), RouteInput{UserID: uuid.New(), TripID: lisbon.ID, Message: "it's pouring"})
+		require.NoError(t, err)
+		if want == RouteFix {
+			assert.Equal(t, RouteFix, got.Kind)
+		} else {
+			assert.Equal(t, RouteEdit, got.Kind, "bound, city zone %q", zone)
+		}
 	}
 }
 

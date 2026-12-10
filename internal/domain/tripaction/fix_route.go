@@ -207,7 +207,7 @@ func fixReasonName(r trip.FixReason) string {
 }
 
 // routeFix is Route's first step, with the flag on: a fix phrase on the
-// caller's own trip with a day today in its city. ok is false when routing
+// caller's own trip with a day today in its city's stored zone. ok is false when routing
 // should go on as if no phrase had matched.
 func (s *Service) routeFix(ctx context.Context, in RouteInput) (Route, bool) {
 	if !s.d.Fix.Enabled || s.d.FixStore == nil {
@@ -277,18 +277,14 @@ func (s *Service) namesAnotherTrip(ctx context.Context, in RouteInput, today []t
 }
 
 // tripsToday is the caller's own trips with a day dated today in that
-// day's city (else in the caller's zone, else UTC), once each.
+// day's city's stored zone, once each. A day whose city has no stored zone
+// is never today here (R-F2): the router does not ask for a forecast, and
+// it does not guess from the home zone or UTC, so such a message is not
+// routed as a fix.
 func (s *Service) tripsToday(ctx context.Context, userID uuid.UUID) ([]trip.TripSummary, error) {
 	now := s.d.Now()
 	utc := todayIn(now, time.UTC)
 	days, err := s.d.FixStore.DaysBetween(ctx, userID, utc.AddDate(0, 0, -1), utc.AddDate(0, 0, 1))
-	if err != nil {
-		return nil, err
-	}
-	if len(days) == 0 {
-		return nil, nil
-	}
-	user, err := s.d.FixStore.UserZone(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +294,7 @@ func (s *Service) tripsToday(ctx context.Context, userID uuid.UUID) ([]trip.Trip
 		if seen[d.Trip.ID] {
 			continue
 		}
-		if d.Date.Equal(todayIn(now, fixZone(d.CityZone, "", user))) {
+		if loc, ok := fixZone(d.CityZone, ""); ok && d.Date.Equal(todayIn(now, loc)) {
 			seen[d.Trip.ID] = true
 			out = append(out, d.Trip)
 		}

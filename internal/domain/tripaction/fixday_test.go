@@ -25,17 +25,16 @@ import (
 
 // --- fakes ---
 
-// fakeFixStore is cities.timezone, the cities' centres and users.timezone.
+// fakeFixStore is cities.timezone and the cities' centres.
 type fakeFixStore struct {
 	mu     sync.Mutex
 	zones  map[uuid.UUID]string
 	centre map[uuid.UUID][2]float64
-	users  map[uuid.UUID]string
 	sets   []string
 }
 
 func newFakeFixStore() *fakeFixStore {
-	return &fakeFixStore{zones: map[uuid.UUID]string{}, centre: map[uuid.UUID][2]float64{}, users: map[uuid.UUID]string{}}
+	return &fakeFixStore{zones: map[uuid.UUID]string{}, centre: map[uuid.UUID][2]float64{}}
 }
 
 func (f *fakeFixStore) CityZone(_ context.Context, id uuid.UUID) (string, *float64, *float64, error) {
@@ -57,12 +56,6 @@ func (f *fakeFixStore) SetCityZone(_ context.Context, id uuid.UUID, zone string)
 	f.sets = append(f.sets, zone)
 	f.zones[id] = zone
 	return nil
-}
-
-func (f *fakeFixStore) UserZone(_ context.Context, id uuid.UUID) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.users[id], nil
 }
 
 func (f *fakeFixStore) DaysBetween(context.Context, uuid.UUID, time.Time, time.Time) ([]DatedDay, error) {
@@ -483,7 +476,9 @@ func TestFixOnlyToday(t *testing.T) {
 	})
 }
 
-func TestFixZoneFallsBackToTheRequestThenTheUser(t *testing.T) {
+// R-F2: with no city zone, the request's decides; with neither, the fix
+// does not guess (no home zone, no UTC) and says so, free.
+func TestFixZoneFallsBackToTheRequestOnly(t *testing.T) {
 	setup := func(t *testing.T) *fixFixture {
 		f := newFixFixture(t, threeStops(), threeStops())
 		for i := range f.trips.t.Days {
@@ -494,22 +489,19 @@ func TestFixZoneFallsBackToTheRequestThenTheUser(t *testing.T) {
 		f.store.zones[f.city] = "" // not filled, and no weather to fill it
 		return f
 	}
-	cases := []struct {
-		name, request, user string
-		day                 int
-	}{
-		{"the request's zone", "Asia/Tokyo", "", 1},
-		{"the request's zone over the user's", "Asia/Tokyo", "Pacific/Honolulu", 1},
-		{"the user's zone", "", "Asia/Tokyo", 1},
-		{"a bad request zone falls to the user's", "Mars/Olympus", "Asia/Tokyo", 1},
-		{"else UTC", "", "", 0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	t.Run("the request's zone", func(t *testing.T) {
+		f := setup(t)
+		res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne, Timezone: "Asia/Tokyo"})
+		require.Equal(t, []uuid.UUID{f.trips.t.Days[1].Stops[2].ID}, res.ChangedStopIDs)
+	})
+	for name, zone := range map[string]string{"no request zone": "", "a bad request zone": "Mars/Olympus"} {
+		t.Run(name, func(t *testing.T) {
 			f := setup(t)
-			f.store.users[f.uid] = tc.user
-			res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne, Timezone: tc.request})
-			require.Equal(t, []uuid.UUID{f.trips.t.Days[tc.day].Stops[2].ID}, res.ChangedStopIDs)
+			f.svc.d.Meter = failMeter{t}
+			res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne, Timezone: zone})
+			require.True(t, res.NothingToDo)
+			require.Equal(t, "I can't tell the local time in Lisbon yet.", res.Summary)
+			require.Empty(t, f.plans.edits)
 		})
 	}
 }

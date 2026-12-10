@@ -105,7 +105,8 @@ type Deps struct {
 	// Fix holds the "Fix my day" flags; the zero value is everything off.
 	Fix FixConfig
 	// The rest of "Fix my day"; each may be nil. FixStore nil: no city zone
-	// or centre (the request's zone, else UTC); Hourly nil: no weather;
+	// or centre (the request's zone, else no fix: it says it cannot tell the
+	// local time); Hourly nil: no weather and no zone from the forecast;
 	// Hours nil: hours unknown; PlaceInfo nil: no category or position for
 	// stops; DayFinisher nil: no points for a day a skip finishes.
 	FixStore    FixStore

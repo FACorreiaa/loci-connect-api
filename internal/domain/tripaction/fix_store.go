@@ -27,7 +27,6 @@ type FixStore interface {
 	// centre (nil when the city has none).
 	CityZone(ctx context.Context, cityID uuid.UUID) (zone string, lat, lon *float64, err error)
 	SetCityZone(ctx context.Context, cityID uuid.UUID, zone string) error
-	UserZone(ctx context.Context, userID uuid.UUID) (string, error)
 	// DaysBetween is the caller's own live trips' days dated from..to inclusive.
 	DaysBetween(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]DatedDay, error)
 }
@@ -62,21 +61,6 @@ func (s *fixStore) SetCityZone(ctx context.Context, cityID uuid.UUID, zone strin
 		return fmt.Errorf("set city zone: %w", err)
 	}
 	return nil
-}
-
-func (s *fixStore) UserZone(ctx context.Context, userID uuid.UUID) (string, error) {
-	var zone *string
-	err := s.db.QueryRow(ctx, `SELECT timezone FROM users WHERE id = $1`, userID).Scan(&zone)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return "", fmt.Errorf("user zone: %w", err)
-	}
-	if zone == nil {
-		return "", nil
-	}
-	return *zone, nil
 }
 
 // DaysBetween compares calendar dates in UTC (trip_days.date is a timestamptz
@@ -127,17 +111,19 @@ func validZone(zone string) error {
 	return nil
 }
 
-// fixZone is the first valid IANA zone of city, request, user; else UTC.
-func fixZone(cityZone, requestZone, userZone string) *time.Location {
-	for _, name := range []string{cityZone, requestZone, userZone} {
+// fixZone is the first valid IANA zone of the city's and the request's;
+// false when neither is. A fix never guesses past them: users.timezone is
+// the home zone, written once, and UTC is nobody's (ruling R-F2).
+func fixZone(cityZone, requestZone string) (*time.Location, bool) {
+	for _, name := range []string{cityZone, requestZone} {
 		if name == "" || name == "Local" {
 			continue
 		}
 		if loc, err := time.LoadLocation(name); err == nil {
-			return loc
+			return loc, true
 		}
 	}
-	return time.UTC
+	return nil, false
 }
 
 // todayIn is t in loc, as a calendar date at UTC midnight.

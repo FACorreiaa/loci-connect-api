@@ -144,7 +144,8 @@ const (
 // else: a position never reaches a card. The day must be on t, not a travel
 // day, and dated today in its city's zone, judged as a fix judges it
 // (fixRun.dayZone: the stored zone, else the forecast's, which is then
-// stored; else the proposer's users.timezone; else UTC). A closed stop must
+// stored). With neither it stores no card and refuses with the
+// can't-tell-the-local-time sentence. A closed stop must
 // be one of that day's. The card expires at the end of that local day.
 // Nothing is spent here: the owner's confirm runs the fix (apply) and pays
 // for it. The caller has checked userID may edit t.
@@ -172,8 +173,16 @@ func (s *Service) proposeFixIn(ctx context.Context, r *fixRun, t *trip.Trip, a A
 		return nil, bad("that day is no longer on the trip")
 	}
 	day := &t.Days[di]
-	loc, _ := r.dayZone(ctx, t, *day)
-	if day.Date == nil || !dateOf(day.Date.UTC()).Equal(todayIn(r.now, loc)) {
+	if !mayBeToday(r.now, *day) {
+		return nil, bad(fixCardNotToday)
+	}
+	loc, _, known := r.dayZone(ctx, t, *day)
+	if !known {
+		// No card on a guessed day (R-F2): the editor has no nothing-to-do,
+		// so the sentence is the refusal.
+		return nil, bad("%s", (&zoneUnknownError{city: cityNameOf(t, *day)}).note())
+	}
+	if !dateOf(day.Date.UTC()).Equal(todayIn(r.now, loc)) {
 		return nil, bad(fixCardNotToday)
 	}
 	if day.TravelDay {

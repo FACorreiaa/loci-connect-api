@@ -223,7 +223,8 @@ func (l *ServiceImpl) fixTurn(cc common.ChatContext, route tripaction.Route) (co
 	ctx, cancel := context.WithTimeout(cc.Ctx, proposeTimeout)
 	defer cancel()
 	lat, lon := position(cc)
-	// ChatRequest carries no time zone: the fix uses the city's, else the user's.
+	// ChatRequest carries no time zone: the fix uses the city's, and with
+	// none known says it cannot tell the local time (R-F2).
 	res, err := l.tripFixer.FixTurn(ctx, trip.DayFixRequest{
 		UserID: cc.UserID, TripID: route.TripID, Reason: route.Reason,
 		Message: cc.Message, RequestID: cc.RequestID, Lat: lat, Lon: lon,

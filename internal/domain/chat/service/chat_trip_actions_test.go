@@ -480,7 +480,6 @@ func (s *todayStore) CityZone(context.Context, uuid.UUID) (string, *float64, *fl
 	return "", nil, nil, nil
 }
 func (s *todayStore) SetCityZone(context.Context, uuid.UUID, string) error { return nil }
-func (s *todayStore) UserZone(context.Context, uuid.UUID) (string, error)  { return "", nil }
 func (s *todayStore) DaysBetween(context.Context, uuid.UUID, time.Time, time.Time) ([]tripaction.DatedDay, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

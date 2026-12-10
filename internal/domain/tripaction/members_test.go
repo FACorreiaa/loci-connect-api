@@ -721,7 +721,6 @@ func TestFixCardJudgesTodayInTheCitysZone(t *testing.T) {
 		}
 		g.now = time.Date(2026, 12, 9, 23, 30, 0, 0, time.UTC)
 		delete(g.store.zones, g.city)
-		g.store.users[g.co] = "America/New_York"
 		g.svc.d.Hourly = &hourlyStub{fc: localcontext.HourlyForecast{Timezone: "Asia/Tokyo"}}
 		return g
 	}
@@ -746,7 +745,7 @@ func TestFixCardJudgesTodayInTheCitysZone(t *testing.T) {
 		require.Equal(t, []string{"Asia/Tokyo"}, g.store.sets)
 
 		_, err := g.svc.ProposeEdit(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3)
-		require.ErrorContains(t, err, "fixes are for today only", "the 9th is New York's today, not Tokyo's")
+		require.ErrorContains(t, err, "fixes are for today only", "the 9th was New York's today, never Tokyo's")
 		require.Equal(t, []string{"Asia/Tokyo"}, g.store.sets)
 	})
 }
@@ -798,4 +797,111 @@ func TestConfirmFixThatFailsGivesTheCardBack(t *testing.T) {
 	require.Equal(t, StatusPending, g.board.byID[v.ID].Status, "the card is given back")
 	require.Equal(t, 1, g.meter.spends[UnitEdit])
 	require.Equal(t, 1, g.meter.refunds[UnitEdit], "net spend zero")
+}
+
+// R-F2: with no city zone (none stored, no forecast: Hourly is nil without
+// an Open-Meteo key) and no request zone, no path guesses today from the
+// home zone or UTC. Each answers the sentence, free: no spend, no write, no
+// card, no push.
+func TestFixWithNoZoneDoesNotGuess(t *testing.T) {
+	const sentence = "I can't tell the local time in Lisbon yet."
+	setup := func(t *testing.T) *fixTogether {
+		g := newFixTogether(t, threeStops())
+		delete(g.store.zones, g.city)
+		g.svc.d.Hourly = nil
+		g.svc.d.Meter = failMeter{t}
+		return g
+	}
+	untouched := func(t *testing.T, g *fixTogether) {
+		t.Helper()
+		require.Empty(t, g.plans.edits, "nothing written")
+		require.Empty(t, g.board.byID, "no card")
+		require.Empty(t, g.notify.sent, "no push")
+		require.Empty(t, g.store.sets, "no zone stored")
+	}
+	turn := func(t *testing.T, g *fixTogether, req trip.DayFixRequest) {
+		t.Helper()
+		res, err := g.svc.FixTurn(context.Background(), req)
+		require.NoError(t, err)
+		require.True(t, res.Fix)
+		require.True(t, res.NothingToDo)
+		require.Equal(t, sentence, res.Summary)
+		require.Empty(t, res.Proposals)
+		require.False(t, res.AwaitsOwner)
+		require.Equal(t, res.PriorVersion, res.AppliedVersion)
+		untouched(t, g)
+	}
+
+	t.Run("the RPC", func(t *testing.T) {
+		g := setup(t)
+		res := g.mustFix(t, trip.DayFixRequest{Reason: trip.FixRunningLate, Lat: f64(38.71), Lon: f64(-9.14)})
+		require.True(t, res.NothingToDo)
+		require.Equal(t, sentence, res.Summary)
+		require.Empty(t, g.log.rows, "the request id is released")
+		untouched(t, g)
+	})
+	t.Run("the RPC on a named day", func(t *testing.T) {
+		g := setup(t)
+		res := g.mustFix(t, trip.DayFixRequest{DayID: g.days[0], Reason: trip.FixCutOne})
+		require.True(t, res.NothingToDo, "not 'fixes are for today only': the day may well be today")
+		require.Equal(t, sentence, res.Summary)
+		untouched(t, g)
+	})
+	t.Run("chat's RouteFix", func(t *testing.T) {
+		g := setup(t)
+		turn(t, g, trip.DayFixRequest{UserID: g.uid, TripID: g.tid, Reason: trip.FixCutOne, Message: "too much today, drop one", RequestID: "chat-1"})
+		require.Empty(t, g.log.rows, "the request id is released")
+	})
+	t.Run("Ask Loci", func(t *testing.T) {
+		g := setup(t)
+		turn(t, g, trip.DayFixRequest{UserID: g.uid, TripID: g.tid, Reason: trip.FixRaining, Message: "it's raining"})
+	})
+	t.Run("a co-planner's card", func(t *testing.T) {
+		g := setup(t)
+		turn(t, g, trip.DayFixRequest{UserID: g.co, TripID: g.tid, Reason: trip.FixCutOne, Message: "drop one"})
+	})
+	t.Run("a co-planner's card from the editor", func(t *testing.T) {
+		g := setup(t)
+		_, err := g.svc.ProposeEdit(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3)
+		require.ErrorIs(t, err, ErrInvalid)
+		require.ErrorContains(t, err, sentence)
+		untouched(t, g)
+	})
+	t.Run("a trip with no city", func(t *testing.T) {
+		g := setup(t)
+		g.trips.t.CityID, g.trips.t.CityName = nil, ""
+		res := g.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne})
+		require.True(t, res.NothingToDo)
+		require.Equal(t, "I can't tell the local time there yet.", res.Summary)
+		untouched(t, g)
+	})
+	t.Run("the edit offers no fix_day", func(t *testing.T) {
+		g := setup(t)
+		g.svc.d.Meter = g.meter
+		gen := &scripted{replies: []string{`{"actions":[]}`}}
+		g.svc.d.LLM = gen
+		_, err := g.svc.Edit(context.Background(), EditRequest{
+			UserID: g.uid, TripID: g.tid, Message: "too much today", RequestID: "e1", EditMode: true, AutoApply: true,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, gen.prompts[0], `"kind":"fix_day"`, "dayToday reads no zone: no fix is offered")
+		untouched(t, g)
+	})
+
+	t.Run("with a request zone the fix runs", func(t *testing.T) {
+		g := setup(t)
+		g.svc.d.Meter = g.meter
+		res := g.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne, Timezone: "Europe/Lisbon"})
+		require.False(t, res.NothingToDo)
+		require.Equal(t, []uuid.UUID{g.trips.t.Days[0].Stops[2].ID}, res.ChangedStopIDs)
+		require.Equal(t, 1, g.meter.spends[UnitEdit])
+	})
+	t.Run("a forecast fills the zone and the fix runs", func(t *testing.T) {
+		g := setup(t)
+		g.svc.d.Meter = g.meter
+		g.svc.d.Hourly = &hourlyStub{fc: lisbonHours(0, nil)}
+		res := g.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne})
+		require.False(t, res.NothingToDo)
+		require.Equal(t, []string{"Europe/Lisbon"}, g.store.sets)
+	})
 }

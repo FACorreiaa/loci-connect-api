@@ -68,7 +68,37 @@ const (
 	// attempt is still running. chat/service imports this package, so the
 	// sentence is repeated here rather than shared.
 	fixInFlightMessage = "Still working on your last message. Try again in a moment."
+	// zoneUnknownNote and zoneUnknownThereNote answer a fix whose day's
+	// city has no zone, stored or from the forecast, when the request
+	// brings none either: the fix does not guess the local time (R-F2).
+	zoneUnknownNote      = "I can't tell the local time in %s yet."
+	zoneUnknownThereNote = "I can't tell the local time there yet."
 )
+
+// zoneUnknownError is fixRun.today's answer when a day it must judge has no
+// zone: neither its city's (stored, or from the forecast) nor the
+// request's. It is never returned to a caller of the service: each caller
+// of today turns it into a free nothing-to-do with its sentence.
+type zoneUnknownError struct{ city string }
+
+func (e *zoneUnknownError) Error() string { return e.note() }
+
+// note is the sentence the traveller is told.
+func (e *zoneUnknownError) note() string {
+	if e.city == "" {
+		return zoneUnknownThereNote
+	}
+	return fmt.Sprintf(zoneUnknownNote, e.city)
+}
+
+// zoneNote is err's sentence when err is a zoneUnknownError.
+func zoneNote(err error) (string, bool) {
+	var zu *zoneUnknownError
+	if errors.As(err, &zu) {
+		return zu.note(), true
+	}
+	return "", false
+}
 
 var errNotToday = fmt.Errorf("%w: fixes are for today only", trip.ErrInvalidEdit)
 
@@ -177,8 +207,11 @@ func (s *Service) fixTurnSuggest(ctx context.Context, req trip.DayFixRequest) (*
 	}
 	// The day is judged as the owner's fix judges it: in the city's zone,
 	// filled from the forecast when it is not stored. No position is given.
-	r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, DayID: req.DayID})
+	r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, DayID: req.DayID, Timezone: req.Timezone})
 	today, _, _, err := r.today(ctx, t)
+	if note, ok := zoneNote(err); ok {
+		return fixNothing(t, note), nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -203,18 +236,15 @@ func (s *Service) fixTurnSuggest(ctx context.Context, req trip.DayFixRequest) (*
 // fix would, and a closed with no stop surely on today asks which; none of
 // them makes a card or tells the owner.
 func (s *Service) suggestFix(ctx context.Context, r *fixRun, t *trip.Trip, reason trip.FixReason, today int, stop uuid.UUID) (*EditResult, error) {
-	res := &EditResult{TripID: t.ID, PriorVersion: t.Version, AppliedVersion: t.Version, Fix: true}
 	switch {
 	case today < 0:
-		res.NothingToDo, res.Summary = true, noDayTodayNote
-		return res, nil
+		return fixNothing(t, noDayTodayNote), nil
 	case t.Days[today].TravelDay:
-		res.NothingToDo, res.Summary = true, travelDayNote
-		return res, nil
+		return fixNothing(t, travelDayNote), nil
 	case reason == trip.FixClosed && stop == uuid.Nil:
-		res.NothingToDo, res.Summary = true, whichStopNote
-		return res, nil
+		return fixNothing(t, whichStopNote), nil
 	}
+	res := &EditResult{TripID: t.ID, PriorVersion: t.Version, AppliedVersion: t.Version, Fix: true}
 	a := Action{Kind: KindFixDay, Reason: fixReasonName(reason), DayID: t.Days[today].ID.String()}
 	if reason == trip.FixClosed {
 		a.StopID = stop.String()
@@ -225,6 +255,12 @@ func (s *Service) suggestFix(ctx context.Context, r *fixRun, t *trip.Trip, reaso
 	}
 	res.AwaitsOwner, res.Summary, res.Proposals = true, sentToOwnerNote, []Proposal{*p}
 	return res, nil
+}
+
+// fixNothing is a fix turn on t that changes nothing and makes no card,
+// answered with summary.
+func fixNothing(t *trip.Trip, summary string) *EditResult {
+	return &EditResult{TripID: t.ID, PriorVersion: t.Version, AppliedVersion: t.Version, Fix: true, NothingToDo: true, Summary: summary}
 }
 
 // namedToday is the one stop of d the message names (closedStop's first
@@ -260,6 +296,9 @@ func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, ow
 	if !owner {
 		r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID})
 		today, _, _, err := r.today(ctx, t)
+		if note, ok := zoneNote(err); ok {
+			return fixNothing(t, note), nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -309,15 +348,18 @@ func dayHolds(d *trip.TripDay, stopID uuid.UUID) bool {
 	return false
 }
 
-// dayToday is the index of t's day dated today in its city's zone (else
-// the caller's, else UTC), -1 when there is none. It reads only stored
-// zones: unlike a fix, it never asks for a forecast to fill a city's, so a
-// city with no zone yet is judged in the caller's. The fix itself decides
+// dayToday is the index of t's day dated today in its city's stored zone,
+// -1 when there is none. It reads only stored zones: unlike a fix, it never
+// asks for a forecast to fill a city's, and a day whose city has no stored
+// zone is never today here (R-F2: no guess from the home zone or UTC), so
+// the extractor is not offered fix_day for it. The fix itself decides
 // again (fixRun.today).
-func (s *Service) dayToday(ctx context.Context, t *trip.Trip, userID uuid.UUID) int {
+func (s *Service) dayToday(ctx context.Context, t *trip.Trip) int {
+	if s.d.FixStore == nil {
+		return -1
+	}
 	now := s.d.Now()
 	utc := todayIn(now, time.UTC)
-	user, userRead := "", false
 	zones := map[uuid.UUID]string{}
 	for i, d := range t.Days {
 		if d.Date == nil {
@@ -327,30 +369,22 @@ func (s *Service) dayToday(ctx context.Context, t *trip.Trip, userID uuid.UUID) 
 		if diff := date.Sub(utc); diff < -24*time.Hour || diff > 24*time.Hour {
 			continue
 		}
-		city := ""
 		id := d.CityID
 		if id == nil {
 			id = t.CityID
 		}
-		if id != nil && s.d.FixStore != nil {
-			z, ok := zones[*id]
-			if !ok {
-				var err error
-				if z, _, _, err = s.d.FixStore.CityZone(ctx, *id); err != nil {
-					s.d.Logger.WarnContext(ctx, "trip edit: city zone unknown", slog.Any("error", err))
-				}
-				zones[*id] = z
-			}
-			city = z
+		if id == nil {
+			continue
 		}
-		if !userRead && s.d.FixStore != nil {
-			userRead = true
+		z, ok := zones[*id]
+		if !ok {
 			var err error
-			if user, err = s.d.FixStore.UserZone(ctx, userID); err != nil {
-				s.d.Logger.WarnContext(ctx, "trip edit: user zone unknown", slog.Any("error", err))
+			if z, _, _, err = s.d.FixStore.CityZone(ctx, *id); err != nil {
+				s.d.Logger.WarnContext(ctx, "trip edit: city zone unknown", slog.Any("error", err))
 			}
+			zones[*id] = z
 		}
-		if date.Equal(todayIn(now, fixZone(city, "", user))) {
+		if loc, ok := fixZone(z, ""); ok && date.Equal(todayIn(now, loc)) {
 			return i
 		}
 	}
@@ -429,13 +463,11 @@ func (s *Service) newFixRun(req trip.DayFixRequest) *fixRun {
 
 // fixRun is one fix: what it looked up, kept across the replan.
 type fixRun struct {
-	s        *Service
-	req      trip.DayFixRequest
-	now      time.Time
-	cities   map[uuid.UUID]*fixCity // by city id; uuid.Nil for a trip without one
-	places   map[string]fixPlace    // by POI id
-	user     string
-	userRead bool
+	s      *Service
+	req    trip.DayFixRequest
+	now    time.Time
+	cities map[uuid.UUID]*fixCity // by city id; uuid.Nil for a trip without one
+	places map[string]fixPlace    // by POI id
 }
 
 // fixCity is what a fix knows of one city: its zone, its centre and the
@@ -474,6 +506,9 @@ func (p *fixPlanned) nothing(t *trip.Trip) *trip.DayFixResult {
 // closed stop, the plan and its replacements.
 func (r *fixRun) plan(ctx context.Context, t *trip.Trip, first bool) (*fixPlanned, error) {
 	di, loc, city, err := r.today(ctx, t)
+	if note, ok := zoneNote(err); ok {
+		return &fixPlanned{day: -1, summary: note}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -495,45 +530,79 @@ func (r *fixRun) plan(ctx context.Context, t *trip.Trip, first bool) (*fixPlanne
 // today is the day to fix and the zone it is today in: the request's day,
 // or with none the trip's day dated today. A named day that is not today
 // in its city is errNotToday; with no day named and none today, di is -1.
+// A day that may be today (it is within a day of today in UTC) but has no
+// zone (dayZone) is a *zoneUnknownError, unless another day is surely
+// today: the fix does not guess.
 func (r *fixRun) today(ctx context.Context, t *trip.Trip) (di int, loc *time.Location, city *fixCity, err error) {
+	near := func(d trip.TripDay) bool { return mayBeToday(r.now, d) }
 	var cands []int
 	if r.req.DayID != uuid.Nil {
 		i := dayIndexOf(t, r.req.DayID)
 		if i < 0 {
 			return -1, nil, nil, trip.ErrDayNotFound
 		}
+		if !near(t.Days[i]) {
+			// Not today anywhere: no zone is needed to say so.
+			return -1, nil, nil, errNotToday
+		}
 		cands = []int{i}
 	} else {
-		// Today somewhere is within a day of today in UTC.
-		utc := todayIn(r.now, time.UTC)
 		for i, d := range t.Days {
-			if d.Date == nil {
-				continue
-			}
-			if diff := dateOf(d.Date.UTC()).Sub(utc); diff >= -24*time.Hour && diff <= 24*time.Hour {
+			if near(d) {
 				cands = append(cands, i)
 			}
 		}
 	}
+	var unknown *zoneUnknownError
 	for _, i := range cands {
 		d := t.Days[i]
-		zone, c := r.dayZone(ctx, t, d)
-		if d.Date != nil && dateOf(d.Date.UTC()).Equal(todayIn(r.now, zone)) {
+		zone, c, ok := r.dayZone(ctx, t, d)
+		if !ok {
+			if unknown == nil {
+				unknown = &zoneUnknownError{city: cityNameOf(t, d)}
+			}
+			continue
+		}
+		if dateOf(d.Date.UTC()).Equal(todayIn(r.now, zone)) {
 			return i, zone, c, nil
 		}
 	}
-	if r.req.DayID != uuid.Nil {
+	switch {
+	case unknown != nil:
+		return -1, nil, nil, unknown
+	case r.req.DayID != uuid.Nil:
 		return -1, nil, nil, errNotToday
 	}
 	return -1, nil, nil, nil
 }
 
+// mayBeToday reports whether d is dated within a day of now's date in UTC:
+// today somewhere on Earth. A day that is not is today nowhere, whatever
+// its zone.
+func mayBeToday(now time.Time, d trip.TripDay) bool {
+	if d.Date == nil {
+		return false
+	}
+	diff := dateOf(d.Date.UTC()).Sub(todayIn(now, time.UTC))
+	return diff >= -24*time.Hour && diff <= 24*time.Hour
+}
+
+// cityNameOf is the name of the city d is spent in: its own, else the trip's.
+func cityNameOf(t *trip.Trip, d trip.TripDay) string {
+	if d.CityName != "" {
+		return d.CityName
+	}
+	return t.CityName
+}
+
 // dayZone is the zone d is judged in and its city: the city's zone (filled
-// from the forecast when not stored, see city), else the request's, else
-// the user's, else UTC. A fix and a fix_day card both judge "today" here.
-func (r *fixRun) dayZone(ctx context.Context, t *trip.Trip, d trip.TripDay) (*time.Location, *fixCity) {
-	c := r.city(ctx, t, d)
-	return r.zone(ctx, c), c
+// from the forecast when not stored, see city), else the request's. ok is
+// false when neither is known: never the user's home zone, never UTC
+// (R-F2). A fix and a fix_day card both judge "today" here.
+func (r *fixRun) dayZone(ctx context.Context, t *trip.Trip, d trip.TripDay) (loc *time.Location, c *fixCity, ok bool) {
+	c = r.city(ctx, t, d)
+	loc, ok = fixZone(c.zone, r.req.Timezone)
+	return loc, c, ok
 }
 
 // city is what the fix knows of the city d is spent in
@@ -575,20 +644,6 @@ func (r *fixRun) city(ctx context.Context, t *trip.Trip, d trip.TripDay) *fixCit
 		c.zone = zone
 	}
 	return c
-}
-
-// zone is the first valid zone of the city's, the request's and the
-// user's; else UTC.
-func (r *fixRun) zone(ctx context.Context, c *fixCity) *time.Location {
-	if !r.userRead && r.s.d.FixStore != nil {
-		r.userRead = true
-		zone, err := r.s.d.FixStore.UserZone(ctx, r.req.UserID)
-		if err != nil {
-			r.s.d.Logger.WarnContext(ctx, "fix day: user zone unknown", slog.Any("error", err))
-		}
-		r.user = zone
-	}
-	return fixZone(c.zone, r.req.Timezone, r.user)
 }
 
 type hourlyAnswer struct {

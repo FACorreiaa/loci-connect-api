@@ -7,17 +7,26 @@ import (
 
 func TestFixZoneOrder(t *testing.T) {
 	for _, tc := range []struct {
-		name, city, req, user, want string
+		name, city, req, want string
 	}{
-		{"city beats request", "Asia/Tokyo", "Europe/Lisbon", "America/New_York", "Asia/Tokyo"},
-		{"empty city uses request", "", "Europe/Lisbon", "America/New_York", "Europe/Lisbon"},
-		{"invalid request uses user", "", "Mars/Base", "America/New_York", "America/New_York"},
-		{"invalid city uses request", "Nope/Nowhere", "Europe/Lisbon", "", "Europe/Lisbon"},
-		{"all empty is UTC", "", "", "", "UTC"},
+		{"city beats request", "Asia/Tokyo", "Europe/Lisbon", "Asia/Tokyo"},
+		{"empty city uses request", "", "Europe/Lisbon", "Europe/Lisbon"},
+		{"invalid city uses request", "Nope/Nowhere", "Europe/Lisbon", "Europe/Lisbon"},
+		// R-F2: no home zone, no UTC. Neither known is no zone at all.
+		{"invalid request is unknown", "", "Mars/Base", ""},
+		{"all empty is unknown", "", "", ""},
+		{"Local is not a zone", "Local", "Local", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := fixZone(tc.city, tc.req, tc.user).String(); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+			loc, ok := fixZone(tc.city, tc.req)
+			if tc.want == "" {
+				if ok || loc != nil {
+					t.Errorf("got %v, want no zone", loc)
+				}
+				return
+			}
+			if !ok || loc.String() != tc.want {
+				t.Errorf("got %v, want %q", loc, tc.want)
 			}
 		})
 	}
