@@ -166,6 +166,7 @@ func NewService(d Deps) *Service {
 	tools := append(readTools(d.Sources), proposeTools(d.Sources, d.Store, d.Now)...)
 	tools = append(tools, searchWebTools(d.Model, d.WebSearch, d.Now)...)
 	tools = append(tools, editTools(d.Sources)...)
+	tools = append(tools, fixTools(d.Sources)...)
 	byName := make(map[string]tool, len(tools))
 	for _, t := range tools {
 		byName[t.def.Name] = t
