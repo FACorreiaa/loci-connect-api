@@ -1001,11 +1001,12 @@ trip_edits AS (
         e.created_at
     FROM trips t
     -- The newest auto-applied edit only: one row per trip however many edits it
-    -- has had. A confirmed card is source 'save' or 'editor', never 'ai_edit'.
+    -- has had. A confirmed card is source 'save' or 'editor', never 'ai_edit'
+    -- or 'fix_day' (Fix my day applies its changes itself).
     JOIN LATERAL (
         SELECT s.created_at
         FROM trip_snapshots s
-        WHERE s.trip_id = t.id AND s.source = 'ai_edit'
+        WHERE s.trip_id = t.id AND s.source IN ('ai_edit', 'fix_day')
         ORDER BY s.created_at DESC
         LIMIT 1
     ) e ON TRUE
