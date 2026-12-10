@@ -38,11 +38,12 @@ const (
 
 // planLate is Running late: every touchable OPEN timed stop of today moves L
 // minutes later in one step, then each shifted stop that now overlaps a
-// locked or booked stop, closes early or runs past midnight is shortened,
-// else moved to a later day, else skipped, and each one now known shut is
-// moved, else skipped. A stop the shift would push past 23:59 is left out
-// of it and moved, else skipped. The cap keeps the longest consistent
-// prefix; the shift is always its first step, so it is never half applied.
+// locked or booked stop, or that the shift made close early or run past
+// midnight, is shortened, else moved to a later day at its planned start,
+// else skipped, and each one now known shut is moved, else skipped. A stop
+// the shift would push past 23:59 is left out of it and moved, else
+// skipped. The cap keeps the longest consistent prefix; the shift is always
+// its first step, so it is never half applied.
 func planLate(in FixInput, w *workingDays) FixPlan {
 	timed := timedByStart(w.days[w.today].Stops)
 	if len(timed) == 0 {
@@ -77,23 +78,41 @@ func planLate(in FixInput, w *workingDays) FixPlan {
 	if len(shifted) > 0 {
 		add(shiftStep(shifted, late))
 	}
-	for _, s := range beyond {
-		add(w.moveOrSkip(s, eval, in.TodayDate))
+	// Until every new clash is fixed no prefix is consistent, so a step that
+	// fixes one comes first: a shifted stop that ran into a locked or booked
+	// stop, and a stop left out of the shift that a shifted one ran into.
+	// Then the other left-out stops, then the hours-only and midnight
+	// follow-ups. Start order within each group.
+	type lateJob struct {
+		s      FixStop
+		beyond bool
 	}
-	// A stop the shift ran into a locked or booked stop comes first: until
-	// it is fixed no prefix is consistent, so an hours-only follow-up ahead
-	// of it could cost the cap the whole shift. Start order within each.
-	blocked := func(s FixStop) bool { return len(w.newBlocks(in, s.ID, before)) > 0 }
-	order := slices.Concat(
-		slices.DeleteFunc(slices.Clone(shifted), func(s FixStop) bool { return !blocked(s) }),
-		slices.DeleteFunc(slices.Clone(shifted), blocked),
-	)
-	for _, s := range order {
-		cur, ok := w.todayStop(s.ID)
+	var first, mid, rest []lateJob
+	for _, s := range shifted {
+		if len(w.newClashes(in, s.ID, before, true)) > 0 {
+			first = append(first, lateJob{s, false})
+		} else {
+			rest = append(rest, lateJob{s, false})
+		}
+	}
+	for _, s := range beyond {
+		if len(w.newClashes(in, s.ID, before, false)) > 0 {
+			first = append(first, lateJob{s, true})
+		} else {
+			mid = append(mid, lateJob{s, true})
+		}
+	}
+	slices.SortStableFunc(first, func(a, b lateJob) int { return cmp.Compare(*a.s.Start, *b.s.Start) })
+	for _, j := range slices.Concat(first, mid, rest) {
+		cur, ok := w.todayStop(j.s.ID)
 		if !ok {
 			continue
 		}
-		if st, ok := w.lateFollowUp(in, cur, before); ok {
+		if j.beyond {
+			add(w.moveOrSkip(cur, eval, in.TodayDate))
+			continue
+		}
+		if st, ok := w.lateFollowUp(in, cur, j.s, before); ok {
 			add(st)
 		}
 	}
@@ -179,19 +198,26 @@ func (w *workingDays) moveOrSkip(s FixStop, eval HoursFunc, today time.Time) Fix
 	return skipStep(s)
 }
 
+// knownHours reports whether c is an answer a fix may act on: the place was
+// found and the day is not a holiday with uncertain hours.
+func knownHours(c placecheck.Check) bool {
+	return c.Status == placecheck.StatusChecked && !c.HolidayHoursUnknown
+}
+
 // lateFollowUp is the one step a shifted stop s may need, as it stands on
-// the working copy: false when it needs none. Known shut by its new start:
-// move, else skip. Otherwise, a new clash with a locked or booked stop,
-// known hours that close before it ends, or an end past midnight: shorten it
-// to fit when that leaves shortestVisitMinutes, else move, else skip. A
-// clash shortening cannot cure (the other stop starts first, or s now starts
-// after it) goes straight to the move. before is today's clashes at the
-// start of the plan, which a fix does not answer for.
-func (w *workingDays) lateFollowUp(in FixInput, s FixStop, before map[clash]bool) (FixStep, bool) {
+// the working copy (orig is the same stop as it was planned): false when it
+// needs none. Known shut by its new start: move, else skip. Otherwise, a new
+// clash with a locked or booked stop, or known hours that close before it
+// ends or an end past midnight that it did not have at its planned start:
+// shorten it to fit when that leaves shortestVisitMinutes, else move, else
+// skip. A clash shortening cannot cure (the other stop starts first, or s
+// now starts after it) goes straight to the move. A move takes the stop
+// back to its planned start (see moveBackOrSkip). before is today's clashes
+// at the start of the plan, which a fix does not answer for.
+func (w *workingDays) lateFollowUp(in FixInput, s, orig FixStop, before map[clash]bool) (FixStep, bool) {
 	c := in.hours()(w.today, s.checkStop())
-	known := c.Status == placecheck.StatusChecked && !c.HolidayHoursUnknown
-	if known && (c.Hours == placecheck.HoursShutByThen || c.Hours == placecheck.HoursShutThatDay) {
-		return w.moveOrSkip(s, in.hours(), in.TodayDate), true
+	if knownHours(c) && (c.Hours == placecheck.HoursShutByThen || c.Hours == placecheck.HoursShutThatDay) {
+		return w.moveBackOrSkip(in, s, orig), true
 	}
 
 	// The stop's own length decides midnight and the shortened duration; a
@@ -202,10 +228,12 @@ func (w *workingDays) lateFollowUp(in FixInput, s FixStop, before map[clash]bool
 		dur = int(*s.Duration)
 	}
 	end, need, fits := start+dur, false, true
-	if end > midnightMinute {
+	if end > midnightMinute && int(*orig.Start)+dur <= midnightMinute {
 		need, end = true, midnightMinute
 	}
-	if known && c.Hours == placecheck.HoursClosesEarly {
+	was := in.hours()(w.today, orig.checkStop())
+	closedEarly := knownHours(was) && was.Hours == placecheck.HoursClosesEarly
+	if knownHours(c) && c.Hours == placecheck.HoursClosesEarly && !closedEarly {
 		need = true
 		if c.ClosesMinute > start {
 			end = min(end, c.ClosesMinute)
@@ -213,7 +241,7 @@ func (w *workingDays) lateFollowUp(in FixInput, s FixStop, before map[clash]bool
 			fits = false
 		}
 	}
-	if blocks := w.newBlocks(in, s.ID, before); len(blocks) > 0 {
+	if blocks := w.newClashes(in, s.ID, before, true); len(blocks) > 0 {
 		need = true
 		slots := map[uuid.UUID]Slot{}
 		for _, sl := range DaySlots(w.days[w.today].Stops, in.DayStartMinute, in.NowMinute) {
@@ -234,7 +262,36 @@ func (w *workingDays) lateFollowUp(in FixInput, s FixStop, before map[clash]bool
 	if left := end - start; fits && left >= shortestVisitMinutes {
 		return shortenStep(s, left), true
 	}
-	return w.moveOrSkip(s, in.hours(), in.TodayDate), true
+	return w.moveBackOrSkip(in, s, orig), true
+}
+
+// moveBackOrSkip moves shifted stop s to the nearest later day it can take
+// at its planned start (orig's), and gives it that start back in the same
+// step: the lateness is today's, not that day's. With no such day it skips
+// s. The retime is one StopRetime accepts: s is OPEN and timed, and orig's
+// start is the one it was saved with.
+func (w *workingDays) moveBackOrSkip(in FixInput, s, orig FixStop) FixStep {
+	back := s
+	back.Start = orig.Start
+	to, index, ok := placecheck.LaterDay(w.checkDays(), w.today, back.checkStop(), in.hours(), in.TodayDate, false)
+	if !ok {
+		return skipStep(s)
+	}
+	d := w.days[to]
+	line := fmt.Sprintf(movedLine, s.Name, d.Number)
+	from, planned, op := *s.Start, *orig.Start, *orig.Start
+	return FixStep{
+		Line: line,
+		Changes: []FixChange{{
+			Kind: FixMovedDay, StopID: s.ID, StopName: s.Name,
+			FromStart: &from, ToStart: &planned,
+			ToDayID: d.ID, ToDayNumber: d.Number, Why: line,
+		}},
+		Ops: []StopOp{
+			{Kind: StopRetime, StopID: s.ID, Start: &op},
+			{Kind: StopMoveOp, StopID: s.ID, ToDayID: d.ID, ToIndex: index},
+		},
+	}
 }
 
 // partner is the other stop of a clash that involves id.
@@ -248,16 +305,17 @@ func (k clash) partner(id uuid.UUID) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
 
-// newBlocks is the clashes between stop id and a locked or booked stop of
-// today on the working copy that were not there at the start (before).
-func (w *workingDays) newBlocks(in FixInput, id uuid.UUID, before map[clash]bool) []clash {
+// newClashes is the clashes of stop id on the working copy that were not
+// there at the start (before); with untouchable, only those with a locked
+// or booked stop.
+func (w *workingDays) newClashes(in FixInput, id uuid.UUID, before map[clash]bool, untouchable bool) []clash {
 	var out []clash
 	for k := range w.clashes(in) {
 		other, ok := k.partner(id)
 		if !ok || before[k] {
 			continue
 		}
-		if o, ok := w.todayStop(other); ok && !o.touchable() {
+		if o, ok := w.todayStop(other); ok && (!untouchable || !o.touchable()) {
 			out = append(out, k)
 		}
 	}
