@@ -28,9 +28,9 @@ var fixPhrases = []struct {
 
 var (
 	// otherDays are folded words that put a message on a day other than
-	// today: named days, weeks, "next", and months ("may" only beside a
-	// number, see namesOtherDay).
-	otherDays = setOf("tomorrow", "yesterday", "weekend", "weekends", "week", "weeks", "next",
+	// today: named days, weeks and months ("may" only beside a number, and
+	// "next" only before a time word: see namesOtherDay).
+	otherDays = setOf("tomorrow", "yesterday", "weekend", "weekends", "week", "weeks",
 		"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
 		"mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays",
 		"january", "february", "march", "april", "june", "july", "august", "september",
@@ -66,13 +66,12 @@ var (
 // "the castle is closed, swap it for a museum" is an ordinary edit.
 func FixPhrase(message string) (trip.FixReason, bool) {
 	msg, ok := aboutToday(message)
-	if !ok {
+	if !ok || cutOneHasObject(msg) {
+		// A cut-one with an object is an ordinary edit, whatever else the
+		// message says ("it's raining, skip one museum").
 		return 0, false
 	}
 	for _, row := range fixPhrases {
-		if row.reason == trip.FixCutOne && cutOneHasObject(msg) {
-			return 0, false
-		}
 		rest, hit := msg, false
 		for _, p := range row.phrases {
 			f := FoldName(p)
@@ -155,6 +154,9 @@ func namesOtherDay(folded string) bool {
 			return true
 		case w == "may" && beside(i):
 			return true
+		case w == "next" && i+1 < len(words) && timeWord(words[i+1]):
+			// "next week", "next monday"; not "the next stop".
+			return true
 		case w != "day":
 			continue
 		}
@@ -166,6 +168,12 @@ func namesOtherDay(folded string) bool {
 		}
 	}
 	return false
+}
+
+// timeWord reports whether a folded word names a time "next" can put on
+// another day: a week, a weekday, a day, a month or a date.
+func timeWord(w string) bool {
+	return otherDays[w] || w == "day" || w == "days" || w == "may" || numberish(w) || ordinal.MatchString(w)
 }
 
 // dropWords is folded with every whole-word occurrence of phrase taken out.

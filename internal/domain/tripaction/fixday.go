@@ -733,8 +733,9 @@ func closedStop(in trip.FixInput, message string) uuid.UUID {
 }
 
 // closedFillers are the words a "closed" message may hold and still name
-// nothing.
-var closedFillers = setOf("it", "its", "this", "that", "the", "here", "now", "today", "place", "one")
+// nothing: pronouns, articles, filler and interjections ("ugh, it's closed").
+var closedFillers = setOf("it", "its", "this", "that", "the", "here", "now", "today", "place", "one",
+	"ugh", "argh", "oh", "no", "damn", "so", "well", "just")
 
 // namesNothing reports whether the folded message, with its closed phrase
 // (and a bare "closed" or "shut") taken out, holds only closedFillers.

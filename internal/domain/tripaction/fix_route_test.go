@@ -62,6 +62,13 @@ func TestFixPhrase(t *testing.T) {
 		{"is it raining", 0, false},
 		{"will it be pouring rain", 0, false},
 		{"can you drop one", 0, false},
+		// Follow-ups: "next" is another day only before a time word; a
+		// cut-one with an object blocks every reason.
+		{"the next stop is closed", trip.FixClosed, true},
+		{"skip the next stop", 0, false},
+		{"its raining next monday", 0, false},
+		{"closed next 3 days", 0, false},
+		{"it's raining, skip one museum", 0, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.msg, func(t *testing.T) {
@@ -497,7 +504,7 @@ func TestEditFixClosedOnAStopNotTodayAsks(t *testing.T) {
 
 	// About 60 m from the azulejo museum.
 	res, err := g.svc.Edit(context.Background(), EditRequest{
-		UserID: g.uid, TripID: g.tid, Message: "ugh, it's closed", RequestID: "e1",
+		UserID: g.uid, TripID: g.tid, Message: "it's closed", RequestID: "e1",
 		EditMode: true, AutoApply: true, Lat: f64(38.7252), Lon: f64(-9.1131),
 	})
 	require.NoError(t, err)
@@ -506,4 +513,20 @@ func TestEditFixClosedOnAStopNotTodayAsks(t *testing.T) {
 	require.Equal(t, "Which stop is closed?", res.Summary)
 	require.Empty(t, g.plans.edits)
 	require.Equal(t, 1, g.log.releases)
+}
+
+func TestNextIsAnotherDayOnlyBeforeATimeWord(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"its raining next week":   true,
+		"its raining next monday": true,
+		"next day":                true,
+		"next 24th":               true,
+		"next december":           true,
+		"the next stop is closed": false,
+		"skip the next stop":      false,
+		"whats next":              false,
+	} {
+		require.Equal(t, want, namesOtherDay(FoldName(msg)), msg)
+	}
+	require.True(t, mayFix("skip the next stop"), "an ordinary wording, not blocked by the other-day guard")
 }

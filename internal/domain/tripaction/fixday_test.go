@@ -670,6 +670,13 @@ func TestFixClosedResolvesTheNamedStop(t *testing.T) {
 		res := s.f.mustFix(t, trip.DayFixRequest{Reason: trip.FixClosed, Message: "it's closed", Lat: f64(38.7252), Lon: f64(-9.1131)})
 		require.Equal(t, []uuid.UUID{s.azulejo}, res.ChangedStopIDs)
 	})
+	t.Run("an interjection still names nothing", func(t *testing.T) {
+		for _, msg := range []string{"ugh, it's closed", "oh no it's closed"} {
+			s := build(t)
+			res := s.f.mustFix(t, trip.DayFixRequest{Reason: trip.FixClosed, Message: msg, Lat: f64(38.7252), Lon: f64(-9.1131)})
+			require.Equal(t, []uuid.UUID{s.azulejo}, res.ChangedStopIDs, msg)
+		}
+	})
 	t.Run("the only known-shut stop", func(t *testing.T) {
 		s := build(t)
 		s.f.svc.d.Hours = shut("Time Out Market")
