@@ -1218,3 +1218,13 @@ func TestFixTurnFromACoPlannerSuggests(t *testing.T) {
 		require.ErrorIs(t, err, trip.ErrFixOff)
 	})
 }
+
+// R-F4 (provisional): two and a half hours behind is a free note, not a shift.
+func TestFixMoreThanTwoHoursLateIsFree(t *testing.T) {
+	f := newFixFixture(t, []trip.TripStop{timedStop(plain("A"), 450, 60), timedStop(plain("B"), 720, 60)})
+	f.svc.d.Meter = failMeter{t}
+	res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixRunningLate})
+	require.True(t, res.NothingToDo)
+	require.Equal(t, "That's more than two hours behind. Tick off what you've done, then try again.", res.Summary)
+	require.Empty(t, f.plans.edits)
+}

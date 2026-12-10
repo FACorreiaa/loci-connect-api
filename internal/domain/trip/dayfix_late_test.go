@@ -693,3 +693,21 @@ func TestThePositionBoundIsAnHoursWalk(t *testing.T) {
 	in.Position = &routeorder.Position{Lat: *b.Lat, Lon: *b.Lon}
 	assert.NotNil(t, in.UsablePosition())
 }
+
+// R-F4 (provisional): more than maxLateMinutes behind is most likely stops
+// left unticked, so the day is not shifted: the traveller is asked to tick
+// off what is done. Nothing changes, so nothing is charged.
+func TestRunningLateMoreThanTwoHoursIsANote(t *testing.T) {
+	a, b, c := lateStops()
+	in := fixIn(FixRunningLate, 0, fixDay(a, b, c), fixDay())
+	in.NowMinute = 12 * 60 // L = 120
+	p := PlanDayFix(in)
+	require.Len(t, p.Steps, 1)
+	requireShift(t, p.Steps[0], 120, []FixStop{a, b, c}, []int32{720, 840, 1020})
+	lateInvariants(t, in, p)
+
+	in = fixIn(FixRunningLate, 0, fixDay(a, b, c), fixDay())
+	in.NowMinute = 12*60 + 5 // L = 125
+	assert.Equal(t, FixPlan{Note: "That's more than two hours behind. Tick off what you've done, then try again."}, PlanDayFix(in))
+	assert.Equal(t, "That's more than two hours behind. Tick off what you've done, then try again.", FixSummary(PlanDayFix(in), nil))
+}

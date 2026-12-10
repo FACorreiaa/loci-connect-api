@@ -17,8 +17,10 @@ const (
 	onTimeNote      = "You're on time. Nothing to fix."
 	noTimedNote     = "No timed stops left today. Nothing to fix."
 	nothingLateNote = "Nothing left today that can be moved."
-	shiftLine       = "Moved the rest of today %d min later."
-	shortenedLine   = "Shortened %s to %d min."
+	// tooLateNote answers an L past maxLateMinutes (ruling R-F4, provisional).
+	tooLateNote   = "That's more than two hours behind. Tick off what you've done, then try again."
+	shiftLine     = "Moved the rest of today %d min later."
+	shortenedLine = "Shortened %s to %d min."
 	// With a walk from the traveller's position in L, the lines carry no
 	// minutes: the summary and each Why are stored, and no stored wording is
 	// built from a position (ruling R12b).
@@ -44,6 +46,11 @@ const (
 	// stale or a default (a web client with no geolocation sends a city
 	// centre), and the fix runs as if it had none (ruling R-F1).
 	maxWalkMinutes = 60
+	// maxLateMinutes is the most L a fix shifts the day by. L is measured
+	// from the first OPEN timed stop, so more than this is most likely
+	// stops done but never ticked: the fix asks for the ticks instead of
+	// moving the day hours later (ruling R-F4, provisional).
+	maxLateMinutes = 120
 )
 
 // planLate is Running late: every touchable OPEN timed stop of today moves L
@@ -62,6 +69,9 @@ func planLate(in FixInput, w *workingDays) FixPlan {
 	late, walked := lateMinutes(in, timed[0])
 	if late <= lateStepMinutes {
 		return FixPlan{Note: onTimeNote}
+	}
+	if late > maxLateMinutes {
+		return FixPlan{Note: tooLateNote}
 	}
 
 	var shifted, beyond []FixStop
