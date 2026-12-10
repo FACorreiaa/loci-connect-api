@@ -371,6 +371,12 @@ func TestCutOnePrefersAKnownShutStop(t *testing.T) {
 			c,
 		},
 		{
+			"shut that day beats shut by then, though later",
+			[]FixStop{a, far, b, c},
+			map[uuid.UUID]placecheck.Check{a.ID: ck(placecheck.HoursShutByThen), c.ID: ck(placecheck.HoursShutThatDay)},
+			c,
+		},
+		{
 			"shut by then beats closing early",
 			[]FixStop{a, far, b, c},
 			map[uuid.UUID]placecheck.Check{a.ID: ck(placecheck.HoursClosesEarly), b.ID: ck(placecheck.HoursShutByThen)},
@@ -580,6 +586,11 @@ func TestCapKeepsTheLongestConsistentPrefix(t *testing.T) {
 			require.Len(t, dropped, tt.dropped)
 			assert.Equal(t, steps[:tt.kept], kept)
 			assert.Equal(t, steps[tt.kept:], dropped)
+
+			// A planner may add to kept without writing over dropped.
+			first := dropped[0]
+			_ = append(kept, FixStep{Line: "Added."})
+			assert.Equal(t, first, dropped[0])
 		})
 	}
 

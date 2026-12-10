@@ -487,10 +487,10 @@ func fixCheck(in FixInput) func(applied []FixStep) bool {
 func capSteps(steps []FixStep, check func(applied []FixStep) bool) (kept, dropped []FixStep) {
 	for n := min(len(steps), maxFixSteps); n > 0; n-- {
 		if check(steps[:n]) {
-			return steps[:n], steps[n:]
+			return steps[:n:n], steps[n:]
 		}
 	}
-	return steps[:0], steps
+	return steps[:0:0], steps
 }
 
 // line is the step's sentence. A replacement the orchestrator filled in
