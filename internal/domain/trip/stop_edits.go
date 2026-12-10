@@ -20,7 +20,9 @@ import (
 var (
 	ErrStopNotFound = invalid("stop not found")
 	ErrDayNotFound  = invalid("day not found in trip")
-	// ErrStopNotOpen refuses a skip of a stop the traveller already marked.
+	// ErrStopNotOpen refuses a skip or a retime of a stop the traveller (or an
+	// earlier op in the same batch) already marked done or skipped: a fix that
+	// meets it plans again around the mark.
 	ErrStopNotOpen = invalid("that stop is already done or skipped")
 )
 
@@ -166,11 +168,19 @@ func moveStop(t *Trip, stopID, toDayID uuid.UUID, toIndex int) error {
 }
 
 // retimeStop sets a stop's start minute and/or duration; a nil one keeps the
-// current value. Nothing changes unless both are in range.
+// current value. Nothing changes unless both are in range. A stop that is
+// not open is refused (its mark wins, as for a skip), and so is a start for
+// a stop that has none: an untimed stop never gets a time.
 func retimeStop(t *Trip, stopID uuid.UUID, start, duration *int32) error {
 	s, _ := FindStop(t, stopID)
 	if s == nil {
 		return ErrStopNotFound
+	}
+	if !s.Open() {
+		return ErrStopNotOpen
+	}
+	if start != nil && s.StartMinute == nil {
+		return invalid("an untimed stop is not given a time")
 	}
 	if start != nil && (*start < 0 || *start > 1439) {
 		return invalid("a start must be a minute of the day (0-1439)")
@@ -274,10 +284,15 @@ type EditMeta struct {
 // them. A later op sees what the earlier ones did.
 //
 // The id a caller puts on an added stop is not kept: the repository picks new
-// ids for new stops when it saves. Aiming a later op at a stop the batch adds
-// works only in memory, through that id; read new ids off the returned trip.
-// A remove, replace or move must name its stop, so a nil StopID (which would
-// hit an added stop left without an id) is refused.
+// ids for new stops when it saves; read new ids off the returned trip. A later
+// op can aim at a stop the batch adds through that id: a remove, replace, move
+// or retime of it is saved with the stop, but a skip of it is not, since a
+// SKIPPED mark is written only for a stop the save keeps under an id it
+// already had (the added stop comes back open). The same holds for a skip of
+// a stop the batch then removes or replaces: no mark is written. A stop the
+// batch skipped is no longer open, so a later retime of it is refused. Every
+// op but an add must name its stop, so a nil StopID (which would hit an added
+// stop left without an id) is refused.
 func (s *Service) EditStops(ctx context.Context, userID, tripID uuid.UUID, baseVersion int64, meta EditMeta, ops []StopOp) (*Trip, error) {
 	if len(ops) == 0 {
 		return nil, invalid("no stop edits")

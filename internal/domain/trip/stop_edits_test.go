@@ -375,3 +375,50 @@ func TestStopSkipOnlyInAFix(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidEdit)
 	require.Zero(t, mem.saves)
 }
+
+// A retime between the fix's plan and its write meets a stop the traveller
+// has since ticked: it is refused, and the fix plans again.
+func TestStopRetimeNeedsAnOpenStop(t *testing.T) {
+	for _, status := range []int16{StopStatusDone, StopStatusSkipped} {
+		svc, mem, uid, tid, stop := retimeFixture()
+		mem.trip.Days[0].Stops[0].Status = status
+		_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+			[]StopOp{{Kind: StopRetime, StopID: stop, Start: ptr[int32](660)}})
+		require.ErrorIs(t, err, ErrStopNotOpen, "status %d", status)
+		require.Zero(t, mem.saves)
+		require.Equal(t, int32(600), *mem.trip.Days[0].Stops[0].StartMinute, "nothing changed")
+	}
+
+	// A stop the same batch skipped is no longer open either.
+	svc, mem, uid, tid, stop := retimeFixture()
+	_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+		[]StopOp{{Kind: StopSkip, StopID: stop}, {Kind: StopRetime, StopID: stop, Duration: ptr[int32](30)}})
+	require.ErrorIs(t, err, ErrStopNotOpen)
+	require.Zero(t, mem.saves)
+}
+
+// Untimed stops never get a time; their duration may still change.
+func TestStopRetimeNeverTimesAnUntimedStop(t *testing.T) {
+	untimed := func() (*Service, *memTrips, uuid.UUID, uuid.UUID, uuid.UUID) {
+		svc, mem, uid, tid, stop := retimeFixture()
+		mem.trip.Days[0].Stops[0].StartMinute = nil
+		return svc, mem, uid, tid, stop
+	}
+
+	svc, mem, uid, tid, stop := untimed()
+	_, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+		[]StopOp{{Kind: StopRetime, StopID: stop, Start: ptr[int32](660), Duration: ptr[int32](45)}})
+	require.ErrorIs(t, err, ErrInvalidEdit)
+	require.NotErrorIs(t, err, ErrStopNotOpen)
+	require.Zero(t, mem.saves)
+	require.Nil(t, mem.trip.Days[0].Stops[0].StartMinute)
+	require.Equal(t, int32(90), *mem.trip.Days[0].Stops[0].DurationMinutes, "nothing changed")
+
+	svc, _, uid, tid, stop = untimed()
+	got, err := svc.EditStops(context.Background(), uid, tid, 3, EditMeta{Source: FixSource},
+		[]StopOp{{Kind: StopRetime, StopID: stop, Duration: ptr[int32](45)}})
+	require.NoError(t, err)
+	s, _ := FindStop(got, stop)
+	require.Nil(t, s.StartMinute, "still untimed")
+	require.Equal(t, int32(45), *s.DurationMinutes)
+}

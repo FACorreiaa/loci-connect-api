@@ -679,6 +679,9 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 	if err != nil {
 		return err
 	}
+	if err := undoSkipMarks(ctx, tx, t, baseVersion); err != nil {
+		return err
+	}
 	if err := readStopMarks(ctx, tx, t); err != nil {
 		return err
 	}
@@ -732,23 +735,60 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 // transaction, and returns the stops it marked. An existing mark wins: a stop
 // ticked between EditStops' reload and this insert keeps its tick and is not
 // returned, so neither the snapshot nor Undo counts it as skipped.
+//
+// Only stops the save kept are marked (t.Days holds the saved ids by now): a
+// skip of a stop the same batch removed or replaced, or of one it added (saved
+// under a new id), marks nothing.
 func writeSkipMarks(ctx context.Context, tx pgx.Tx, t *Trip) ([]uuid.UUID, error) {
 	if t.ChangeSource != FixSource || len(t.skipIDs) == 0 {
+		return nil, nil
+	}
+	saved := map[uuid.UUID]bool{}
+	for _, d := range t.Days {
+		for _, s := range d.Stops {
+			saved[s.ID] = true
+		}
+	}
+	ids := make([]uuid.UUID, 0, len(t.skipIDs))
+	for _, id := range t.skipIDs {
+		if saved[id] {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `
 		INSERT INTO trip_stop_marks (stop_id, trip_id, status)
 		SELECT unnest($1::uuid[]), $2, 3
 		ON CONFLICT (stop_id) DO NOTHING
-		RETURNING stop_id`, t.skipIDs, t.ID)
+		RETURNING stop_id`, ids, t.ID)
 	if err != nil {
 		return nil, fmt.Errorf("skip stops: %w", err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil {
 		return nil, fmt.Errorf("skip stops: %w", err)
 	}
-	return ids, nil
+	return marked, nil
+}
+
+// undoSkipMarks is a fix's Undo taking back its marks. A restore of the
+// version just before the base is the Undo of the base version's save; if
+// that save was a fix, its snapshot lists the stops it marked SKIPPED, and
+// those marks go. Nothing else a restore does touches marks: a stop ticked
+// DONE since keeps its tick, and an older restore leaves every mark alone.
+func undoSkipMarks(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error {
+	if t.ChangeSource != "restore" || t.restoredVersion != baseVersion-1 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM trip_stop_marks m USING trip_snapshots s
+		WHERE s.trip_id = $1 AND s.version = $2 AND m.trip_id = $1
+		  AND m.stop_id = ANY(s.skipped_stop_ids) AND m.status = 3`, t.ID, baseVersion); err != nil {
+		return fmt.Errorf("undo skip marks: %w", err)
+	}
+	return nil
 }
 
 // readStopMarks sets every stop's Status and StatusAt to what trip_stop_marks

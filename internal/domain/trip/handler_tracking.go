@@ -343,6 +343,9 @@ func (h *Handler) RestoreTripVersion(ctx context.Context, req *connect.Request[t
 		}
 	}
 	cur.restoreIDs = restoreIDs
+	// Restoring the version just before a fix is that fix's Undo: writeTrip
+	// then re-opens the stops the fix skipped.
+	cur.restoredVersion = req.Msg.GetVersion()
 	cur.dayDelta = len(snap.Days) - before
 	cur.ChangeSource = "restore"
 	cur.ChangeSummary = fmt.Sprintf("Restored version %d", req.Msg.GetVersion())
