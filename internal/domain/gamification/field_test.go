@@ -527,3 +527,67 @@ func TestOnlyExplorationKeepsTheStreak(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishDayIfDoneFinishesAndPaysOnce(t *testing.T) {
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 2, 1)
+	day := trip.Days[0]
+	// The fix wrote the skip, the traveller ticked the other: no MarkStop ran
+	// the day-finished check for the skip.
+	repo.trips[trip.ID].state.Days[0].Stops[0].Status = StopDone
+	repo.trips[trip.ID].state.Days[0].Stops[1].Status = StopSkipped
+	ctx := context.Background()
+
+	if _, err := s.FinishDayIfDone(ctx, uuid.New(), trip.ID, day.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("someone else's trip: %v", err)
+	}
+	if _, err := s.FinishDayIfDone(ctx, u, trip.ID, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown day: %v", err)
+	}
+	first, err := s.FinishDayIfDone(ctx, u, trip.ID, day.ID)
+	if err != nil || first.Points != Rules[KindTripDayCompleted].Points || first.TripCompleted {
+		t.Fatalf("first = %+v, %v; want the day's points", first, err)
+	}
+	if repo.trips[trip.ID].state.Days[0].CompletedAt == nil {
+		t.Fatal("the day is not marked completed")
+	}
+	again, err := s.FinishDayIfDone(ctx, u, trip.ID, day.ID)
+	if err != nil || again.Points != 0 {
+		t.Fatalf("second = %+v, %v; want nothing", again, err)
+	}
+}
+
+func TestFinishDayIfDoneNeedsOneDoneStop(t *testing.T) {
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 2)
+	for i := range repo.trips[trip.ID].state.Days[0].Stops {
+		repo.trips[trip.ID].state.Days[0].Stops[i].Status = StopSkipped
+	}
+	res, err := s.FinishDayIfDone(context.Background(), u, trip.ID, trip.Days[0].ID)
+	if err != nil || res.Points != 0 || res.TripCompleted {
+		t.Fatalf("all skipped = %+v, %v; want zero", res, err)
+	}
+	if repo.trips[trip.ID].state.Days[0].CompletedAt != nil {
+		t.Fatal("a day skipped whole is marked completed")
+	}
+}
+
+func TestFinishDayIfDoneIsOffWithPoints(t *testing.T) {
+	repo := newFakeRepo()
+	s := NewService(repo, nil, nil, nil, false)
+	s.now = func() time.Time { return noon }
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 1)
+	repo.trips[trip.ID].state.Days[0].Stops[0].Status = StopDone
+	res, err := s.FinishDayIfDone(context.Background(), u, trip.ID, trip.Days[0].ID)
+	if err != nil || res.Points != 0 || res.TripCompleted || len(res.Unlocked) != 0 {
+		t.Fatalf("points off = %+v, %v; want zero", res, err)
+	}
+	if repo.trips[trip.ID].state.Days[0].CompletedAt != nil {
+		t.Fatal("points off still completed the day")
+	}
+}

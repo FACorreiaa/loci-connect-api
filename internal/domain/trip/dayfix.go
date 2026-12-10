@@ -2,10 +2,12 @@ package trip
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	achievementv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/achievement"
 	"github.com/google/uuid"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/placecheck"
@@ -45,6 +47,43 @@ type FixChange struct {
 	NewStopName                                  string
 	HoursUnverified                              bool
 	Why                                          string
+}
+
+// ErrFixOff is what a fix answers while FIX_MY_DAY_ENABLED is off.
+var ErrFixOff = errors.New("fix my day is not enabled")
+
+// DayFinish is what finishing the day paid, when a fix's skip finished it.
+type DayFinish struct {
+	PointsAwarded             int
+	DayFinished, TripFinished bool
+	Unlocked                  []*achievementv1.Achievement
+}
+
+// DayFixRequest asks to fix the owner's day.
+type DayFixRequest struct {
+	UserID, TripID uuid.UUID
+	DayID          uuid.UUID // Nil: the trip's day dated today
+	Reason         FixReason
+	StopID         uuid.UUID // optional
+	Message        string    // chat only: may name the closed stop
+	// Lat and Lon are the traveller's position, used only for walking time,
+	// detours and "the stop I am at". Never stored, logged or traced.
+	Lat, Lon    *float64 `json:"-"`
+	Timezone    string
+	BaseVersion int64 // 0: whatever the trip is at
+	RequestID   string
+}
+
+// DayFixResult is what a fix did.
+type DayFixResult struct {
+	Trip                         *Trip // after a write; the loaded trip otherwise
+	Changes                      []FixChange
+	Summary                      string
+	PriorVersion, AppliedVersion int64
+	NothingToDo                  bool
+	Finish                       *DayFinish
+	AddedStopIDs, ChangedStopIDs []uuid.UUID
+	Replayed                     bool
 }
 
 // FixStop is one stop of today as the "Fix my day" planner sees it: just

@@ -55,6 +55,29 @@ type EditResult struct {
 	// InFlight: a re-send whose first attempt has not finished. It carries
 	// nothing yet; the caller asks the client to try again shortly.
 	InFlight bool
+	// Fix: the turn was a "Fix my day". NothingToDo, Changes and Finish are
+	// the fix's (see trip.DayFixResult).
+	Fix         bool
+	NothingToDo bool
+	Changes     []trip.FixChange
+	Finish      *trip.DayFinish
+}
+
+// FixEdit is a fix's result as an edit turn's. Trip is set only when the
+// fix wrote one, as for any edit.
+func FixEdit(r *trip.DayFixResult, tripID uuid.UUID) *EditResult {
+	if r == nil {
+		return &EditResult{TripID: tripID, Fix: true, NothingToDo: true}
+	}
+	out := &EditResult{
+		TripID: tripID, PriorVersion: r.PriorVersion, AppliedVersion: r.AppliedVersion,
+		AddedStopIDs: r.AddedStopIDs, ChangedStopIDs: r.ChangedStopIDs, Summary: r.Summary,
+		Replayed: r.Replayed, Fix: true, NothingToDo: r.NothingToDo, Changes: r.Changes, Finish: r.Finish,
+	}
+	if r.AppliedVersion != r.PriorVersion {
+		out.Trip = r.Trip
+	}
+	return out
 }
 
 // Empty is a turn that wrote nothing, offered no cards, left nothing

@@ -103,9 +103,18 @@ type Deps struct {
 	// EditLog dedupes a re-sent edit turn by request_id. Nil never dedupes (tests).
 	EditLog EditLog
 	// Fix holds the "Fix my day" flags; the zero value is everything off.
-	Fix    FixConfig
-	Logger *slog.Logger
-	Now    func() time.Time
+	Fix FixConfig
+	// The rest of "Fix my day"; each may be nil. FixStore nil: no city zone
+	// or centre (the request's zone, else UTC); Hourly nil: no weather;
+	// Hours nil: hours unknown; PlaceInfo nil: no category or position for
+	// stops; DayFinisher nil: no points for a day a skip finishes.
+	FixStore    FixStore
+	Hourly      HourlyWeather
+	Hours       HeldHours
+	PlaceInfo   trip.PlaceLookup
+	DayFinisher DayFinisher
+	Logger      *slog.Logger
+	Now         func() time.Time
 }
 
 // FixConfig is the "Fix my day" feature's switches.
