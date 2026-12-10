@@ -56,9 +56,11 @@ const (
 	noDayTodayNote = "This trip has no day today."
 	// sentToOwnerNote answers a co-planner's fix: a card went to the owner.
 	sentToOwnerNote = "Sent to the trip's planner."
-	// whichStopNote is trip's own answer to a "closed" that names no stop
-	// of today's, repeated here as it is unexported there.
+	// whichStopNote and travelDayNote are trip's own answers to a "closed"
+	// that names no stop of today's and to a fix of a travel day, repeated
+	// here as they are unexported there.
 	whichStopNote = "Which stop is closed?"
+	travelDayNote = "Today is a travel day. Nothing to fix."
 	// nothingNowNote answers a fix whose every change the save undid (a tick
 	// beat its only skip) when the plan has no sentence of its own.
 	nothingNowNote = "Nothing to change now."
@@ -146,6 +148,10 @@ func (s *Service) fixDay(ctx context.Context, req trip.DayFixRequest) (*trip.Day
 // FixTurn answers a typed or dictated fix: FixDay for the owner, a fix_day
 // card for a co-planner (decision 4), as an EditResult with Fix set.
 func (s *Service) FixTurn(ctx context.Context, req trip.DayFixRequest) (*EditResult, error) {
+	// TODO: a co-planner's re-sent FixTurn is not deduped (FixDay's claim
+	// never runs: its owner-scoped load fails first), so it would store a
+	// second card and push again. Latent: routeFix sends a co-planner's
+	// trip to RouteEdit, and Edit's claim does dedupe and replay the card.
 	res, err := s.FixDay(ctx, req)
 	if errors.Is(err, trip.ErrNotFound) && s.together() {
 		// FixDay's load is owner-scoped: someone else on the trip suggests.
@@ -169,11 +175,12 @@ func (s *Service) fixTurnSuggest(ctx context.Context, req trip.DayFixRequest) (*
 	if t == nil || owner {
 		return nil, trip.ErrNotFound
 	}
-	var today int
-	if req.DayID == uuid.Nil {
-		today = s.dayToday(ctx, t, req.UserID)
-	} else if today = dayIndexOf(t, req.DayID); today < 0 {
-		return nil, trip.ErrDayNotFound
+	// The day is judged as the owner's fix judges it: in the city's zone,
+	// filled from the forecast when it is not stored. No position is given.
+	r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, DayID: req.DayID})
+	today, _, _, err := r.today(ctx, t)
+	if err != nil {
+		return nil, err
 	}
 	stop := uuid.Nil
 	if req.Reason == trip.FixClosed && today >= 0 {
@@ -187,18 +194,22 @@ func (s *Service) fixTurnSuggest(ctx context.Context, req trip.DayFixRequest) (*
 			stop = namedToday(day, req.Message)
 		}
 	}
-	return s.suggestFix(ctx, req.UserID, t, req.Reason, today, stop)
+	return s.suggestFix(ctx, r, t, req.Reason, today, stop)
 }
 
-// suggestFix is a co-planner's fix on t: a fix_day card for the owner on
-// t.Days[today] (proposeFix, SourceChat), never a change, nothing spent. No
-// day today (-1) answers so, and a closed with no stop surely on today asks
-// which, as the owner's fix would; neither makes a card.
-func (s *Service) suggestFix(ctx context.Context, userID uuid.UUID, t *trip.Trip, reason trip.FixReason, today int, stop uuid.UUID) (*EditResult, error) {
+// suggestFix is r's caller's fix on t as a co-planner: a fix_day card for
+// the owner on t.Days[today] (proposeFix, SourceChat), never a change,
+// nothing spent. No day today (-1) and a travel day answer as the owner's
+// fix would, and a closed with no stop surely on today asks which; none of
+// them makes a card or tells the owner.
+func (s *Service) suggestFix(ctx context.Context, r *fixRun, t *trip.Trip, reason trip.FixReason, today int, stop uuid.UUID) (*EditResult, error) {
 	res := &EditResult{TripID: t.ID, PriorVersion: t.Version, AppliedVersion: t.Version, Fix: true}
 	switch {
 	case today < 0:
 		res.NothingToDo, res.Summary = true, noDayTodayNote
+		return res, nil
+	case t.Days[today].TravelDay:
+		res.NothingToDo, res.Summary = true, travelDayNote
 		return res, nil
 	case reason == trip.FixClosed && stop == uuid.Nil:
 		res.NothingToDo, res.Summary = true, whichStopNote
@@ -208,7 +219,7 @@ func (s *Service) suggestFix(ctx context.Context, userID uuid.UUID, t *trip.Trip
 	if reason == trip.FixClosed {
 		a.StopID = stop.String()
 	}
-	p, err := s.proposeFix(ctx, userID, t, a, SourceChat, t.Version)
+	p, err := s.proposeFixIn(ctx, r, t, a, SourceChat, t.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -243,8 +254,15 @@ func namedToday(d *trip.TripDay, message string) uuid.UUID {
 //
 // A co-planner's fix is the fix_day card FixTurn makes (suggestFix): it
 // spends nothing, and Edit's claim records the card so a re-send replays it.
+// Its day is judged again as a fix judges it (dayToday reads stored zones
+// only), so the card is for the city's today.
 func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, a Action, today int) (*EditResult, error) {
 	if !owner {
+		r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID})
+		today, _, _, err := r.today(ctx, t)
+		if err != nil {
+			return nil, err
+		}
 		stop := uuid.Nil
 		if fixReasons[a.Reason] == trip.FixClosed && today >= 0 {
 			day := &t.Days[today]
@@ -254,7 +272,7 @@ func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, ow
 				stop = st.ID
 			}
 		}
-		return s.suggestFix(ctx, req.UserID, t, fixReasons[a.Reason], today, stop)
+		return s.suggestFix(ctx, r, t, fixReasons[a.Reason], today, stop)
 	}
 	fr := trip.DayFixRequest{
 		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message,
@@ -363,7 +381,7 @@ func fixReplay(prior *EditRecord, t *trip.Trip) (*trip.DayFixResult, error) {
 // reloaded trip, without charging again; any failure after the charge
 // refunds it.
 func (s *Service) runFix(ctx context.Context, req trip.DayFixRequest, t *trip.Trip) (*trip.DayFixResult, error) {
-	r := &fixRun{s: s, req: req, now: s.d.Now(), cities: map[uuid.UUID]*fixCity{}, places: map[string]fixPlace{}}
+	r := s.newFixRun(req)
 	p, err := r.plan(ctx, t, true)
 	if err != nil {
 		return nil, err
@@ -401,6 +419,12 @@ func (s *Service) runFix(ctx context.Context, req trip.DayFixRequest, t *trip.Tr
 		refund()
 	}
 	return res, nil
+}
+
+// newFixRun is a fix's lookups for req, empty. A fix_day card uses one too,
+// with no position, to judge its day exactly as the fix will.
+func (s *Service) newFixRun(req trip.DayFixRequest) *fixRun {
+	return &fixRun{s: s, req: req, now: s.d.Now(), cities: map[uuid.UUID]*fixCity{}, places: map[string]fixPlace{}}
 }
 
 // fixRun is one fix: what it looked up, kept across the replan.
@@ -493,8 +517,7 @@ func (r *fixRun) today(ctx context.Context, t *trip.Trip) (di int, loc *time.Loc
 	}
 	for _, i := range cands {
 		d := t.Days[i]
-		c := r.city(ctx, t, d)
-		zone := r.zone(ctx, c)
+		zone, c := r.dayZone(ctx, t, d)
 		if d.Date != nil && dateOf(d.Date.UTC()).Equal(todayIn(r.now, zone)) {
 			return i, zone, c, nil
 		}
@@ -503,6 +526,14 @@ func (r *fixRun) today(ctx context.Context, t *trip.Trip) (di int, loc *time.Loc
 		return -1, nil, nil, errNotToday
 	}
 	return -1, nil, nil, nil
+}
+
+// dayZone is the zone d is judged in and its city: the city's zone (filled
+// from the forecast when not stored, see city), else the request's, else
+// the user's, else UTC. A fix and a fix_day card both judge "today" here.
+func (r *fixRun) dayZone(ctx context.Context, t *trip.Trip, d trip.TripDay) (*time.Location, *fixCity) {
+	c := r.city(ctx, t, d)
+	return r.zone(ctx, c), c
 }
 
 // city is what the fix knows of the city d is spent in

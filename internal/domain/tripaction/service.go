@@ -523,13 +523,6 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 	if err != nil {
 		return nil, nil, err
 	}
-	if p.Action.Kind == KindFixDay {
-		// A fix is the owner's to run and to pay for, whoever else may apply
-		// cards. Refused before the claim, so the card stays pending.
-		if err := s.ownsTrip(ctx, userID, p.TripID); err != nil {
-			return nil, nil, err
-		}
-	}
 	if p.Status != StatusPending {
 		return nil, nil, ErrNotPending
 	}
@@ -579,23 +572,6 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 	msg := s.confirm(ctx, p, opt, said)
 	s.applied(ctx, userID, p, t, msg.Content)
 	return t, msg, nil
-}
-
-// ownsTrip is nil when userID owns tripID, else ErrForbidden. Without
-// planning together, applicable only ever hands the caller their own card,
-// on a trip they own.
-func (s *Service) ownsTrip(ctx context.Context, userID, tripID uuid.UUID) error {
-	if !s.together() {
-		return nil
-	}
-	_, role, err := s.d.Members.Resolve(ctx, userID, tripID)
-	if err != nil {
-		return err
-	}
-	if role != trip.RoleOwner {
-		return ErrForbidden
-	}
-	return nil
 }
 
 // ApplyCurrent applies a proposal against the trip as it is now. It is for

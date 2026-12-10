@@ -141,15 +141,24 @@ const (
 // proposeFix stores a fix_day card on t for userID and tells the owner.
 //
 // The card holds the reason, the day and, for closed, the stop, and nothing
-// else: a position never reaches a card. The day must be on t and dated
-// today in its city's zone (else the proposer's users.timezone, else UTC),
-// and a closed stop must be one of that day's. The card expires at the end
-// of that local day. Nothing is spent here: the owner's confirm runs the
-// fix (apply) and pays for it. The caller has checked userID may edit t.
+// else: a position never reaches a card. The day must be on t, not a travel
+// day, and dated today in its city's zone, judged as a fix judges it
+// (fixRun.dayZone: the stored zone, else the forecast's, which is then
+// stored; else the proposer's users.timezone; else UTC). A closed stop must
+// be one of that day's. The card expires at the end of that local day.
+// Nothing is spent here: the owner's confirm runs the fix (apply) and pays
+// for it. The caller has checked userID may edit t.
 func (s *Service) proposeFix(ctx context.Context, userID uuid.UUID, t *trip.Trip, a Action, source Source, baseVersion int64) (*Proposal, error) {
+	return s.proposeFixIn(ctx, s.newFixRun(trip.DayFixRequest{UserID: userID, TripID: t.ID}), t, a, source, baseVersion)
+}
+
+// proposeFixIn is proposeFix with the run that already looked up t's cities,
+// so a zone filled from the forecast is asked for and stored once.
+func (s *Service) proposeFixIn(ctx context.Context, r *fixRun, t *trip.Trip, a Action, source Source, baseVersion int64) (*Proposal, error) {
 	if !s.d.Fix.Enabled {
 		return nil, trip.ErrFixOff
 	}
+	userID := r.req.UserID
 	reason, ok := fixReasons[a.Reason]
 	if !ok {
 		return nil, bad("unknown fix reason %q", a.Reason)
@@ -163,10 +172,12 @@ func (s *Service) proposeFix(ctx context.Context, userID uuid.UUID, t *trip.Trip
 		return nil, bad("that day is no longer on the trip")
 	}
 	day := &t.Days[di]
-	now := s.d.Now()
-	loc := s.dayZone(ctx, t, day, userID)
-	if day.Date == nil || !dateOf(day.Date.UTC()).Equal(todayIn(now, loc)) {
+	loc, _ := r.dayZone(ctx, t, *day)
+	if day.Date == nil || !dateOf(day.Date.UTC()).Equal(todayIn(r.now, loc)) {
 		return nil, bad(fixCardNotToday)
+	}
+	if day.TravelDay {
+		return nil, bad(travelDayNote)
 	}
 	card := Action{Kind: KindFixDay, Reason: a.Reason, DayID: day.ID.String()}
 	var summary string
@@ -194,7 +205,7 @@ func (s *Service) proposeFix(ctx context.Context, userID uuid.UUID, t *trip.Trip
 		card.StopID = stop.ID.String()
 		summary = fmt.Sprintf(fixCardClosed, stop.Name)
 	}
-	local := now.In(loc)
+	local := r.now.In(loc)
 	y, m, d := local.Date()
 	p := Proposal{
 		UserID: userID, TripID: t.ID, Action: card, Summary: summary,
@@ -210,31 +221,6 @@ func (s *Service) proposeFix(ctx context.Context, userID uuid.UUID, t *trip.Trip
 		s.notify(ctx, []uuid.UUID{t.UserID}, t, s.nameOf(ctx, userID)+" suggested: "+summary)
 	}
 	return &p, nil
-}
-
-// dayZone is the zone d is judged in: its city's (COALESCE(day.city_id,
-// trip.city_id)), else userID's users.timezone, else UTC. It reads stored
-// zones only, as dayToday does.
-func (s *Service) dayZone(ctx context.Context, t *trip.Trip, d *trip.TripDay, userID uuid.UUID) *time.Location {
-	if s.d.FixStore == nil {
-		return time.UTC
-	}
-	city := ""
-	id := d.CityID
-	if id == nil {
-		id = t.CityID
-	}
-	if id != nil {
-		var err error
-		if city, _, _, err = s.d.FixStore.CityZone(ctx, *id); err != nil {
-			s.d.Logger.WarnContext(ctx, "fix card: city zone unknown", slog.Any("error", err))
-		}
-	}
-	user, err := s.d.FixStore.UserZone(ctx, userID)
-	if err != nil {
-		s.d.Logger.WarnContext(ctx, "fix card: user zone unknown", slog.Any("error", err))
-	}
-	return fixZone(city, "", user)
 }
 
 // List is a trip's open proposals for anyone on it, newest first; with
@@ -312,7 +298,9 @@ func (s *Service) proposalOnTrip(ctx context.Context, userID, proposalID uuid.UU
 
 // applicable is the proposal userID may apply: without planning together,
 // their own card; with it, any card on a trip they own, or on one whose owner
-// lets co-planners apply.
+// lets co-planners apply. A fix_day card is the owner's only, whatever
+// co-planners may apply: a fix is the owner's to run and to pay for. Apply,
+// ApplyCurrent and Applicable all ask here, so a refusal leaves it pending.
 func (s *Service) applicable(ctx context.Context, userID, proposalID uuid.UUID) (*Proposal, error) {
 	if !s.together() {
 		return s.d.Store.Get(ctx, proposalID, userID)
@@ -320,6 +308,9 @@ func (s *Service) applicable(ctx context.Context, userID, proposalID uuid.UUID) 
 	p, _, role, err := s.proposalOnTrip(ctx, userID, proposalID)
 	if err != nil {
 		return nil, err
+	}
+	if p.Action.Kind == KindFixDay && role != trip.RoleOwner {
+		return nil, ErrForbidden
 	}
 	may := false
 	if role == trip.RoleCoPlanner {

@@ -3,6 +3,7 @@ package tripaction
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/localcontext"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
@@ -704,4 +706,96 @@ func TestExpiredFixCardIsRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrExpired)
 	require.Empty(t, g.plans.edits)
 	require.Zero(t, g.meter.spends[UnitEdit])
+}
+
+// R15a / Review Focus 4: a card judges today in the city's zone, filled from
+// the forecast as a fix does when it is not stored, never in the proposer's.
+func TestFixCardJudgesTodayInTheCitysZone(t *testing.T) {
+	setup := func(t *testing.T) *fixTogether {
+		g := newFixTogether(t, threeStops(), threeStops())
+		// Days 12-09 and 12-10; it is 18:30 on the 9th in New York and
+		// 08:30 on the 10th in Tokyo. The city's zone is not stored yet.
+		for i := range g.trips.t.Days {
+			d := time.Date(2026, 12, 9+i, 0, 0, 0, 0, time.UTC)
+			g.trips.t.Days[i].Date = &d
+		}
+		g.now = time.Date(2026, 12, 9, 23, 30, 0, 0, time.UTC)
+		delete(g.store.zones, g.city)
+		g.store.users[g.co] = "America/New_York"
+		g.svc.d.Hourly = &hourlyStub{fc: localcontext.HourlyForecast{Timezone: "Asia/Tokyo"}}
+		return g
+	}
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	require.NoError(t, err)
+	midnight := time.Date(2026, 12, 11, 0, 0, 0, 0, tokyo)
+
+	t.Run("typed", func(t *testing.T) {
+		g := setup(t)
+		res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: g.co, TripID: g.tid, Reason: trip.FixCutOne})
+		require.NoError(t, err)
+		require.Len(t, res.Proposals, 1)
+		p := res.Proposals[0]
+		require.Equal(t, g.days[1].String(), p.Action.DayID, "the 10th: today in Tokyo")
+		require.True(t, p.ExpiresAt.Equal(midnight), "expires %s, want %s", p.ExpiresAt, midnight)
+		require.Equal(t, []string{"Asia/Tokyo"}, g.store.sets, "the city's zone is stored once")
+	})
+	t.Run("from the editor", func(t *testing.T) {
+		g := setup(t)
+		v := g.propose(t, g.fixCard(1, "cut_one", uuid.Nil))
+		require.True(t, v.ExpiresAt.Equal(midnight))
+		require.Equal(t, []string{"Asia/Tokyo"}, g.store.sets)
+
+		_, err := g.svc.ProposeEdit(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3)
+		require.ErrorContains(t, err, "fixes are for today only", "the 9th is New York's today, not Tokyo's")
+		require.Equal(t, []string{"Asia/Tokyo"}, g.store.sets)
+	})
+}
+
+// R15b: a travel day makes no card.
+func TestFixCardOnATravelDayIsNothingToFix(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	g.trips.t.Days[0].TravelDay = true
+	g.svc.d.Meter = failMeter{t}
+
+	res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{UserID: g.co, TripID: g.tid, Reason: trip.FixClosed, Message: "b is closed"})
+	require.NoError(t, err)
+	require.True(t, res.Fix)
+	require.True(t, res.NothingToDo)
+	require.Equal(t, "Today is a travel day. Nothing to fix.", res.Summary)
+	require.Empty(t, res.Proposals)
+
+	_, err = g.svc.ProposeEdit(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3)
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "Today is a travel day. Nothing to fix.")
+
+	require.Empty(t, g.board.byID)
+	require.Empty(t, g.notify.sent, "the owner hears nothing")
+}
+
+// R15c: Applicable agrees with Apply on a fix card.
+func TestFixCardIsApplicableOnlyToTheOwner(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	g.members.mayApply = true
+	v := g.propose(t, g.fixCard(0, "cut_one", uuid.Nil))
+
+	_, err := g.svc.Applicable(context.Background(), g.co, v.ID)
+	require.ErrorIs(t, err, ErrForbidden)
+	p, err := g.svc.Applicable(context.Background(), g.uid, v.ID)
+	require.NoError(t, err)
+	require.Equal(t, v.ID, p.ID)
+}
+
+func TestConfirmFixThatFailsGivesTheCardBack(t *testing.T) {
+	g := newFixTogether(t, threeStops())
+	v := g.propose(t, g.fixCard(0, "cut_one", uuid.Nil))
+	boom := errors.New("database down")
+	g.plans.fail = boom
+
+	_, _, err := g.svc.Apply(context.Background(), g.uid, v.ID, nil, 3)
+
+	require.ErrorIs(t, err, boom)
+	require.Len(t, g.plans.edits, 1)
+	require.Equal(t, StatusPending, g.board.byID[v.ID].Status, "the card is given back")
+	require.Equal(t, 1, g.meter.spends[UnitEdit])
+	require.Equal(t, 1, g.meter.refunds[UnitEdit], "net spend zero")
 }
