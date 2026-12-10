@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,4 +128,72 @@ func TestEditModeOtherCityIsAnEmptyEdit(t *testing.T) {
 	require.Equal(t, res.PriorVersion, res.AppliedVersion)
 	require.Zero(t, a.meter.spends[UnitEdit], "and costs no edit unit")
 	require.Empty(t, a.log.rows, "the claim is released, so a re-send runs again")
+}
+
+// fixDayLine is the kind line the edit prompt gains when the trip has a day today.
+const fixDayLine = `- {"kind":"fix_day","reason":"running_late|raining|closed|cut_one","stop_name":"<the stop they say is closed, as listed; omit otherwise>"}  (the traveller says today is going wrong: "ugh, it's bucketing down")` + "\n"
+
+func TestExtractOffersFixDayOnlyToday(t *testing.T) {
+	prompt := func(s Snapshot) string {
+		gen := &scripted{replies: []string{`{"actions":[]}`}}
+		_, err := Extract(context.Background(), gen, "ugh, it's bucketing down", s)
+		require.NoError(t, err)
+		return gen.prompts[0]
+	}
+	edit := editSnap()
+	edit.Itinerary = "Day 1: Belém Tower; LX Factory"
+	plainEdit := prompt(edit)
+	require.NotContains(t, plainEdit, "fix_day", "edit mode without a day today")
+
+	fix := edit
+	fix.FixToday = true
+	withFix := prompt(fix)
+	require.Contains(t, withFix, fixDayLine)
+	require.Equal(t, plainEdit, strings.Replace(withFix, fixDayLine, "", 1),
+		"the fix line is the only difference: the edit prompt is otherwise byte-identical")
+	moveLine := `"to_day":M}` + "\n"
+	require.Contains(t, withFix, moveLine+fixDayLine, "the fix kind follows the stop kinds")
+
+	def := snap
+	def.FixToday = true
+	def.Itinerary = "Day 1: Alfama"
+	require.NotContains(t, prompt(def), "fix_day", "the default prompt never offers a fix")
+	for _, p := range []string{plainEdit, withFix} {
+		require.NotRegexp(t, `-?\d+\.\d{3,}`, p, "no coordinates")
+	}
+}
+
+func TestVetActionsKeepsAFixAlone(t *testing.T) {
+	fix := editSnap()
+	fix.FixToday = true
+	fix.Itinerary = "Day 1: Belém Tower"
+
+	got := vetActions([]Action{
+		{Kind: KindAddStop, Day: 1, PlaceQuery: "a rooftop bar"},
+		{Kind: KindFixDay, Reason: "closed", StopName: "  Belém Tower ", StopID: uuid.NewString(), DayID: uuid.NewString()},
+	}, fix)
+	require.Equal(t, []Action{{Kind: KindFixDay, Reason: "closed", StopName: "Belém Tower"}}, got,
+		"the fix alone, with only its reason and stop name")
+
+	many := make([]Action, 0, maxEditActions+1)
+	for i := 0; i < maxEditActions; i++ {
+		many = append(many, Action{Kind: KindAddStop, PlaceQuery: "bar"})
+	}
+	many = append(many, Action{Kind: KindFixDay, Reason: "raining"})
+	require.Equal(t, []Action{{Kind: KindFixDay, Reason: "raining"}}, vetActions(many, fix), "a fix past the cap still wins")
+
+	for _, reason := range []string{"running_late", "raining", "closed", "cut_one"} {
+		require.Len(t, vetActions([]Action{{Kind: KindFixDay, Reason: reason}}, fix), 1, reason)
+	}
+	require.Empty(t, vetActions([]Action{{Kind: KindFixDay, Reason: "hungry"}}, fix), "an unknown reason")
+	require.Empty(t, vetActions([]Action{{Kind: KindFixDay}}, fix), "no reason")
+
+	noDay := fix
+	noDay.FixToday = false
+	require.Equal(t, []Action{{Kind: KindAddStop, Day: 1, PlaceQuery: "a rooftop bar"}},
+		vetActions([]Action{{Kind: KindFixDay, Reason: "raining"}, {Kind: KindAddStop, Day: 1, PlaceQuery: "a rooftop bar"}}, noDay),
+		"no day today: the fix is dropped, the rest stands")
+	notEdit := fix
+	notEdit.EditMode = false
+	require.Empty(t, vetActions([]Action{{Kind: KindFixDay, Reason: "raining"}}, notEdit), "outside edit mode")
 }

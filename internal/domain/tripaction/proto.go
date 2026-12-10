@@ -146,7 +146,7 @@ func actionToProto(a Action) *chatv1.TripAction {
 }
 
 // EditToProto is the trip_edit payload for r. The trip rides along only for
-// its owner; anyone else gets the id and the summary.
+// its owner; anyone else gets the id and the summary (and a fix's changes).
 func EditToProto(r *EditResult, viewer uuid.UUID) *chatv1.TripEditPayload {
 	out := &chatv1.TripEditPayload{
 		TripId: r.TripID.String(), Summary: r.Summary,
@@ -167,6 +167,13 @@ func EditToProto(r *EditResult, viewer uuid.UUID) *chatv1.TripEditPayload {
 			Query: u.Query, CityName: u.City, DayNumber: int32(u.Day),
 		})
 	}
+	// A fix's changes and the day it finished. Its added and changed stop
+	// ids above are the fix's own, so a client that knows only fields 1-9
+	// still highlights and undoes it.
+	if len(r.Changes) > 0 {
+		out.Changes = trip.FixChangesToProto(r.Changes)
+	}
+	out.Finish = trip.DayFinishToProto(r.Finish)
 	return out
 }
 

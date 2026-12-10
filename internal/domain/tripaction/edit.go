@@ -27,6 +27,10 @@ type EditRequest struct {
 	// Loci's edit_trip sets it, so a typed fragment ("Lisbon") never writes a
 	// place the user did not name ("Lisbon Story Centre").
 	StrictNames bool
+	// Lat and Lon are the traveller's position, handed only to a fix the
+	// message turns out to ask for (walking time, detours, the stop they
+	// are at). Never stored, logged or traced.
+	Lat, Lon *float64 `json:"-"`
 }
 
 // Unresolved is a place or stop an edit-mode turn named that could not be
@@ -81,10 +85,11 @@ func FixEdit(r *trip.DayFixResult, tripID uuid.UUID) *EditResult {
 }
 
 // Empty is a turn that wrote nothing, offered no cards, left nothing
-// unresolved or skipped, and is not a replay (in flight or finished). The
-// caller answers it as usual.
+// unresolved or skipped, is not a replay (in flight or finished) and is not
+// a fix (a fix is always answered, "nothing to do" included). The caller
+// answers it as usual.
 func (r *EditResult) Empty() bool {
-	return r == nil || (!r.Replayed && r.Trip == nil && len(r.Proposals) == 0 &&
+	return r == nil || (!r.Replayed && !r.Fix && r.Trip == nil && len(r.Proposals) == 0 &&
 		len(r.Unresolved) == 0 && len(r.Skipped) == 0 &&
 		len(r.AddedStopIDs) == 0 && len(r.ChangedStopIDs) == 0)
 }
@@ -129,6 +134,11 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 
 	snap := snapshotOf(t, s.d.Now())
 	snap.EditMode = req.EditMode
+	today := -1
+	if req.EditMode && s.d.Fix.Enabled {
+		today = s.dayToday(ctx, t, req.UserID)
+		snap.FixToday = today >= 0
+	}
 	actions := req.Actions
 	if actions != nil {
 		actions = vetActions(actions, snap)
@@ -139,6 +149,21 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	if len(actions) == 0 {
 		release()
 		return res, nil
+	}
+	if actions[0].Kind == KindFixDay {
+		// vetActions keeps a fix alone. The fix spends (and refunds) the
+		// turn's one unit itself; this turn's claim records the outcome.
+		fixed, err := s.editFix(ctx, req, t, owner, actions[0], today)
+		switch {
+		case err != nil:
+			release()
+			return nil, err
+		case fixed.NothingToDo:
+			release()
+		default:
+			s.finish(bg, req, fixed, nil)
+		}
+		return fixed, nil
 	}
 
 	if s.d.Meter == nil {

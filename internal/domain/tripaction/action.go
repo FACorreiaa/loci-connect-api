@@ -42,6 +42,11 @@ const (
 	KindRemoveStop  Kind = "remove_stop"
 	KindReplaceStop Kind = "replace_stop"
 	KindMoveStop    Kind = "move_stop"
+
+	// KindFixDay is a "Fix my day" asked for in words. The extractor offers it
+	// only in edit mode on a trip with a day today (Snapshot.FixToday), and
+	// vetActions keeps it alone, with only its Reason and StopName.
+	KindFixDay Kind = "fix_day"
 )
 
 // IsStopEdit reports whether k is one of the trip-page stop edits.
@@ -102,6 +107,11 @@ type Action struct {
 	// Named: the message named a specific place, not a kind of place. Set
 	// only in edit mode, on add_stop and replace_stop.
 	Named bool `json:"named,omitempty"`
+
+	// Reason is a fix_day's: "running_late", "raining", "closed" or
+	// "cut_one". A fix_day reuses DayID and StopID (and, from the
+	// extractor, StopName for the stop said to be closed).
+	Reason string `json:"reason,omitempty"`
 }
 
 // maxPlaceQuery bounds the place a chat message asks to add.

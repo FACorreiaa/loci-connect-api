@@ -137,6 +137,107 @@ func (s *Service) fixDay(ctx context.Context, req trip.DayFixRequest) (*trip.Day
 	return res, nil
 }
 
+// FixTurn answers a typed or dictated fix: FixDay for the owner, a fix_day
+// card for a co-planner (Task 15), as an EditResult with Fix set.
+func (s *Service) FixTurn(ctx context.Context, req trip.DayFixRequest) (*EditResult, error) {
+	// TODO(Task 15): a caller on the trip who may edit but is not its owner
+	// gets a fix_day card for the owner (proposeFix). Until then (ruling R4)
+	// a non-owner gets what FixDay answers: trip.ErrNotFound, as its load
+	// is owner-scoped.
+	res, err := s.FixDay(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return FixEdit(res, req.TripID), nil
+}
+
+// editFix is Edit's hand-off of an extracted fix_day on t, under Edit's own
+// request-id claim (runFix makes none). runFix spends the turn's one unit,
+// and refunds it itself when it writes nothing or fails. today is the
+// index of t's day dated today, -1 when none was found: a stop the
+// extractor named counts only when it is surely one of that day's.
+func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, a Action, today int) (*EditResult, error) {
+	if !owner {
+		// TODO(Task 15): a co-planner's fix is a fix_day card for the owner,
+		// as FixTurn's. Until then (ruling R4) it is FixDay's answer for a
+		// non-owner, and nothing is spent or written.
+		return nil, trip.ErrNotFound
+	}
+	fr := trip.DayFixRequest{
+		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message,
+		Lat: req.Lat, Lon: req.Lon,
+	}
+	if fr.Reason == trip.FixClosed && today >= 0 && a.StopName != "" {
+		day := &t.Days[today]
+		if st, unsure := editStop(t, day, a.StopName); st != nil && !unsure && dayHolds(day, st.ID) {
+			fr.StopID = st.ID
+		}
+	}
+	res, err := s.runFix(ctx, fr, t)
+	if err != nil {
+		return nil, err
+	}
+	return FixEdit(res, t.ID), nil
+}
+
+// dayHolds reports whether the stop is one of d's.
+func dayHolds(d *trip.TripDay, stopID uuid.UUID) bool {
+	for _, st := range d.Stops {
+		if st.ID == stopID {
+			return true
+		}
+	}
+	return false
+}
+
+// dayToday is the index of t's day dated today in its city's zone (else
+// the caller's, else UTC), -1 when there is none. It reads only stored
+// zones: unlike a fix, it never asks for a forecast to fill a city's, so a
+// city with no zone yet is judged in the caller's. The fix itself decides
+// again (fixRun.today).
+func (s *Service) dayToday(ctx context.Context, t *trip.Trip, userID uuid.UUID) int {
+	now := s.d.Now()
+	utc := todayIn(now, time.UTC)
+	user, userRead := "", false
+	zones := map[uuid.UUID]string{}
+	for i, d := range t.Days {
+		if d.Date == nil {
+			continue
+		}
+		date := dateOf(d.Date.UTC())
+		if diff := date.Sub(utc); diff < -24*time.Hour || diff > 24*time.Hour {
+			continue
+		}
+		city := ""
+		id := d.CityID
+		if id == nil {
+			id = t.CityID
+		}
+		if id != nil && s.d.FixStore != nil {
+			z, ok := zones[*id]
+			if !ok {
+				var err error
+				if z, _, _, err = s.d.FixStore.CityZone(ctx, *id); err != nil {
+					s.d.Logger.WarnContext(ctx, "trip edit: city zone unknown", slog.Any("error", err))
+				}
+				zones[*id] = z
+			}
+			city = z
+		}
+		if !userRead && s.d.FixStore != nil {
+			userRead = true
+			var err error
+			if user, err = s.d.FixStore.UserZone(ctx, userID); err != nil {
+				s.d.Logger.WarnContext(ctx, "trip edit: user zone unknown", slog.Any("error", err))
+			}
+		}
+		if date.Equal(todayIn(now, fixZone(city, "", user))) {
+			return i
+		}
+	}
+	return -1
+}
+
 // fixReplay answers a re-sent fix from its record: the versions, ids and
 // summary, with the trip as it is now and no changes. A record for another
 // trip replays as nothing done.

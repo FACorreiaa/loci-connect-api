@@ -130,3 +130,33 @@ func TestPicksToProto(t *testing.T) {
 	require.True(t, saved.Equal(got[0].GetSavedAt().AsTime()))
 	require.Nil(t, got[1].GetSavedAt(), "a draft has no saved_at")
 }
+
+func TestEditToProtoCarriesChangesAndFinish(t *testing.T) {
+	owner := uuid.New()
+	stop, newStop, day := uuid.New(), uuid.New(), uuid.New()
+	from, to := int32(600), int32(630)
+	r := &EditResult{
+		TripID: uuid.New(), PriorVersion: 3, AppliedVersion: 4, Fix: true, Summary: "Shifted A.",
+		ChangedStopIDs: []uuid.UUID{stop}, AddedStopIDs: []uuid.UUID{newStop},
+		Changes: []trip.FixChange{
+			{Kind: trip.FixRetimed, StopID: stop, StopName: "A", FromStart: &from, ToStart: &to, Why: "late"},
+			{Kind: trip.FixReplaced, StopID: uuid.New(), StopName: "B", NewStopID: newStop, NewStopName: "C", ToDayID: day, ToDayNumber: 2, HoursUnverified: true},
+		},
+		Finish: &trip.DayFinish{PointsAwarded: 30, DayFinished: true},
+	}
+	got := EditToProto(r, owner)
+	require.Len(t, got.GetChanges(), 2)
+	require.Equal(t, trip.FixChangesToProto(r.Changes), got.GetChanges())
+	require.Equal(t, int32(600), got.GetChanges()[0].GetFromStartMinute())
+	require.Equal(t, newStop.String(), got.GetChanges()[1].GetNewStopId())
+	require.NotNil(t, got.GetFinish())
+	require.Equal(t, int32(30), got.GetFinish().GetPointsAwarded())
+	require.True(t, got.GetFinish().GetDayFinished())
+	require.Equal(t, []string{stop.String()}, got.GetChangedStopIds(), "the result's ids: fields 1-9 alone highlight")
+	require.Equal(t, []string{newStop.String()}, got.GetAddedStopIds())
+
+	plain := EditToProto(&EditResult{TripID: r.TripID}, owner)
+	require.Empty(t, plain.GetChanges())
+	require.Nil(t, plain.Changes, "no fix: field 10 unset")
+	require.Nil(t, plain.Finish, "no fix: field 11 unset")
+}

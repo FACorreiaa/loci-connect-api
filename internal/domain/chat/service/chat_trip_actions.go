@@ -48,6 +48,15 @@ type TripRouter interface {
 // on the card branch.
 func (l *ServiceImpl) SetTripRouter(r TripRouter) { l.tripRouter = r }
 
+// TripFixer answers a typed or dictated "Fix my day" (*tripaction.Service).
+type TripFixer interface {
+	FixTurn(ctx context.Context, req trip.DayFixRequest) (*tripaction.EditResult, error)
+}
+
+// SetTripFixer lets a routed turn the router calls a fix (RouteFix) be
+// answered as one. Nil (the default) answers such a turn as a search.
+func (l *ServiceImpl) SetTripFixer(f TripFixer) { l.tripFixer = f }
+
 // ActionLLM is the extraction call trip actions make: this service's model
 // chain, behind the same LLM slots every generation takes.
 func (l *ServiceImpl) ActionLLM() tripaction.Generator { return actionLLM{l} }
@@ -154,11 +163,17 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 			stampEvent(locitypes.StreamEvent{Type: locitypes.EventTypeTripPick, Message: pickMessage, Data: route.Candidates}),
 			completeEvent(),
 		}}, nil
+	case tripaction.RouteFix:
+		if l.tripFixer == nil {
+			return common.TripTurn{}, nil
+		}
+		return l.fixTurn(cc, route)
 	case tripaction.RouteEdit:
 	default:
 		return common.TripTurn{}, nil
 	}
 
+	lat, lon := position(cc)
 	timeout := routeTimeout
 	if cc.TripID != uuid.Nil {
 		timeout = proposeTimeout
@@ -170,6 +185,8 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 		Message: cc.Message, RequestID: cc.RequestID,
 		// AutoApply only ever comes with EditMode.
 		EditMode: true, AutoApply: l.tripEdit.AutoApply,
+		// For a fix the extractor finds; never stored or logged.
+		Lat: lat, Lon: lon,
 	})
 	switch {
 	case refusal(err):
@@ -197,6 +214,49 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 	return editTurn(res, true), nil
 }
 
+// fixTurn answers a turn the router called a fix on route.TripID. It is
+// always handled: one trip_edit (the fix's summary, "nothing to do"
+// included), then its cards if any, then completion. A cap refusal or a
+// missing meter is the error, a re-send still in flight is aborted, and any
+// other failure is the unchanged-edit reply.
+func (l *ServiceImpl) fixTurn(cc common.ChatContext, route tripaction.Route) (common.TripTurn, error) {
+	ctx, cancel := context.WithTimeout(cc.Ctx, proposeTimeout)
+	defer cancel()
+	lat, lon := position(cc)
+	// ChatRequest carries no time zone: the fix uses the city's, else the user's.
+	res, err := l.tripFixer.FixTurn(ctx, trip.DayFixRequest{
+		UserID: cc.UserID, TripID: route.TripID, Reason: route.Reason,
+		Message: cc.Message, RequestID: cc.RequestID, Lat: lat, Lon: lon,
+	})
+	switch {
+	case refusal(err):
+		return common.TripTurn{}, err
+	case connect.CodeOf(err) == connect.CodeAborted:
+		return common.TripTurn{}, inFlight()
+	case err != nil || res == nil:
+		l.logger.WarnContext(cc.Ctx, "routed trip fix failed; answering as an unchanged edit",
+			slog.String("trip_id", route.TripID.String()), slog.Any("error", err))
+		return common.TripTurn{Handled: true, Events: []locitypes.StreamEvent{
+			stampEvent(locitypes.StreamEvent{
+				Type: locitypes.EventTypeTripEdit, Message: editFailedMessage,
+				Data: &tripaction.EditResult{TripID: route.TripID},
+			}),
+			completeEvent(),
+		}}, nil
+	}
+	return editTurn(res, true), nil
+}
+
+// position is the turn's position as a fix takes it; nil without one.
+func position(cc common.ChatContext) (lat, lon *float64) {
+	loc := cc.UserLocation
+	if loc == nil || (loc.UserLat == 0 && loc.UserLon == 0) {
+		return nil, nil
+	}
+	la, lo := loc.UserLat, loc.UserLon
+	return &la, &lo
+}
+
 // refusal is an error the handler answers itself: a cap, or no meter.
 func refusal(err error) bool {
 	var limit *tripaction.LimitError
@@ -211,12 +271,13 @@ func inFlight() error {
 }
 
 // editTurn is the events of an answered edit: with withEdit, a trip_edit when
-// anything was written, skipped or unresolved; then one action_proposal per
+// anything was written, skipped or unresolved, or the turn was a fix (always
+// answered, "nothing to do" included); then one action_proposal per
 // card; then completion. Only fields a replay restores decide, so a re-send
 // gets the same events as the first reply.
 func editTurn(res *tripaction.EditResult, withEdit bool) common.TripTurn {
 	turn := common.TripTurn{Handled: true}
-	if withEdit && (res.AppliedVersion != res.PriorVersion || len(res.Skipped) > 0 || len(res.Unresolved) > 0) {
+	if withEdit && (res.Fix || res.AppliedVersion != res.PriorVersion || len(res.Skipped) > 0 || len(res.Unresolved) > 0) {
 		turn.Events = append(turn.Events, stampEvent(locitypes.StreamEvent{
 			Type: locitypes.EventTypeTripEdit, Message: res.Summary, Data: res,
 		}))
