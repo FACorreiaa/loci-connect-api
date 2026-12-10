@@ -682,11 +682,12 @@ func TestCapCheckKeysClashesByPairAndKind(t *testing.T) {
 	in := fixIn(FixCutOne, 0, fixDay(x, y))
 	today := in.Days[0].ID
 
-	// A same-day swap: the two exchange starts and list positions. They
-	// still overlap, as they did, and are in start order.
+	// A same-day reorder: Y moves ahead of X and both are retimed, Y to
+	// 10:20-11:20 and X to 10:40-12:10. They still overlap, as they did, now
+	// in the reversed list order, and are in start order.
 	swap := FixStep{Ops: []StopOp{
-		{Kind: StopRetime, StopID: x.ID, Start: dfI32(660)},
-		{Kind: StopRetime, StopID: y.ID, Start: dfI32(600)},
+		{Kind: StopRetime, StopID: x.ID, Start: dfI32(640)},
+		{Kind: StopRetime, StopID: y.ID, Start: dfI32(620)},
 		{Kind: StopMoveOp, StopID: x.ID, ToDayID: today, ToIndex: 1},
 	}}
 	assert.True(t, fixCheck(in)([]FixStep{swap}), "a reorder does not make an old overlap new")
