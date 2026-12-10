@@ -70,6 +70,35 @@ func TestFixPhrase(t *testing.T) {
 		{"its raining next monday", 0, false},
 		{"closed next 3 days", 0, false},
 		{"it's raining, skip one museum", 0, false},
+		// R-F3: negation and past tense never fix today.
+		{"it stopped raining", 0, false},
+		{"glad it's not raining, what a day", 0, false},
+		{"it was raining this morning but fine now", 0, false},
+		{"good thing we're not running late", 0, false},
+		{"not too much today", 0, false},
+		{"sorry we were late", 0, false},
+		{"it is no longer raining", 0, false},
+		{"it isn't raining", 0, false},
+		{"we weren't running late", 0, false},
+		{"it never rains, it's pouring", 0, false},
+		// R-F3: a closed message with a date, or with anything after the
+		// closed phrase but the end of its clause, today, now or again.
+		{"the Louvre is closed on the 24", 0, false},
+		{"heads up the castle is closed 12/24", 0, false},
+		{"the bridge is closed to cars so we walked", 0, false},
+		{"the castle is closed at 5", 0, false},
+		// R-F3: rows that must still match.
+		{"ugh, it's closed", trip.FixClosed, true},
+		{"oh no it's closed", trip.FixClosed, true},
+		{"the castle is closed today", trip.FixClosed, true},
+		{"the castle is closed now", trip.FixClosed, true},
+		{"the castle is closed again, ugh", trip.FixClosed, true},
+		{"the castle is closed. damn", trip.FixClosed, true},
+		{"we're late", trip.FixRunningLate, true},
+		{"I'm late", trip.FixRunningLate, true},
+		{"it is pouring", trip.FixRaining, true},
+		{"its closed", trip.FixClosed, true},
+		{"We’re running late", trip.FixRunningLate, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.msg, func(t *testing.T) {
@@ -540,6 +569,13 @@ func TestMayFix(t *testing.T) {
 		"drop one of the museums":                    false,
 		"is it raining":                              false,
 		"its raining next week":                      false,
+		// R-F3: negation, past tense and the closed guard reach mayFix.
+		"it stopped raining":                        false,
+		"sorry we were late":                        false,
+		"not too much today":                        false,
+		"the Louvre is closed on the 24":            false,
+		"the bridge is closed to cars so we walked": false,
+		"oh no it's closed":                         true,
 	} {
 		require.Equal(t, want, mayFix(msg), msg)
 	}

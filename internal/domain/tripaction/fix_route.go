@@ -4,8 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -13,18 +15,65 @@ import (
 )
 
 // fixPhrases is the phrase table a typed or dictated fix is matched on, in
-// the order the reasons are tried. Each phrase is folded with FoldName
-// before it is matched, so "we're late" is "were late".
+// the order the reasons are tried. The message has its contractions spelt
+// out first ("we're" is "we are", "it's" "it is", "I'm" "I am": see
+// expandContractions), then each phrase and the message are folded with
+// FoldName. "we're late" is "we are late", never "were late" ("sorry we
+// were late"). "its pouring", "its closed", "its shut" and "im late" are
+// the same words typed with no apostrophe, which nothing else folds to.
 var fixPhrases = []struct {
 	reason  trip.FixReason
 	phrases []string
 }{
-	{trip.FixRunningLate, []string{"running late", "running behind", "behind schedule", "we are late", "we're late", "i am late", "i'm late", "overslept"}},
+	{trip.FixRunningLate, []string{"running late", "running behind", "behind schedule", "we are late", "i am late", "im late", "overslept"}},
 	// A bare "pouring" is not rain ("pouring wine at the tasting").
-	{trip.FixRaining, []string{"raining", "its pouring", "pouring rain", "pouring down", "rain started", "rained out"}},
-	{trip.FixClosed, []string{"is closed", "it's closed", "was closed", "are closed", "is shut", "it's shut", "closed today"}},
+	{trip.FixRaining, []string{"raining", "it is pouring", "its pouring", "pouring rain", "pouring down", "rain started", "rained out"}},
+	{trip.FixClosed, []string{"is closed", "its closed", "are closed", "is shut", "its shut", "closed today"}},
 	{trip.FixCutOne, []string{"cut one", "drop one", "skip one", "one less stop", "too much today", "too many stops"}},
 }
+
+// contractions are the raw contractions a fix phrase is matched without,
+// with any apostrophe FoldName drops.
+var contractions = regexp.MustCompile(`(?i)\b(we|it|i)['\x{2019}\x{02BC}](re|s|m)\b`)
+
+// expandContractions spells out "we're", "it's" and "I'm" (any case, any
+// apostrophe FoldName drops) so that their folded forms never meet a
+// phrase ("we're" folds to "were"). Other contractions are left as typed.
+func expandContractions(message string) string {
+	return contractions.ReplaceAllStringFunc(message, func(m string) string {
+		parts := contractions.FindStringSubmatch(m)
+		subject, rest := parts[1], strings.ToLower(parts[2])
+		switch strings.ToLower(subject) + "'" + rest {
+		case "we're":
+			return subject + " are"
+		case "it's":
+			return subject + " is"
+		case "i'm":
+			return subject + " am"
+		}
+		return m
+	})
+}
+
+// notNowWords are the folded words that make a message about what is not,
+// or no longer, the case: a negation or the past ("it stopped raining",
+// "sorry we were late", "glad it's not raining"). Negated contractions
+// fold with no apostrophe ("isn't" is "isnt"). A bare "no" is an
+// interjection ("oh no it's closed"), not one of them; "no longer" is
+// (notNowPhrases).
+var notNowWords = setOf("not", "never", "stopped", "isnt", "wasnt", "arent", "werent", "didnt",
+	"was", "were", "glad")
+
+// notNowPhrases are notNowWords of two words.
+var notNowPhrases = []string{"no longer", "fine now"}
+
+// closedNext are the words that may follow a closed phrase in its clause;
+// anything else ("closed to cars", "closed on the 24") is not a fix.
+var closedNext = setOf("today", "now", "again", "ugh", "argh", "oh", "no", "damn")
+
+// clauseBreak splits a raw message into clauses: any punctuation but an
+// apostrophe ends one.
+var clauseBreak = regexp.MustCompile(`[^\p{L}\p{N}\s'\x{2019}\x{02BC}]+`)
 
 var (
 	// otherDays are folded words that put a message on a day other than
@@ -56,14 +105,17 @@ var (
 )
 
 // FixPhrase is the fix a message asks for, by a fixed phrase table. A
-// question, a message about another day and a message that also asks for
-// an ordinary edit never match (the guards below).
+// question, a message about another day, one about what is not or no
+// longer so, and a message that also asks for an ordinary edit never match
+// (the guards below).
 //
 // Guards: no match when the raw message holds "?"; when the folded message
 // names another day ("tomorrow", "yesterday", a weekday, or "day" followed
-// by a number); or when, with every phrase of the matched reason taken out,
-// what is left holds an edit verb. "too much today, drop one" is a fix;
-// "the castle is closed, swap it for a museum" is an ordinary edit.
+// by a number); when it holds a negation or past word (notNowWords); when,
+// with every phrase of the matched reason taken out, what is left holds an
+// edit verb; and, for closed, when closedGuard refuses. "too much today,
+// drop one" is a fix; "the castle is closed, swap it for a museum" is an
+// ordinary edit.
 func FixPhrase(message string) (trip.FixReason, bool) {
 	msg, ok := aboutToday(message)
 	if !ok || cutOneHasObject(msg) {
@@ -86,26 +138,97 @@ func FixPhrase(message string) (trip.FixReason, bool) {
 		if hasEditVerb(rest) {
 			return 0, false
 		}
+		if row.reason == trip.FixClosed && closedRefused(message) {
+			return 0, false
+		}
 		return row.reason, true
 	}
 	return 0, false
 }
 
-// aboutToday is the folded message, and false when it is a question (a
-// "?", or a dictated one that starts "is", "will", ...) or about another
-// day: FixPhrase's first two guards.
+// aboutToday is the folded message, its contractions spelt out first, and
+// false when it is a question (a "?", or a dictated one that starts "is",
+// "will", ...), about another day, or about what is not or no longer so:
+// FixPhrase's first three guards.
 func aboutToday(message string) (string, bool) {
 	if strings.Contains(message, "?") {
 		return "", false
 	}
-	msg := FoldName(message)
-	if msg == "" || namesOtherDay(msg) {
+	msg := FoldName(expandContractions(message))
+	if msg == "" || namesOtherDay(msg) || notNow(msg) {
 		return "", false
 	}
 	if first, _, _ := strings.Cut(msg, " "); questionStarts[first] {
 		return "", false
 	}
 	return msg, true
+}
+
+// notNow reports whether the folded message holds a negation or a past
+// word (notNowWords, notNowPhrases) as a whole word.
+func notNow(folded string) bool {
+	for _, w := range strings.Fields(folded) {
+		if notNowWords[w] {
+			return true
+		}
+	}
+	for _, p := range notNowPhrases {
+		if holdsWords(folded, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// closedRefused is the closed reason's own guard, on the raw message: it
+// refuses a message that holds a digit (a date or a time: "closed on the
+// 24", "closed 12/24"), and one where a closed phrase is followed, in its
+// clause, by anything but closedNext ("closed to cars"). A clause ends at
+// any punctuation but an apostrophe, so "it's closed, ugh" and "closed.
+// damn" stand. false when the message holds no closed phrase.
+func closedRefused(message string) bool {
+	expanded := expandContractions(message)
+	if !holdsClosed(FoldName(expanded)) {
+		return false
+	}
+	if strings.ContainsFunc(expanded, unicode.IsDigit) {
+		return true
+	}
+	for _, clause := range clauseBreak.Split(expanded, -1) {
+		words := strings.Fields(FoldName(clause))
+		for _, p := range closedPhrases() {
+			pw := strings.Fields(FoldName(p))
+			for i := 0; i+len(pw) <= len(words); i++ {
+				if !slices.Equal(words[i:i+len(pw)], pw) {
+					continue
+				}
+				if next := i + len(pw); next < len(words) && !closedNext[words[next]] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// holdsClosed reports whether the folded message holds a closed phrase.
+func holdsClosed(folded string) bool {
+	for _, p := range closedPhrases() {
+		if holdsWords(folded, FoldName(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// closedPhrases is the closed reason's row of fixPhrases.
+func closedPhrases() []string {
+	for _, row := range fixPhrases {
+		if row.reason == trip.FixClosed {
+			return row.phrases
+		}
+	}
+	return nil
 }
 
 // cutOneHasObject reports whether a cut-one phrase in the folded message is
@@ -130,7 +253,7 @@ func cutOneHasObject(folded string) bool {
 // for a museum" may not, so its swap is never lost to a fix).
 func mayFix(message string) bool {
 	msg, ok := aboutToday(message)
-	if !ok || cutOneHasObject(msg) {
+	if !ok || cutOneHasObject(msg) || closedRefused(message) {
 		return false
 	}
 	for _, row := range fixPhrases {
