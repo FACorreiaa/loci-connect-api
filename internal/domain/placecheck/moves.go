@@ -84,7 +84,7 @@ func suggestMoves(days []Day, checks [][]Check, eval func(day int, s Stop) Check
 
 // shutAllDay reports a stop the map is sure does not open on its day.
 func shutAllDay(c Check) bool {
-	return KnownShut(c)
+	return c.Status == StatusChecked && c.Hours == HoursShutThatDay && !c.HolidayHoursUnknown
 }
 
 // nearestFirst lists the indexes of n days other than from, nearest first;

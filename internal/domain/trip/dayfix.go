@@ -284,17 +284,15 @@ var hoursProblems = []placecheck.Hours{
 }
 
 // hoursProblem is c's rank in hoursProblems, when the problem is known: the
-// place was found and the day is not a holiday with uncertain hours.
+// place was found, its hours contradict the visit, and the day is not a
+// holiday with uncertain hours (placecheck.KnownShut).
 func hoursProblem(c placecheck.Check) (int, bool) {
-	if placecheck.KnownShut(c) {
-		return 0, true
-	}
-	if c.Status != placecheck.StatusChecked || c.HolidayHoursUnknown {
+	if !placecheck.KnownShut(c) {
 		return 0, false
 	}
-	for r, h := range hoursProblems[1:] {
+	for r, h := range hoursProblems {
 		if c.Hours == h {
-			return r + 1, true
+			return r, true
 		}
 	}
 	return 0, false

@@ -22,7 +22,7 @@ func (p *Planner) Held(ctx context.Context, days []Day) func(day int, s Stop) Ch
 // KnownShut: the place was found, its hours read, they contradict the
 // visit, and the day is not a holiday with uncertain hours.
 func KnownShut(c Check) bool {
-	return c.Status == StatusChecked && c.Hours == HoursShutThatDay && !c.HolidayHoursUnknown
+	return c.Status == StatusChecked && !c.HolidayHoursUnknown && c.Hours.NeedsAttention()
 }
 
 // KnownOpen: found, not a holiday, and open for the whole visit (timed) or

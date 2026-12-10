@@ -56,6 +56,17 @@ func TestKnownShutIgnoresUncertainHolidays(t *testing.T) {
 	require.False(t, KnownShut(shut))
 }
 
+func TestKnownShutIsAnyHoursThatContradictTheVisit(t *testing.T) {
+	for _, h := range []Hours{HoursShutThatDay, HoursOpensLater, HoursClosesEarly, HoursShutByThen} {
+		require.True(t, KnownShut(Check{Status: StatusChecked, Hours: h}), "hours %d", h)
+		require.False(t, KnownShut(Check{Status: StatusChecked, Hours: h, HolidayHoursUnknown: true}), "uncertain holiday, hours %d", h)
+		require.False(t, KnownShut(Check{Status: StatusNotFound, Hours: h}), "not found, hours %d", h)
+	}
+	for _, h := range []Hours{HoursOpen, HoursOpenThatDay, HoursNotListed, HoursUnreadable, HoursListed} {
+		require.False(t, KnownShut(Check{Status: StatusChecked, Hours: h}), "hours %d", h)
+	}
+}
+
 func TestKnownOpen(t *testing.T) {
 	require.True(t, KnownOpen(Check{Status: StatusChecked, Hours: HoursOpen}, true))
 	require.False(t, KnownOpen(Check{Status: StatusChecked, Hours: HoursOpenThatDay}, true))
@@ -150,6 +161,13 @@ func TestLaterDay(t *testing.T) {
 		{
 			name:     "without needOpen a known-shut day is still refused",
 			eval:     evalOn(nil, []int{2}),
+			needOpen: false, wantTo: 3, wantIndex: 0, wantOK: true,
+		},
+		{
+			name: "without needOpen a day shut by then is still refused",
+			eval: func(day int, _ Stop) Check {
+				return map[bool]Check{true: {Status: StatusChecked, Hours: HoursShutByThen}, false: {}}[day == 2]
+			},
 			needOpen: false, wantTo: 3, wantIndex: 0, wantOK: true,
 		},
 		{
