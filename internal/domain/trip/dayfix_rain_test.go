@@ -303,6 +303,30 @@ func rainCases() []rainCase {
 		})
 	}
 	{
+		// Only the touchable park is a target, and no untouchable museum is
+		// its partner, dry and ahead as they are.
+		locked := fixTimed(fixStop("Locked Park", "Park"), 14*60, 30)
+		locked.Locked = true
+		pinned := fixTimed(fixStop("Pinned View", "Viewpoint"), 14*60+30, 30)
+		pinned.Pinned = true
+		donePark := fixTimed(fixStop("Done Park", "Park"), 15*60, 30)
+		donePark.Status = StopStatusDone
+		park := fixTimed(fixStop("Jardim", "Park"), 15*60+30, 60)
+		doneMuseum := fixTimed(fixStop("Done Museum", "Museum"), 17*60, 60)
+		doneMuseum.Status = StopStatusDone
+		skippedMuseum := fixTimed(fixStop("Skipped Museum", "Museum"), 18*60, 60)
+		skippedMuseum.Status = StopStatusSkipped
+		in := fixIn(FixRaining, 0, fixDay(locked, pinned, donePark, park, doneMuseum, skippedMuseum), fixDay())
+		in.NowMinute, in.WetHours = 13*60+50, rainWet(14, 15)
+		add("untouchable stops are never targets or partners", in, func(t *testing.T, _ FixInput, p FixPlan) {
+			require.Len(t, p.Steps, 1)
+			requireRainReplace(t, p.Steps[0], park)
+			for _, id := range fixTouched(p) {
+				assert.Equal(t, park.ID, id)
+			}
+		})
+	}
+	{
 		var stops []FixStop
 		var parks, museums []FixStop
 		for i := range 6 {
