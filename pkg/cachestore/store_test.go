@@ -80,3 +80,51 @@ func TestTieredStore_Close_NoRedis(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+// Close has to end the sweep goroutine: a store that cannot be stopped leaks
+// one goroutine for every store ever built, which is what go-cache's own
+// janitor did.
+func TestTieredStore_CloseStopsTheSweep(t *testing.T) {
+	store, err := New(Config{}, slog.Default())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tiered := store.(*TieredStore)
+
+	select {
+	case <-tiered.sweepDone:
+		t.Fatal("the sweep ended before Close")
+	default:
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-tiered.sweepDone:
+	default:
+		t.Fatal("the sweep is still running after Close")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+// The sweep replaces go-cache's janitor, so it has to do the janitor's job:
+// an expired entry leaves memory without anyone reading it.
+func TestTieredStore_SweepDropsExpiredEntries(t *testing.T) {
+	store, err := New(Config{LLMTTL: time.Millisecond, CleanupTTL: 5 * time.Millisecond}, slog.Default())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	tiered := store.(*TieredStore)
+
+	store.Set("k", "v", time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for tiered.memory.ItemCount() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the expired entry was never swept out of memory")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
