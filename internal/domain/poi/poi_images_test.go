@@ -3,9 +3,14 @@ package poi
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -165,4 +170,32 @@ func TestFetchForPOISurfacesAnUnhappyCommons(t *testing.T) {
 	if _, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Cabo Girão", "", 1); err == nil {
 		t.Error("a 503 should be reported, not silently treated as no images")
 	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The gap runs from the start of one request to the start of the next, so a
+// slow reply counts towards it and earlier idle time earns no burst.
+func TestFetchForPOIKeepsTheGapBetweenRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		var starts []time.Duration
+		replies := []time.Duration{0, 150 * time.Millisecond, time.Second, 0, 0}
+		fetcher := NewImageFetcher(&http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			time.Sleep(replies[len(starts)])
+			starts = append(starts, time.Since(began)-replies[len(starts)])
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		})})
+		for range replies {
+			if _, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Belém Tower", "Lisbon", 1); err != nil {
+				t.Fatalf("FetchForPOI: %v", err)
+			}
+		}
+		want := []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 1400 * time.Millisecond, 1600 * time.Millisecond}
+		if !slices.Equal(starts, want) {
+			t.Errorf("requests started at %v, want %v", starts, want)
+		}
+	})
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ var testTripDB *pgxpool.Pool
 
 func TestMain(m *testing.M) {
 	testTripDB = testsupport.MustPool()
-	os.Exit(m.Run())
+	testsupport.Main(m, nil)
 }
 
 func newTripUser(t *testing.T, email string) uuid.UUID {

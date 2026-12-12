@@ -9,6 +9,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -241,7 +242,11 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger, han
 	if err != nil {
 		return fmt.Errorf("server error: %w", err)
 	}
-	logger.Info("server started", "addr", addr)
+	// gomaxprocs is what the runtime took from the container's CPU limit. The two
+	// variables are logged because either can override it.
+	procs := runtime.GOMAXPROCS(0) //nolint:forbidigo // 0 reads the value, it sets nothing
+	logger.Info("server started", "addr", addr,
+		"gomaxprocs", procs, "gomaxprocs_env", os.Getenv("GOMAXPROCS"), "godebug_env", os.Getenv("GODEBUG"))
 
 	return serve(ctx, srv, lis, shutdownTimeout, logger)
 }

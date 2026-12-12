@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/patrickmn/go-cache"
@@ -31,7 +32,8 @@ type Store interface {
 	Get(key string) (any, bool)
 	Set(key string, value any, ttl time.Duration)
 	Delete(key string)
-	// Close releases Redis connections when configured; memory-only stores no-op.
+	// Close stops the store's background sweep and releases Redis connections
+	// when configured.
 	Close() error
 }
 
@@ -43,6 +45,10 @@ type TieredStore struct {
 	prefix      string
 	defaultTTL  time.Duration
 	logger      *slog.Logger
+
+	stopOnce  sync.Once
+	stopSweep chan struct{}
+	sweepDone chan struct{}
 }
 
 // New builds a TieredStore. When RedisURL is empty, only in-memory caching is used.
@@ -64,14 +70,20 @@ func New(cfg Config, logger *slog.Logger) (Store, error) {
 	}
 
 	store := &TieredStore{
-		memory:     cache.New(cfg.LLMTTL, cfg.CleanupTTL),
+		// No cleanup interval: go-cache's own janitor can only be stopped by
+		// the garbage collector, so the store sweeps for itself and Close
+		// stops it.
+		memory:     cache.New(cfg.LLMTTL, cache.NoExpiration),
 		prefix:     cfg.KeyPrefix,
 		defaultTTL: cfg.LLMTTL,
 		logger:     logger,
+		stopSweep:  make(chan struct{}),
+		sweepDone:  make(chan struct{}),
 	}
 
 	if cfg.RedisURL == "" {
 		logger.Info("cache using in-memory store only")
+		go store.sweep(cfg.CleanupTTL)
 		return store, nil
 	}
 
@@ -85,11 +97,33 @@ func New(cfg Config, logger *slog.Logger) (Store, error) {
 	}
 	store.redisClient = client
 	logger.Info("cache using memory + redis tier", "prefix", cfg.KeyPrefix)
+	go store.sweep(cfg.CleanupTTL)
 	return store, nil
 }
 
-// Close closes the Redis client when configured.
+// sweep drops expired entries from memory every interval until Close.
+func (s *TieredStore) sweep(every time.Duration) {
+	defer close(s.sweepDone)
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			s.memory.DeleteExpired()
+		case <-s.stopSweep:
+			return
+		}
+	}
+}
+
+// Close stops the background sweep, waits for it to end, and closes the Redis
+// client when configured. Entries still expire on read after Close; they are
+// just no longer swept out of memory.
 func (s *TieredStore) Close() error {
+	if s.stopSweep != nil {
+		s.stopOnce.Do(func() { close(s.stopSweep) })
+		<-s.sweepDone
+	}
 	if s.redisClient == nil {
 		return nil
 	}

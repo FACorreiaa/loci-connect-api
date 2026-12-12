@@ -531,12 +531,14 @@ func (m *MockPOIRepository) POIIDsMissingEmbeddings(ctx context.Context, poiIDs 
 }
 
 // Helper to setup service with mock repository
-func setupPOIServiceTest() (*ServiceImpl, *MockPOIRepository, *MockCityRepository) {
+func setupPOIServiceTest(t *testing.T) (*ServiceImpl, *MockPOIRepository, *MockCityRepository) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})) // or io.Discard
 	mockRepo := new(MockPOIRepository)
 	mockCityRepo := new(MockCityRepository)
 	embeddingService := stubEmbeddingClient{}
-	appCache, _ := cachestore.New(cachestore.Config{}, logger)
+	appCache, err := cachestore.New(cachestore.Config{}, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = appCache.Close() })
 	service := NewServiceImpl(mockRepo, embeddingService, mockCityRepo, stubDiscoverRepo{}, testGeminiConfig(), nil, appCache, logger)
 	return service, mockRepo, mockCityRepo
 }
@@ -545,7 +547,7 @@ func TestPOIServiceImpl_AddPoiToFavourites(t *testing.T) {
 	if os.Getenv("RUN_FULL_TESTS") == "" {
 		t.Skip("Skipping POI service tests until external dependencies are configured")
 	}
-	service, mockRepo, _ := setupPOIServiceTest()
+	service, mockRepo, _ := setupPOIServiceTest(t)
 	ctx := context.Background()
 	userID := uuid.New()
 	poiID := uuid.New()

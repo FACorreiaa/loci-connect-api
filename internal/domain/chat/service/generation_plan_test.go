@@ -93,6 +93,7 @@ func newPlanService(t *testing.T, store repository.GenerationStore) *ServiceImpl
 	if err != nil {
 		t.Fatalf("cache: %v", err)
 	}
+	t.Cleanup(func() { _ = cache.Close() })
 	return &ServiceImpl{
 		logger:      slog.Default(),
 		cache:       cache,

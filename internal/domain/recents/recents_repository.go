@@ -166,6 +166,10 @@ type itineraryRow struct {
 
 // GetUserRecentInteractions fetches recent interactions grouped by city
 func (r *RepositoryImpl) GetUserRecentInteractions(ctx context.Context, userID uuid.UUID, page, limit int, filterOptions *locitypes.RecentInteractionsFilter) (*locitypes.RecentInteractionsResponse, error) {
+	if filterOptions == nil {
+		// The zero filter is every city, latest activity first.
+		filterOptions = &locitypes.RecentInteractionsFilter{}
+	}
 	ctx, span := otel.Tracer("RecentsRepository").Start(ctx, "GetUserRecentInteractions", trace.WithAttributes(
 		attribute.String("user_id", userID.String()),
 		attribute.Int("page", page),

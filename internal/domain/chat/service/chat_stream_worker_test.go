@@ -60,6 +60,7 @@ func newStreamService(t *testing.T, client *TestLLMClient) *ServiceImpl {
 	if err != nil {
 		t.Fatalf("cache: %v", err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 	return &ServiceImpl{
 		logger:   slog.Default(),
 		aiClient: client,

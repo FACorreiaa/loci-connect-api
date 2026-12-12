@@ -530,136 +530,140 @@ type ProfilingConfig struct {
 
 // Load reads configuration from environment variables
 func Load() (*Config, error) {
+	raw, err := readEnviron()
+	if err != nil {
+		return nil, err
+	}
 	cfg := &Config{
 		Server: ServerConfig{
-			Host:                    getEnv("SERVER_HOST", "localhost"),
-			Port:                    getEnvAsInt("SERVER_PORT", 8080),
-			BaseURL:                 getEnv("BASE_URL", "http://localhost:8080"),
-			RateLimitPerSecond:      getEnvAsInt("SERVER_RATE_LIMIT_PER_SECOND", 100),
-			RateLimitBurst:          getEnvAsInt("SERVER_RATE_LIMIT_BURST", 200),
-			TrustedProxies:          getEnvAsSlice("TRUSTED_PROXIES", nil),
-			IPRateLimitPerSecond:    getEnvAsInt("SERVER_IP_RATE_LIMIT_PER_SECOND", 30),
-			IPRateLimitBurst:        getEnvAsInt("SERVER_IP_RATE_LIMIT_BURST", 60),
-			IPRateLimitMaxEntries:   getEnvAsInt("SERVER_IP_RATE_LIMIT_MAX_ENTRIES", 10_000),
-			UserRateLimitPerSecond:  getEnvAsInt("SERVER_USER_RATE_LIMIT_PER_SECOND", 20),
-			UserRateLimitBurst:      getEnvAsInt("SERVER_USER_RATE_LIMIT_BURST", 40),
-			UserRateLimitMaxEntries: getEnvAsInt("SERVER_USER_RATE_LIMIT_MAX_ENTRIES", 10_000),
-			DefaultRPCTimeout:       getEnvAsDurationSeconds("DEFAULT_RPC_TIMEOUT_SEC", 30*time.Second),
-			ChatRPCTimeout:          getEnvAsDurationSeconds("CHAT_RPC_TIMEOUT_SEC", 3*time.Minute),
-			ChatStreamMaxTimeout:    getEnvAsDurationSeconds("CHAT_STREAM_MAX_TIMEOUT_SEC", 10*time.Minute),
-			AllowedOrigins:          getEnvAsSlice("ALLOWED_ORIGINS", []string{"http://localhost:3000"}),
-			MetricsSecret:           getEnv("METRICS_SECRET", ""),
+			Host:                    orDefault(raw.ServerHost, "localhost"),
+			Port:                    asInt(raw.ServerPort, 8080),
+			BaseURL:                 orDefault(raw.BaseURL, "http://localhost:8080"),
+			RateLimitPerSecond:      asInt(raw.ServerRateLimitPerSecond, 100),
+			RateLimitBurst:          asInt(raw.ServerRateLimitBurst, 200),
+			TrustedProxies:          asSlice(raw.TrustedProxies, nil),
+			IPRateLimitPerSecond:    asInt(raw.ServerIPRateLimitPerSecond, 30),
+			IPRateLimitBurst:        asInt(raw.ServerIPRateLimitBurst, 60),
+			IPRateLimitMaxEntries:   asInt(raw.ServerIPRateLimitMaxEntries, 10_000),
+			UserRateLimitPerSecond:  asInt(raw.ServerUserRateLimitPerSecond, 20),
+			UserRateLimitBurst:      asInt(raw.ServerUserRateLimitBurst, 40),
+			UserRateLimitMaxEntries: asInt(raw.ServerUserRateLimitMaxEntries, 10_000),
+			DefaultRPCTimeout:       asSeconds(raw.DefaultRPCTimeoutSec, 30*time.Second),
+			ChatRPCTimeout:          asSeconds(raw.ChatRPCTimeoutSec, 3*time.Minute),
+			ChatStreamMaxTimeout:    asSeconds(raw.ChatStreamMaxTimeoutSec, 10*time.Minute),
+			AllowedOrigins:          asSlice(raw.AllowedOrigins, []string{"http://localhost:3000"}),
+			MetricsSecret:           orDefault(raw.MetricsSecret, ""),
 		},
 		Database: DatabaseConfig{
-			Host:            getEnv("DB_HOST", "localhost"),
-			Port:            getEnvAsInt("DB_PORT", 5439),
-			User:            getEnv("DB_USER", "postgres"),
-			Password:        getEnv("DB_PASSWORD", "postgres"),
-			Database:        getEnv("DB_NAME", "loci"),
-			SSLMode:         getEnv("DB_SSLMODE", "disable"),
-			MaxConns:        int32(getEnvAsInt("DB_MAX_CONNS", 25)),
-			MinConns:        int32(getEnvAsInt("DB_MIN_CONNS", 5)),
-			MaxConnLifetime: getEnvAsDurationSeconds("DB_MAX_CONN_LIFETIME_SEC", 5*time.Minute),
-			MaxConnIdleTime: getEnvAsDurationSeconds("DB_MAX_CONN_IDLE_SEC", 10*time.Minute),
+			Host:            orDefault(raw.DBHost, "localhost"),
+			Port:            asInt(raw.DBPort, 5439),
+			User:            orDefault(raw.DBUser, "postgres"),
+			Password:        orDefault(raw.DBPassword, "postgres"),
+			Database:        orDefault(raw.DBName, "loci"),
+			SSLMode:         orDefault(raw.DBSSLMode, "disable"),
+			MaxConns:        int32(asInt(raw.DBMaxConns, 25)),
+			MinConns:        int32(asInt(raw.DBMinConns, 5)),
+			MaxConnLifetime: asSeconds(raw.DBMaxConnLifetimeSec, 5*time.Minute),
+			MaxConnIdleTime: asSeconds(raw.DBMaxConnIdleSec, 10*time.Minute),
 		},
 		Auth: AuthConfig{
-			JWTSecret:        getEnv("JWT_SECRET", "changeme"),
-			JWTRefreshSecret: getEnv("JWT_REFRESH_SECRET", ""),
-			AccessTokenTTL:   getEnvAsDuration("JWT_ACCESS_TOKEN_TTL", time.Hour),
-			RefreshTokenTTL:  getEnvAsDuration("JWT_REFRESH_TOKEN_TTL", 30*24*time.Hour),
-			AdminEmail:       getEnv("ADMIN_EMAIL", ""),
-			AdminEmails:      getEnvAsSlice("ADMIN_EMAILS", nil),
+			JWTSecret:        orDefault(raw.JWTSecret, "changeme"),
+			JWTRefreshSecret: orDefault(raw.JWTRefreshSecret, ""),
+			AccessTokenTTL:   asDuration(raw.JWTAccessTokenTTL, time.Hour),
+			RefreshTokenTTL:  asDuration(raw.JWTRefreshTokenTTL, 30*24*time.Hour),
+			AdminEmail:       orDefault(raw.AdminEmail, ""),
+			AdminEmails:      asSlice(raw.AdminEmails, nil),
 
-			MFASecretKey:       getEnv("MFA_SECRET_KEY", ""),
-			MFARequiredForRole: getEnv("MFA_REQUIRED_FOR_ROLE", ""),
+			MFASecretKey:       orDefault(raw.MFASecretKey, ""),
+			MFARequiredForRole: orDefault(raw.MFARequiredForRole, ""),
 		},
 		Subscription: SubscriptionConfig{
-			FreeDailyLLMLimit: getEnvAsInt("FREE_DAILY_LLM_LIMIT", 10),
-			ProDailyLLMLimit:  getEnvAsInt("PRO_DAILY_LLM_LIMIT", 100),
-			ProEmails:         getEnvAsSlice("PRO_EMAILS", nil),
-			PlanGating:        getEnvAsBool("PLAN_GATING", false),
+			FreeDailyLLMLimit: asInt(raw.FreeDailyLLMLimit, 10),
+			ProDailyLLMLimit:  asInt(raw.ProDailyLLMLimit, 100),
+			ProEmails:         asSlice(raw.ProEmails, nil),
+			PlanGating:        asBool(raw.PlanGating, false),
 		},
 		Secrets: SecretsConfig{
-			EncryptionKey: getEnv("ENCRYPTION_KEY", ""),
+			EncryptionKey: orDefault(raw.EncryptionKey, ""),
 		},
-		BookmarkShimMode: strings.ToLower(strings.TrimSpace(getEnv("BOOKMARK_SHIM_MODE", "legacy"))),
+		BookmarkShimMode: strings.ToLower(strings.TrimSpace(orDefault(raw.BookmarkShimMode, "legacy"))),
 		Social: SocialConfig{
-			GamificationEnabled: getEnvAsBool("GAMIFICATION_ENABLED", true),
-			FacebookAppID:       getEnv("FACEBOOK_APP_ID", ""),
-			FieldRanksOverall:   getEnv("FIELD_RANK_THRESHOLDS_OVERALL", ""),
-			FieldRanksCity:      getEnv("FIELD_RANK_THRESHOLDS_CITY", ""),
-			FieldRunnerEnabled:  getEnvAsBool("FIELD_RUNNER_ENABLED", true),
-			AchievementsEnabled: getEnvAsBool("ACHIEVEMENTS_ENABLED", true),
-			FeedEnabled:         getEnvAsBool("FEED_ENABLED", true),
-			RecapRunnerEnabled:  getEnvAsBool("RECAP_RUNNER_ENABLED", false),
-			RecapYearUnlockDate: getEnv("RECAP_YEAR_UNLOCK_DATE", ""),
-			RecapYearAllowlist:  getEnvAsSlice("RECAP_YEAR_ALLOWLIST", nil),
+			GamificationEnabled: asBool(raw.GamificationEnabled, true),
+			FacebookAppID:       orDefault(raw.FacebookAppID, ""),
+			FieldRanksOverall:   orDefault(raw.FieldRankThresholdsOverall, ""),
+			FieldRanksCity:      orDefault(raw.FieldRankThresholdsCity, ""),
+			FieldRunnerEnabled:  asBool(raw.FieldRunnerEnabled, true),
+			AchievementsEnabled: asBool(raw.AchievementsEnabled, true),
+			FeedEnabled:         asBool(raw.FeedEnabled, true),
+			RecapRunnerEnabled:  asBool(raw.RecapRunnerEnabled, false),
+			RecapYearUnlockDate: orDefault(raw.RecapYearUnlockDate, ""),
+			RecapYearAllowlist:  asSlice(raw.RecapYearAllowlist, nil),
 		},
 		Storage: storage.Config{
-			Endpoint:     strings.TrimSpace(getEnv("STORAGE_ENDPOINT", "")),
-			Region:       getEnv("STORAGE_REGION", "us-east-1"),
-			Bucket:       getEnv("STORAGE_BUCKET", ""),
-			AccessKey:    strings.TrimSpace(getEnv("STORAGE_ACCESS_KEY", "")),
-			SecretKey:    strings.TrimSpace(getEnv("STORAGE_SECRET_KEY", "")),
-			UsePathStyle: getEnvAsBool("STORAGE_USE_PATH_STYLE", true),
+			Endpoint:     strings.TrimSpace(orDefault(raw.StorageEndpoint, "")),
+			Region:       orDefault(raw.StorageRegion, "us-east-1"),
+			Bucket:       orDefault(raw.StorageBucket, ""),
+			AccessKey:    strings.TrimSpace(orDefault(raw.StorageAccessKey, "")),
+			SecretKey:    strings.TrimSpace(orDefault(raw.StorageSecretKey, "")),
+			UsePathStyle: asBool(raw.StorageUsePathStyle, true),
 		},
 		Messaging: MessagingConfig{
-			TelegramBotToken:      getEnv("TELEGRAM_BOT_TOKEN", ""),
-			TelegramBotHandle:     getEnv("TELEGRAM_BOT_HANDLE", ""),
-			TelegramWebhookSecret: strings.TrimSpace(getEnv("TELEGRAM_WEBHOOK_SECRET", "")),
+			TelegramBotToken:      orDefault(raw.TelegramBotToken, ""),
+			TelegramBotHandle:     orDefault(raw.TelegramBotHandle, ""),
+			TelegramWebhookSecret: strings.TrimSpace(orDefault(raw.TelegramWebhookSecret, "")),
 		},
-		Assistant: AssistantConfig{Enabled: getEnvAsBool("ASSISTANT_ENABLED", false)},
+		Assistant: AssistantConfig{Enabled: asBool(raw.AssistantEnabled, false)},
 		Voice: VoiceConfig{
-			Provider:             getEnv("TRANSCRIBE_PROVIDER", "openai_compatible"),
-			BaseURL:              strings.TrimSpace(getEnv("TRANSCRIBE_PROVIDER_OPENAI_BASEURL", "")),
-			Model:                getEnv("TRANSCRIBE_PROVIDER_OPENAI_MODEL", ""),
-			APIKey:               strings.TrimSpace(getEnv("TRANSCRIBE_PROVIDER_OPENAI_APIKEY", "")),
-			MaxDuration:          getEnvAsDurationSeconds("TRANSCRIBE_MAX_SECONDS", 45*time.Second),
-			MaxVideoDuration:     getEnvAsDurationSeconds("TRANSCRIBE_MAX_VIDEO_NOTE_SECONDS", 20*time.Second),
-			MaxBytes:             int64(getEnvAsInt("TRANSCRIBE_MAX_BYTES", 20<<20)),
-			VideoNotesEnabled:    getEnvAsBool("TRANSCRIBE_VIDEO_NOTES_ENABLED", true),
-			MaxConcurrentUpdates: getEnvAsInt("TRANSCRIBE_MAX_CONCURRENT_UPDATES", 2),
+			Provider:             orDefault(raw.TranscribeProvider, "openai_compatible"),
+			BaseURL:              strings.TrimSpace(orDefault(raw.TranscribeProviderOpenAIBaseURL, "")),
+			Model:                orDefault(raw.TranscribeProviderOpenAIModel, ""),
+			APIKey:               strings.TrimSpace(orDefault(raw.TranscribeProviderOpenAIAPIKey, "")),
+			MaxDuration:          asSeconds(raw.TranscribeMaxSeconds, 45*time.Second),
+			MaxVideoDuration:     asSeconds(raw.TranscribeMaxVideoNoteSeconds, 20*time.Second),
+			MaxBytes:             int64(asInt(raw.TranscribeMaxBytes, 20<<20)),
+			VideoNotesEnabled:    asBool(raw.TranscribeVideoNotesEnabled, true),
+			MaxConcurrentUpdates: asInt(raw.TranscribeMaxConcurrentUpdates, 2),
 		},
 		Stripe: StripeConfig{
-			APIKey:         strings.TrimSpace(getEnv("STRIPE_API_KEY", "")),
-			WebhookSecret:  strings.TrimSpace(getEnv("STRIPE_WEBHOOK_SECRET", "")),
-			PriceIDMonthly: strings.TrimSpace(getEnv("STRIPE_PRICE_ID_MONTHLY", "")),
-			PriceIDAnnual:  strings.TrimSpace(getEnv("STRIPE_PRICE_ID_ANNUAL", "")),
+			APIKey:         strings.TrimSpace(orDefault(raw.StripeAPIKey, "")),
+			WebhookSecret:  strings.TrimSpace(orDefault(raw.StripeWebhookSecret, "")),
+			PriceIDMonthly: strings.TrimSpace(orDefault(raw.StripePriceIDMonthly, "")),
+			PriceIDAnnual:  strings.TrimSpace(orDefault(raw.StripePriceIDAnnual, "")),
 
-			PriceIDCityPack:    strings.TrimSpace(getEnv("STRIPE_PRICE_ID_CITY_PACK", "")),
-			CityPackPriceCents: getEnvAsInt("CITY_PACK_PRICE_CENTS", 499),
-			CityPackCurrency:   getEnv("CITY_PACK_CURRENCY", "usd"),
+			PriceIDCityPack:    strings.TrimSpace(orDefault(raw.StripePriceIDCityPack, "")),
+			CityPackPriceCents: asInt(raw.CityPackPriceCents, 499),
+			CityPackCurrency:   orDefault(raw.CityPackCurrency, "usd"),
 		},
 		Push: PushConfig{
-			VAPIDPublicKey:  strings.TrimSpace(getEnv("VAPID_PUBLIC_KEY", "")),
-			VAPIDPrivateKey: strings.TrimSpace(getEnv("VAPID_PRIVATE_KEY", "")),
-			VAPIDSubject:    strings.TrimSpace(getEnv("VAPID_SUBJECT", "")),
-			APNSKeyID:       strings.TrimSpace(getEnv("APNS_KEY_ID", "")),
-			APNSTeamID:      strings.TrimSpace(getEnv("APNS_TEAM_ID", "")),
-			APNSKey:         apnsKey(getEnv("APNS_KEY_P8", ""), getEnv("APNS_KEY_PATH", "")),
+			VAPIDPublicKey:  strings.TrimSpace(orDefault(raw.VAPIDPublicKey, "")),
+			VAPIDPrivateKey: strings.TrimSpace(orDefault(raw.VAPIDPrivateKey, "")),
+			VAPIDSubject:    strings.TrimSpace(orDefault(raw.VAPIDSubject, "")),
+			APNSKeyID:       strings.TrimSpace(orDefault(raw.APNSKeyID, "")),
+			APNSTeamID:      strings.TrimSpace(orDefault(raw.APNSTeamID, "")),
+			APNSKey:         apnsKey(orDefault(raw.APNSKeyP8, ""), orDefault(raw.APNSKeyPath, "")),
 			APNSTopics: []string{
-				strings.TrimSpace(getEnv("APNS_TOPIC_PROD", "")),
-				strings.TrimSpace(getEnv("APNS_TOPIC_BETA", "")),
+				strings.TrimSpace(orDefault(raw.APNSTopicProd, "")),
+				strings.TrimSpace(orDefault(raw.APNSTopicBeta, "")),
 			},
 		},
 		Cache: CacheConfig{
-			RedisURL:   getEnv("REDIS_URL", ""),
-			KeyPrefix:  getEnv("CACHE_KEY_PREFIX", "loci:"),
-			LLMTTL:     getEnvAsDurationSeconds("CACHE_LLM_TTL_SEC", 5*time.Minute),
-			GeoTTL:     getEnvAsDurationSeconds("CACHE_GEO_TTL_SEC", 20*time.Minute),
-			CleanupTTL: getEnvAsDurationSeconds("CACHE_CLEANUP_TTL_SEC", 10*time.Minute),
+			RedisURL:   orDefault(raw.RedisURL, ""),
+			KeyPrefix:  orDefault(raw.CacheKeyPrefix, "loci:"),
+			LLMTTL:     asSeconds(raw.CacheLLMTTLSec, 5*time.Minute),
+			GeoTTL:     asSeconds(raw.CacheGeoTTLSec, 20*time.Minute),
+			CleanupTTL: asSeconds(raw.CacheCleanupTTLSec, 10*time.Minute),
 
-			GenerationsEnabled: getEnvAsBool("CACHE_GENERATIONS_ENABLED", true),
+			GenerationsEnabled: asBool(raw.CacheGenerationsEnabled, true),
 		},
 		Observability: ObservabilityConfig{
-			MetricsEnabled: getEnvAsBool("METRICS_ENABLED", true),
-			MetricsPort:    getEnvAsInt("METRICS_PORT", 9090),
+			MetricsEnabled: asBool(raw.MetricsEnabled, true),
+			MetricsPort:    asInt(raw.MetricsPort, 9090),
 		},
 		Profiling: ProfilingConfig{
-			Enabled: getEnvAsBool("PPROF_ENABLED", false),
-			Port:    getEnvAsInt("PPROF_PORT", 6060),
+			Enabled: asBool(raw.PprofEnabled, false),
+			Port:    asInt(raw.PprofPort, 6060),
 		},
-		AI: loadAIConfig(),
+		AI: loadAIConfig(raw),
 	}
 
 	// TRUSTED_PROXIES decides which hops may set the address the per-IP rate
@@ -670,13 +674,13 @@ func Load() (*Config, error) {
 		if entry == "" {
 			continue
 		}
-		var err error
+		var parseErr error
 		if strings.Contains(entry, "/") {
-			_, err = netip.ParsePrefix(entry)
+			_, parseErr = netip.ParsePrefix(entry)
 		} else {
-			_, err = netip.ParseAddr(entry)
+			_, parseErr = netip.ParseAddr(entry)
 		}
-		if err != nil {
+		if parseErr != nil {
 			return nil, fmt.Errorf("TRUSTED_PROXIES entry %q is not a valid address or CIDR", entry)
 		}
 	}
@@ -737,7 +741,7 @@ func Load() (*Config, error) {
 		// Without that key the fallbacks run on the operator's own paid
 		// account, which is a deliberate paid backstop rather than a floor, so
 		// no ceiling applies.
-		if getEnv("AI_FALLBACK_OPENROUTER_API_KEY", "") != "" {
+		if orDefault(raw.AIFallbackOpenRouterAPIKey, "") != "" {
 			for _, spec := range cfg.AI.Fallbacks {
 				if spec.Provider == AIProviderOpenRouter && !strings.HasSuffix(spec.Model, ":free") {
 					return nil, fmt.Errorf("AI_FALLBACK_MODELS entry %q must be a :free model: "+
@@ -758,10 +762,10 @@ func Load() (*Config, error) {
 		// grants a commercial licence), or use WEATHER_PROVIDER=openweather
 		// with OPENWEATHER_API_KEY, which serves air quality too. See
 		// deploy/OPS.md.
-		if err := checkWeatherLicence(); err != nil {
+		if err := checkWeatherLicence(raw); err != nil {
 			return nil, err
 		}
-		if err := checkRoutingConfig(); err != nil {
+		if err := checkRoutingConfig(raw); err != nil {
 			return nil, err
 		}
 	}
@@ -814,14 +818,14 @@ func Load() (*Config, error) {
 	if cfg.Auth.JWTRefreshSecret == "" {
 		cfg.Auth.JWTRefreshSecret = cfg.Auth.JWTSecret
 	}
-	if cfg.Auth.JWTRefreshSecret == cfg.Auth.JWTSecret && strings.EqualFold(getEnv("APP_ENV", "development"), "production") {
+	if cfg.Auth.JWTRefreshSecret == cfg.Auth.JWTSecret && strings.EqualFold(orDefault(raw.AppEnv, "development"), "production") {
 		return nil, errors.New("JWT_REFRESH_SECRET must be set and must differ from JWT_SECRET in production")
 	}
 	// Without a webhook secret anyone can sign an event, because the signature is
 	// an HMAC under the empty key, and an event can grant a plan. The key's format
 	// is deliberately not checked: a bad key breaks checkout, and refusing to boot
 	// over it would take the whole API down with it.
-	if cfg.Stripe.APIKey != "" && cfg.Stripe.WebhookSecret == "" && strings.EqualFold(getEnv("APP_ENV", "development"), "production") {
+	if cfg.Stripe.APIKey != "" && cfg.Stripe.WebhookSecret == "" && strings.EqualFold(orDefault(raw.AppEnv, "development"), "production") {
 		return nil, errors.New("STRIPE_WEBHOOK_SECRET must be set in production when STRIPE_API_KEY is set")
 	}
 	if len(cfg.Auth.JWTRefreshSecret) < 32 {
@@ -838,52 +842,52 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-func loadAIConfig() AIConfig {
-	provider := strings.ToLower(strings.TrimSpace(getEnv("AI_PROVIDER", AIProviderOpenRouter)))
+func loadAIConfig(raw *rawEnv) AIConfig {
+	provider := strings.ToLower(strings.TrimSpace(orDefault(raw.AIProvider, AIProviderOpenRouter)))
 	cfg := AIConfig{
 		Provider:           provider,
-		EmbeddingDimension: getEnvAsInt("AI_EMBEDDING_DIMENSION", 768),
-		MaxConcurrentCalls: getEnvAsIntFallback("AI_MAX_CONCURRENT_CALLS", "GEMINI_MAX_CONCURRENT_CALLS", 10),
-		MaxRetries:         getEnvAsIntFallback("AI_MAX_RETRIES", "GEMINI_MAX_RETRIES", 3),
-		RetryBaseDelay:     getEnvAsDurationMillisFallback("AI_RETRY_BASE_DELAY_MS", "GEMINI_RETRY_BASE_DELAY_MS", 500*time.Millisecond),
-		RetryMaxDelay:      getEnvAsDurationMillisFallback("AI_RETRY_MAX_DELAY_MS", "GEMINI_RETRY_MAX_DELAY_MS", 8*time.Second),
-		GenerateTimeout:    getEnvAsDurationSecondsFallback("AI_GENERATE_TIMEOUT_SEC", "GEMINI_GENERATE_TIMEOUT_SEC", 30*time.Second),
-		StreamTimeout:      getEnvAsDurationSecondsFallback("AI_STREAM_TIMEOUT_SEC", "GEMINI_STREAM_TIMEOUT_SEC", 2*time.Minute),
+		EmbeddingDimension: asInt(raw.AIEmbeddingDimension, 768),
+		MaxConcurrentCalls: asIntFallback(raw.AIMaxConcurrentCalls, raw.GeminiMaxConcurrentCalls, 10),
+		MaxRetries:         asIntFallback(raw.AIMaxRetries, raw.GeminiMaxRetries, 3),
+		RetryBaseDelay:     asMillisFallback(raw.AIRetryBaseDelayMs, raw.GeminiRetryBaseDelayMs, 500*time.Millisecond),
+		RetryMaxDelay:      asMillisFallback(raw.AIRetryMaxDelayMs, raw.GeminiRetryMaxDelayMs, 8*time.Second),
+		GenerateTimeout:    asSecondsFallback(raw.AIGenerateTimeoutSec, raw.GeminiGenerateTimeoutSec, 30*time.Second),
+		StreamTimeout:      asSecondsFallback(raw.AIStreamTimeoutSec, raw.GeminiStreamTimeoutSec, 2*time.Minute),
 	}
 
 	switch provider {
 	case AIProviderGemini:
-		cfg.APIKey = getEnv("GEMINI_API_KEY", "")
-		cfg.Model = getEnv("GEMINI_MODEL", "")
-		cfg.EmbeddingModel = getEnv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+		cfg.APIKey = orDefault(raw.GeminiAPIKey, "")
+		cfg.Model = orDefault(raw.GeminiModel, "")
+		cfg.EmbeddingModel = orDefault(raw.GeminiEmbeddingModel, "gemini-embedding-001")
 	case AIProviderOpenRouter:
-		cfg.APIKey = getEnv("OPENROUTER_API_KEY", "")
-		cfg.Model = getEnv("OPENROUTER_MODEL", DefaultOpenRouterModel)
-		cfg.EmbeddingModel = getEnv("OPENROUTER_EMBEDDING_MODEL", "google/gemini-embedding-001")
+		cfg.APIKey = orDefault(raw.OpenRouterAPIKey, "")
+		cfg.Model = orDefault(raw.OpenRouterModel, DefaultOpenRouterModel)
+		cfg.EmbeddingModel = orDefault(raw.OpenRouterEmbeddingModel, "google/gemini-embedding-001")
 	default:
 		cfg.Provider = provider
 	}
 
-	cfg.FallbackEnabled = getEnvAsBool("AI_FALLBACK_ENABLED", !IsProduction())
-	cfg.FallbackCooldown = getEnvAsDurationSeconds("AI_FALLBACK_COOLDOWN_SEC", 5*time.Minute)
-	cfg.StreamFirstChunkTimeout = getEnvAsDurationSeconds("AI_STREAM_FIRST_CHUNK_TIMEOUT_SEC", 25*time.Second)
-	cfg.StreamIdleTimeout = getEnvAsDurationSeconds("AI_STREAM_IDLE_TIMEOUT_SEC", 30*time.Second)
+	cfg.FallbackEnabled = asBool(raw.AIFallbackEnabled, !IsProduction())
+	cfg.FallbackCooldown = asSeconds(raw.AIFallbackCooldownSec, 5*time.Minute)
+	cfg.StreamFirstChunkTimeout = asSeconds(raw.AIStreamFirstChunkTimeoutSec, 25*time.Second)
+	cfg.StreamIdleTimeout = asSeconds(raw.AIStreamIdleTimeoutSec, 30*time.Second)
 	if cfg.FallbackEnabled {
-		cfg.Fallbacks = loadFallbacks()
+		cfg.Fallbacks = loadFallbacks(raw)
 	}
-	cfg.Anthropic = loadAnthropicConfig()
+	cfg.Anthropic = loadAnthropicConfig(raw)
 
 	return cfg
 }
 
-func loadAnthropicConfig() AnthropicConfig {
+func loadAnthropicConfig(raw *rawEnv) AnthropicConfig {
 	return AnthropicConfig{
-		APIKey:   strings.TrimSpace(getEnv("ANTHROPIC_API_KEY", "")),
-		First:    getEnvAsBool("ANTHROPIC_FIRST", false),
-		Model:    strings.TrimSpace(getEnv("ANTHROPIC_MODEL", DefaultAnthropicModel)),
-		Effort:   strings.ToLower(strings.TrimSpace(getEnv("ANTHROPIC_EFFORT", ""))),
-		Thinking: strings.ToLower(strings.TrimSpace(getEnv("ANTHROPIC_THINKING", AnthropicThinkingAdaptive))),
-		Scope:    strings.ToLower(strings.TrimSpace(getEnv("ANTHROPIC_SCOPE", AnthropicScopeAll))),
+		APIKey:   strings.TrimSpace(orDefault(raw.AnthropicAPIKey, "")),
+		First:    asBool(raw.AnthropicFirst, false),
+		Model:    strings.TrimSpace(orDefault(raw.AnthropicModel, DefaultAnthropicModel)),
+		Effort:   strings.ToLower(strings.TrimSpace(orDefault(raw.AnthropicEffort, ""))),
+		Thinking: strings.ToLower(strings.TrimSpace(orDefault(raw.AnthropicThinking, AnthropicThinkingAdaptive))),
+		Scope:    strings.ToLower(strings.TrimSpace(orDefault(raw.AnthropicScope, AnthropicScopeAll))),
 	}
 }
 
@@ -921,13 +925,13 @@ func validateAnthropic(a AnthropicConfig) error {
 // OpenRouter model: the free tier is the only zero-cost provider wired
 // into the app, and its key is read separately so it can be a spend-
 // capped key distinct from the primary one.
-func loadFallbacks() []AIProviderSpec {
-	key := getEnv("AI_FALLBACK_OPENROUTER_API_KEY", getEnv("OPENROUTER_API_KEY", ""))
+func loadFallbacks(raw *rawEnv) []AIProviderSpec {
+	key := orDefault(raw.AIFallbackOpenRouterAPIKey, orDefault(raw.OpenRouterAPIKey, ""))
 	if key == "" {
 		return nil
 	}
 
-	models := getEnvAsSlice("AI_FALLBACK_MODELS", defaultFallbackModels)
+	models := asSlice(raw.AIFallbackModels, defaultFallbackModels)
 	specs := make([]AIProviderSpec, 0, len(models))
 	for _, model := range models {
 		model = strings.TrimSpace(model)
@@ -962,7 +966,7 @@ const openRouterAutoModel = "openrouter/auto"
 
 // IsProduction reports whether the process is running as production.
 func IsProduction() bool {
-	return strings.EqualFold(getEnv("APP_ENV", "development"), "production")
+	return strings.EqualFold(orDefault(os.Getenv("APP_ENV"), "development"), "production")
 }
 
 func providerAPIKeyEnv(provider string) string {
@@ -977,12 +981,12 @@ func providerAPIKeyEnv(provider string) string {
 // key (or a misspelt provider) would start fine and quietly give every
 // wheelchair user straight-line estimates instead of step-free routes. "none"
 // (the default) is a deliberate choice and passes.
-func checkRoutingConfig() error {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ROUTING_PROVIDER"))) {
+func checkRoutingConfig(raw *rawEnv) error {
+	switch strings.ToLower(strings.TrimSpace(raw.RoutingProvider)) {
 	case "", "none":
 		return nil
 	case "openrouteservice":
-		if strings.TrimSpace(os.Getenv("ORS_API_KEY")) == "" {
+		if strings.TrimSpace(raw.ORSAPIKey) == "" {
 			return errors.New(routingKeyErr)
 		}
 		return nil
@@ -1002,13 +1006,13 @@ const (
 // Read straight from the environment rather than from Config: these are
 // localcontext's variables, and threading them through the config struct just
 // to check them here would put weather-provider knowledge in two places.
-func checkWeatherLicence() error {
-	if strings.TrimSpace(os.Getenv("OPENMETEO_API_KEY")) != "" {
+func checkWeatherLicence(raw *rawEnv) error {
+	if strings.TrimSpace(raw.OpenMeteoAPIKey) != "" {
 		return nil // paid plan; commercially licensed for both forecast and air quality
 	}
 
-	owKey := strings.TrimSpace(os.Getenv("OPENWEATHER_API_KEY"))
-	provider := strings.ToLower(strings.TrimSpace(os.Getenv("WEATHER_PROVIDER")))
+	owKey := strings.TrimSpace(raw.OpenWeatherAPIKey)
+	provider := strings.ToLower(strings.TrimSpace(raw.WeatherProvider))
 	if provider == "" {
 		// Matches NewWeatherAdapterFromEnv: an existing OpenWeather key wins
 		// when no provider is named, otherwise Open-Meteo is the default.
@@ -1033,7 +1037,7 @@ func checkWeatherLicence() error {
 	case "stub":
 		// The stub makes no external call, but air quality would still go to
 		// Open-Meteo because it only follows *openweather*.
-		if getEnvAsBool("AIR_QUALITY_ENABLED", true) {
+		if asBool(raw.AirQualityEnabled, true) {
 			return errors.New(airQualityLicenceErr)
 		}
 		return nil
@@ -1066,9 +1070,17 @@ func providerEmbeddingModelEnv(provider string) string {
 	return "GEMINI_EMBEDDING_MODEL"
 }
 
-// getEnvAsSlice reads a comma-separated env var into a string slice.
-func getEnvAsSlice(key string, defaultValue []string) []string {
-	raw := os.Getenv(key)
+func (c *DatabaseConfig) DSN() string {
+	return fmt.Sprintf(
+		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+		c.Host, c.Port, c.User, c.Password, c.Database, c.SSLMode,
+	)
+}
+
+// The parsers below take a variable's text as readEnviron found it. None of
+// them reports an error: a value that cannot be read means the default.
+
+func asSlice(raw string, defaultValue []string) []string {
 	if raw == "" {
 		return defaultValue
 	}
@@ -1085,49 +1097,38 @@ func getEnvAsSlice(key string, defaultValue []string) []string {
 	return out
 }
 
-// DSN returns the database connection string
-func (c *DatabaseConfig) DSN() string {
-	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		c.Host, c.Port, c.User, c.Password, c.Database, c.SSLMode,
-	)
-}
-
-func getEnv(key, defaultValue string) string {
-	if value := os.Getenv(key); value != "" {
+func orDefault(value, defaultValue string) string {
+	if value != "" {
 		return value
 	}
 	return defaultValue
 }
 
-func getEnvAsInt(key string, defaultValue int) int {
-	valueStr := os.Getenv(key)
+func asInt(valueStr string, defaultValue int) int {
 	if value, err := strconv.Atoi(valueStr); err == nil {
 		return value
 	}
 	return defaultValue
 }
 
-func getEnvAsIntFallback(key, legacyKey string, defaultValue int) int {
-	if os.Getenv(key) != "" {
-		return getEnvAsInt(key, defaultValue)
+// The Fallback parsers read the legacy variable only when the new one is
+// unset or empty; a new one that cannot be read still means the default.
+func asIntFallback(valueStr, legacyStr string, defaultValue int) int {
+	if valueStr != "" {
+		return asInt(valueStr, defaultValue)
 	}
-	return getEnvAsInt(legacyKey, defaultValue)
+	return asInt(legacyStr, defaultValue)
 }
 
-func getEnvAsBool(key string, defaultValue bool) bool {
-	valueStr := os.Getenv(key)
+func asBool(valueStr string, defaultValue bool) bool {
 	if value, err := strconv.ParseBool(valueStr); err == nil {
 		return value
 	}
 	return defaultValue
 }
 
-// getEnvAsDuration parses a Go duration string ("15m", "168h"). Unlike the
-// *Seconds helpers it takes the unit from the value, which is what the
-// JWT_*_TTL variables have always been written as.
-func getEnvAsDuration(key string, defaultValue time.Duration) time.Duration {
-	valueStr := strings.TrimSpace(os.Getenv(key))
+func asDuration(valueStr string, defaultValue time.Duration) time.Duration {
+	valueStr = strings.TrimSpace(valueStr)
 	if valueStr == "" {
 		return defaultValue
 	}
@@ -1138,8 +1139,7 @@ func getEnvAsDuration(key string, defaultValue time.Duration) time.Duration {
 	return d
 }
 
-func getEnvAsDurationSeconds(key string, defaultValue time.Duration) time.Duration {
-	valueStr := os.Getenv(key)
+func asSeconds(valueStr string, defaultValue time.Duration) time.Duration {
 	if valueStr == "" {
 		return defaultValue
 	}
@@ -1150,15 +1150,14 @@ func getEnvAsDurationSeconds(key string, defaultValue time.Duration) time.Durati
 	return time.Duration(seconds) * time.Second
 }
 
-func getEnvAsDurationSecondsFallback(key, legacyKey string, defaultValue time.Duration) time.Duration {
-	if os.Getenv(key) != "" {
-		return getEnvAsDurationSeconds(key, defaultValue)
+func asSecondsFallback(valueStr, legacyStr string, defaultValue time.Duration) time.Duration {
+	if valueStr != "" {
+		return asSeconds(valueStr, defaultValue)
 	}
-	return getEnvAsDurationSeconds(legacyKey, defaultValue)
+	return asSeconds(legacyStr, defaultValue)
 }
 
-func getEnvAsDurationMillis(key string, defaultValue time.Duration) time.Duration {
-	valueStr := os.Getenv(key)
+func asMillis(valueStr string, defaultValue time.Duration) time.Duration {
 	if valueStr == "" {
 		return defaultValue
 	}
@@ -1169,9 +1168,9 @@ func getEnvAsDurationMillis(key string, defaultValue time.Duration) time.Duratio
 	return time.Duration(millis) * time.Millisecond
 }
 
-func getEnvAsDurationMillisFallback(key, legacyKey string, defaultValue time.Duration) time.Duration {
-	if os.Getenv(key) != "" {
-		return getEnvAsDurationMillis(key, defaultValue)
+func asMillisFallback(valueStr, legacyStr string, defaultValue time.Duration) time.Duration {
+	if valueStr != "" {
+		return asMillis(valueStr, defaultValue)
 	}
-	return getEnvAsDurationMillis(legacyKey, defaultValue)
+	return asMillis(legacyStr, defaultValue)
 }

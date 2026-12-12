@@ -5,13 +5,16 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/testsupport"
 )
 
 // The production cost is deliberately expensive; these tests exercise the code
-// paths, not bcrypt's own work factor.
+// paths, not bcrypt's own work factor. The run also fails if a test leaves a
+// goroutine behind.
 func TestMain(m *testing.M) {
 	bcryptCost = bcrypt.MinCost
-	m.Run()
+	testsupport.Main(m, nil)
 }
 
 // Guard the override above: if the default ever drifts below the password

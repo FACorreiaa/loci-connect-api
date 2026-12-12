@@ -4,7 +4,6 @@ package assistant
 
 import (
 	"context"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +20,7 @@ var testDB *pgxpool.Pool
 
 func TestMain(m *testing.M) {
 	testDB = testsupport.MustPool()
-	os.Exit(m.Run())
+	testsupport.Main(m, nil)
 }
 
 func newPerson(t *testing.T) uuid.UUID {

@@ -17,7 +17,11 @@ func TestCheckRoutingConfig(t *testing.T) {
 	for _, c := range cases {
 		t.Setenv("ROUTING_PROVIDER", c.provider)
 		t.Setenv("ORS_API_KEY", c.key)
-		err := checkRoutingConfig()
+		raw, readErr := readEnviron()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		err := checkRoutingConfig(raw)
 		switch {
 		case c.wantErr == "" && err != nil:
 			t.Errorf("provider %q key %q: unexpected error %v", c.provider, c.key, err)
