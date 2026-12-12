@@ -12,6 +12,7 @@ require (
 	github.com/FACorreiaa/go-utils v1.2.0
 	github.com/FACorreiaa/loci-connect-proto/v5 v5.61.0
 	github.com/Masterminds/squirrel v1.5.4
+	github.com/Netflix/go-env v0.1.2
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/anthropics/anthropic-sdk-go v1.84.0
