@@ -137,6 +137,29 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	return out, nil
 }
 
+// FinishDayIfDone runs the day-finished check MarkStop runs, without
+// marking anything: for a stop marked another way (a "Fix my day" skip,
+// written with the trip). A day is finished when every stop is done or
+// skipped and at least one is done; it pays once. Zero when points are off
+// or the day is not finished.
+func (s *Service) FinishDayIfDone(ctx context.Context, userID, tripID, dayID uuid.UUID) (DayResult, error) {
+	if !s.enabled {
+		return DayResult{}, nil
+	}
+	trip, err := s.repo.Trip(ctx, userID, tripID)
+	if err != nil {
+		return DayResult{}, err
+	}
+	di := trip.dayIndex(dayID)
+	if di < 0 {
+		return DayResult{}, ErrNotFound
+	}
+	if !trip.Days[di].Finished() {
+		return DayResult{}, nil
+	}
+	return s.finishDay(ctx, userID, trip, di)
+}
+
 func (s *Service) weekScore(ctx context.Context, userID uuid.UUID) (int64, error) {
 	totals, err := s.repo.Totals(ctx, userID)
 	if err != nil {

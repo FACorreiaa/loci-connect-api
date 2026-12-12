@@ -60,8 +60,8 @@ var statuses = map[Status]chatv1.ProposalStatus{
 	StatusDismissed: chatv1.ProposalStatus_PROPOSAL_STATUS_DISMISSED,
 }
 
-// ActionFromProto is the stop edit a member suggests from the editor. Other
-// kinds come only from chat, so they are refused here.
+// ActionFromProto is the stop edit, or the fix of today, a member suggests
+// from the editor. Other kinds come only from chat, so they are refused here.
 func ActionFromProto(a *chatv1.TripAction) (Action, error) {
 	stop := func(ps *tripv1.TripStop) *trip.TripStop {
 		s := trip.StopFromProto(ps)
@@ -79,8 +79,14 @@ func ActionFromProto(a *chatv1.TripAction) (Action, error) {
 			Kind: KindMoveStop, StopID: k.MoveStop.GetStopId(),
 			ToDayID: k.MoveStop.GetToDayId(), ToIndex: int(k.MoveStop.GetToIndex()),
 		}, nil
+	case *chatv1.TripAction_FixDay:
+		reason := fixReasonName(trip.FixReason(k.FixDay.GetReason()))
+		if reason == "" {
+			return Action{}, bad("unknown fix reason %d", k.FixDay.GetReason())
+		}
+		return Action{Kind: KindFixDay, Reason: reason, DayID: k.FixDay.GetDayId(), StopID: k.FixDay.GetStopId()}, nil
 	}
-	return Action{}, bad("only stop edits can be suggested from the trip")
+	return Action{}, bad("only stop edits and fixes can be suggested from the trip")
 }
 
 func stopToProto(s *trip.TripStop) *tripv1.TripStop {
@@ -141,12 +147,16 @@ func actionToProto(a Action) *chatv1.TripAction {
 		return &chatv1.TripAction{Kind: &chatv1.TripAction_MoveStop{MoveStop: &chatv1.MoveStopAction{
 			StopId: a.StopID, ToDayId: a.ToDayID, ToIndex: int32(a.ToIndex),
 		}}}
+	case KindFixDay:
+		return &chatv1.TripAction{Kind: &chatv1.TripAction_FixDay{FixDay: &chatv1.FixDayAction{
+			Reason: tripv1.FixReason(fixReasons[a.Reason]), DayId: a.DayID, StopId: a.StopID,
+		}}}
 	}
 	return &chatv1.TripAction{}
 }
 
 // EditToProto is the trip_edit payload for r. The trip rides along only for
-// its owner; anyone else gets the id and the summary.
+// its owner; anyone else gets the id and the summary (and a fix's changes).
 func EditToProto(r *EditResult, viewer uuid.UUID) *chatv1.TripEditPayload {
 	out := &chatv1.TripEditPayload{
 		TripId: r.TripID.String(), Summary: r.Summary,
@@ -167,6 +177,13 @@ func EditToProto(r *EditResult, viewer uuid.UUID) *chatv1.TripEditPayload {
 			Query: u.Query, CityName: u.City, DayNumber: int32(u.Day),
 		})
 	}
+	// A fix's changes and the day it finished. Its added and changed stop
+	// ids above are the fix's own, so a client that knows only fields 1-9
+	// still highlights and undoes it.
+	if len(r.Changes) > 0 {
+		out.Changes = trip.FixChangesToProto(r.Changes)
+	}
+	out.Finish = trip.DayFinishToProto(r.Finish)
 	return out
 }
 

@@ -100,7 +100,7 @@ func (h *ChatHandler) tripActionError(ctx context.Context, err error) error {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, tripaction.ErrForbidden):
 		return connect.NewError(connect.CodePermissionDenied, err)
-	case errors.Is(err, tripaction.ErrTogetherOff):
+	case errors.Is(err, tripaction.ErrTogetherOff), errors.Is(err, trip.ErrFixOff):
 		return connect.NewError(connect.CodeUnimplemented, err)
 	default:
 		if h.logger != nil {

@@ -250,3 +250,26 @@ func TestDue_MembersGetTheBriefToo(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, own, got[0].TripID)
 }
+
+func TestBriefStopsLeaveOutMarkedStops(t *testing.T) {
+	ctx := context.Background()
+	pool := testsupport.MustPool()
+	repo := NewRepository(pool)
+	tr := newTraveller(t, nil, true, true)
+	tripID := tr.trip(t, "Lisbon", now, 1)
+	c := dueFor(t, repo, KindMorning, 0, 24, tr.id)[0]
+
+	var open, done, skipped uuid.UUID
+	for i, dst := range []*uuid.UUID{&open, &done, &skipped} {
+		require.NoError(t, pool.QueryRow(ctx, `
+			INSERT INTO trip_stops (day_id, poi_id, order_index, name)
+			VALUES ($1, 'x', $2, $3) RETURNING id`, *c.DayID, i, []string{"Open", "Done", "Skipped"}[i]).Scan(dst))
+	}
+	_, err := pool.Exec(ctx, `INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $3, 2), ($2, $3, 3)`, done, skipped, tripID)
+	require.NoError(t, err)
+
+	stops, err := repo.Stops(ctx, *c.DayID)
+	require.NoError(t, err)
+	require.Len(t, stops, 1)
+	require.Equal(t, open, stops[0].ID)
+}

@@ -129,6 +129,9 @@ type ServiceImpl struct {
 	// or with routing off, every bound turn is answered as cards.
 	tripRouter TripRouter
 	tripEdit   TripEditConfig
+	// tripFixer answers a routed turn the router calls a fix (SetTripFixer).
+	// Without it such a turn is a search.
+	tripFixer TripFixer
 	// Optional, attached with SetHotelCompare: a message with hotel listing
 	// links in it is answered with a comparison report instead of a plan.
 	hotelCompare HotelComparer

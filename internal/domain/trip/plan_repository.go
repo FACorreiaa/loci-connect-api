@@ -112,7 +112,7 @@ func (r *planRepository) SavePlan(ctx context.Context, t *Trip, baseVersion int6
 		}
 	}
 
-	if err := insertSnapshot(ctx, tx, t); err != nil {
+	if err := insertSnapshot(ctx, tx, t, nil); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -63,12 +64,16 @@ type askInput struct {
 	text string
 	// tripEdit: the client renders trip_edited.
 	tripEdit bool
+	// fixed is set once a fix_day call reaches the fixer, so the model cannot
+	// fix the day twice in one message. Shared by every copy of the input.
+	fixed *atomic.Bool
 }
 
 func withAsk(ctx context.Context, req *assistantv1.AskAssistantRequest) (context.Context, askInput) {
 	in := askInput{
 		text:     req.GetText(),
 		tripEdit: slices.Contains(req.GetCapabilities(), assistantv1.AssistantCapability_ASSISTANT_CAPABILITY_TRIP_EDIT),
+		fixed:    new(atomic.Bool),
 	}
 	return context.WithValue(ctx, askKey{}, in), in
 }

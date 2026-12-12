@@ -29,7 +29,17 @@ type Snapshot struct {
 	// add_stop may omit its day, stop edits carry "named", and up to
 	// maxEditActions come back. Off, nothing differs from the default.
 	EditMode bool
+	// FixToday offers the fix_day kind (edit mode only): the trip has a day
+	// dated today and "Fix my day" is on.
+	FixToday bool
 }
+
+// fixDayKind is the edit prompt's fix_day line, shown only with FixToday.
+const fixDayKind = `- {"kind":"fix_day","reason":"running_late|raining|closed|cut_one","stop_name":"<the stop they say is closed, as listed; omit otherwise>"}  (the traveller says today is going wrong: "ugh, it's bucketing down")
+`
+
+// maxFixStopName bounds the stop name a fix_day carries.
+const maxFixStopName = 120
 
 // stopKinds is the prompt's part on stop edits, shown only when the trip
 // has stops to name.
@@ -89,7 +99,7 @@ Action kinds. Use only these, and only for what the message asks:
 - {"kind":"remove_stop","day":N,"stop_name":"<a stop of that day, as listed>"}
 - {"kind":"replace_stop","day":N,"stop_name":"<a stop of that day, as listed>","place":"<what to have instead>","named":true|false}  ("swap Belém Tower for a fado bar")
 - {"kind":"move_stop","day":N,"stop_name":"<a stop of that day, as listed>","to_day":M}
-Day numbers and stop names come from the itinerary:
+%sDay numbers and stop names come from the itinerary:
 %s
 
 Example message: "add the Belém Tower and Pastéis de Belém"
@@ -112,8 +122,12 @@ func Extract(ctx context.Context, gen Generator, message string, snap Snapshot) 
 		if itinerary == "" {
 			itinerary = "(no stops yet: every day is empty)"
 		}
+		fix := ""
+		if snap.FixToday {
+			fix = fixDayKind
+		}
 		prompt = fmt.Sprintf(editExtractPrompt, strings.Join(snap.Cities, ", "), dates, snap.Days,
-			snap.Today.Format(time.DateOnly), itinerary, message)
+			snap.Today.Format(time.DateOnly), fix, itinerary, message)
 	} else {
 		stops := ""
 		if snap.Itinerary != "" {
@@ -152,7 +166,14 @@ func Extract(ctx context.Context, gen Generator, message string, snap Snapshot) 
 // vetActions keeps the actions that pass normalize against the trip, up to
 // maxActions (maxEditActions in edit mode). What comes out of here is safe to resolve and store, whoever
 // wrote what went in.
+//
+// A fix_day is kept only in edit mode with FixToday and one of the four
+// reasons; then it is the only action returned, rebuilt from its reason and
+// stop name alone (a model never names an id).
 func vetActions(raw []Action, snap Snapshot) []Action {
+	if fix, ok := vetFix(raw, snap); ok {
+		return []Action{fix}
+	}
 	limit := maxActions
 	if snap.EditMode {
 		limit = maxEditActions
@@ -164,6 +185,8 @@ func vetActions(raw []Action, snap Snapshot) []Action {
 			verr error
 		)
 		switch {
+		case a.Kind == KindFixDay:
+			continue
 		case a.Kind.IsStopEdit() && snap.EditMode:
 			n, verr = normalizeStopEditIn(a, snap.Days, true)
 			if verr == nil {
@@ -224,4 +247,25 @@ func vetEditCity(a Action, cities []string) (string, error) {
 		return "", bad("%q is not a city on this trip", a.City)
 	}
 	return city, nil
+}
+
+// vetFix is the first acceptable fix_day of raw, if any.
+func vetFix(raw []Action, snap Snapshot) (Action, bool) {
+	if !snap.EditMode || !snap.FixToday {
+		return Action{}, false
+	}
+	for _, a := range raw {
+		if a.Kind != KindFixDay {
+			continue
+		}
+		if _, ok := fixReasons[a.Reason]; !ok {
+			continue
+		}
+		name := strings.TrimSpace(a.StopName)
+		if len(name) > maxFixStopName {
+			name = ""
+		}
+		return Action{Kind: KindFixDay, Reason: a.Reason, StopName: name}, true
+	}
+	return Action{}, false
 }

@@ -87,6 +87,11 @@ type Sources struct {
 	Edits           TripEditor
 	TripEditEnabled bool
 	PresentTrip     TripPresenter
+
+	// Fixes fixes today on the caller's own trip, through fix_day, when
+	// FixDayEnabled (FIX_MY_DAY_ENABLED) and TripEditEnabled are on.
+	Fixes         TripFixer
+	FixDayEnabled bool
 }
 
 // modelError is a failure worth telling the model, in words it can act on. Any

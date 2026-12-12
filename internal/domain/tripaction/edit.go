@@ -14,7 +14,9 @@ import (
 // own deadline passed.
 const notifyBudget = 5 * time.Second
 
-// EditRequest is one trip-bound chat turn to turn into changes.
+// EditRequest is one trip-bound chat turn to turn into changes. It carries
+// no position: a fix it hands off runs with none (R-F1); only the FixDay
+// RPC, which reads the device's position at the tap, carries one.
 type EditRequest struct {
 	UserID, TripID, SessionID uuid.UUID
 	Message                   string
@@ -55,13 +57,37 @@ type EditResult struct {
 	// InFlight: a re-send whose first attempt has not finished. It carries
 	// nothing yet; the caller asks the client to try again shortly.
 	InFlight bool
+	// Fix: the turn was a "Fix my day". NothingToDo, Changes and Finish are
+	// the fix's (see trip.DayFixResult).
+	Fix         bool
+	NothingToDo bool
+	Changes     []trip.FixChange
+	Finish      *trip.DayFinish
+}
+
+// FixEdit is a fix's result as an edit turn's. Trip is set only when the
+// fix wrote one, as for any edit.
+func FixEdit(r *trip.DayFixResult, tripID uuid.UUID) *EditResult {
+	if r == nil {
+		return &EditResult{TripID: tripID, Fix: true, NothingToDo: true}
+	}
+	out := &EditResult{
+		TripID: tripID, PriorVersion: r.PriorVersion, AppliedVersion: r.AppliedVersion,
+		AddedStopIDs: r.AddedStopIDs, ChangedStopIDs: r.ChangedStopIDs, Summary: r.Summary,
+		Replayed: r.Replayed, Fix: true, NothingToDo: r.NothingToDo, Changes: r.Changes, Finish: r.Finish,
+	}
+	if r.AppliedVersion != r.PriorVersion {
+		out.Trip = r.Trip
+	}
+	return out
 }
 
 // Empty is a turn that wrote nothing, offered no cards, left nothing
-// unresolved or skipped, and is not a replay (in flight or finished). The
-// caller answers it as usual.
+// unresolved or skipped, is not a replay (in flight or finished) and is not
+// a fix (a fix is always answered, "nothing to do" included). The caller
+// answers it as usual.
 func (r *EditResult) Empty() bool {
-	return r == nil || (!r.Replayed && r.Trip == nil && len(r.Proposals) == 0 &&
+	return r == nil || (!r.Replayed && !r.Fix && r.Trip == nil && len(r.Proposals) == 0 &&
 		len(r.Unresolved) == 0 && len(r.Skipped) == 0 &&
 		len(r.AddedStopIDs) == 0 && len(r.ChangedStopIDs) == 0)
 }
@@ -106,6 +132,13 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 
 	snap := snapshotOf(t, s.d.Now())
 	snap.EditMode = req.EditMode
+	today := -1
+	// A question, another day or an ordinary edit is never offered a fix
+	// (mayFix): a silent change to today must be what the message asks for.
+	if req.EditMode && s.d.Fix.Enabled && mayFix(req.Message) {
+		today = s.dayToday(ctx, t)
+		snap.FixToday = today >= 0
+	}
 	actions := req.Actions
 	if actions != nil {
 		actions = vetActions(actions, snap)
@@ -116,6 +149,22 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	if len(actions) == 0 {
 		release()
 		return res, nil
+	}
+	if actions[0].Kind == KindFixDay {
+		// vetActions keeps a fix alone. The fix spends (and refunds) the
+		// turn's one unit itself; this turn's claim records the outcome,
+		// and a co-planner's card with it.
+		fixed, err := s.editFix(ctx, req, t, owner, actions[0], today)
+		switch {
+		case err != nil:
+			release()
+			return nil, err
+		case fixed.NothingToDo:
+			release()
+		default:
+			s.finish(bg, req, fixed, fixed.Proposals)
+		}
+		return fixed, nil
 	}
 
 	if s.d.Meter == nil {

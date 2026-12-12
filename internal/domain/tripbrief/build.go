@@ -89,11 +89,15 @@ func closedPiece(closed []Stop) string {
 
 // swapURL opens the trip on the swap picker for the first closed stop: the
 // owner swaps it, a co-planner suggests a swap, a viewer just sees the trip.
-func swapURL(c Candidate, closed []Stop) string {
+func swapURL(c Candidate, closed []Stop, fixLinks bool) string {
 	if len(closed) == 0 || closed[0].ID == uuid.Nil {
 		return tripURL(c)
 	}
-	return tripURL(c) + "?swap=" + closed[0].ID.String()
+	u := tripURL(c) + "?swap=" + closed[0].ID.String()
+	if fixLinks {
+		u += "&fix=closed"
+	}
+	return u
 }
 
 // joinCapped joins pieces until the cap, cutting the piece that crosses it
@@ -127,7 +131,7 @@ func joinCapped(pieces []string, limit int) string {
 
 // BuildMorning is the 8:00 brief. ok is false when there is neither weather
 // nor a planned stop to talk about.
-func BuildMorning(c Candidate, stops []Stop, wx *localcontext.WeatherDay, alerts []localcontext.Alert) (Brief, bool) {
+func BuildMorning(c Candidate, stops []Stop, wx *localcontext.WeatherDay, alerts []localcontext.Alert, fixLinks bool) (Brief, bool) {
 	if wx == nil && len(stops) == 0 {
 		return Brief{}, false
 	}
@@ -145,12 +149,12 @@ func BuildMorning(c Candidate, stops []Stop, wx *localcontext.WeatherDay, alerts
 			break
 		}
 	}
-	return Brief{Title: dayTitle(c), Body: joinCapped(pieces, maxBodyRunes), URL: swapURL(c, closed)}, true
+	return Brief{Title: dayTitle(c), Body: joinCapped(pieces, maxBodyRunes), URL: swapURL(c, closed, fixLinks)}, true
 }
 
 // BuildWeatherTurn is the heads-up when a day that was dry at breakfast is
 // now likely wet.
-func BuildWeatherTurn(c Candidate, morning, now float32) (Brief, bool) {
+func BuildWeatherTurn(c Candidate, morning, now float32, fixLinks bool) (Brief, bool) {
 	if morning >= dryBelow || now < wetFrom {
 		return Brief{}, false
 	}
@@ -158,9 +162,13 @@ func BuildWeatherTurn(c Candidate, morning, now float32) (Brief, bool) {
 	if c.City != "" {
 		title = "Rain likely in " + c.City
 	}
+	u := tripURL(c)
+	if fixLinks {
+		u += "?fix=rain"
+	}
 	return Brief{
 		Title: title,
 		Body:  "The afternoon turned wet — your trip has indoor options.",
-		URL:   tripURL(c),
+		URL:   u,
 	}, true
 }

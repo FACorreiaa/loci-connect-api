@@ -108,6 +108,8 @@ const (
 	TripServiceRemoveStopProcedure = "/loci.trip.TripService/RemoveStop"
 	// TripServiceMoveStopProcedure is the fully-qualified name of the TripService's MoveStop RPC.
 	TripServiceMoveStopProcedure = "/loci.trip.TripService/MoveStop"
+	// TripServiceFixDayProcedure is the fully-qualified name of the TripService's FixDay RPC.
+	TripServiceFixDayProcedure = "/loci.trip.TripService/FixDay"
 	// TripServiceReplaceStopProcedure is the fully-qualified name of the TripService's ReplaceStop RPC.
 	TripServiceReplaceStopProcedure = "/loci.trip.TripService/ReplaceStop"
 	// TripServiceSetTripDatesProcedure is the fully-qualified name of the TripService's SetTripDates
@@ -225,6 +227,7 @@ var (
 	tripServiceAddStopMethodDescriptor                  = tripServiceServiceDescriptor.Methods().ByName("AddStop")
 	tripServiceRemoveStopMethodDescriptor               = tripServiceServiceDescriptor.Methods().ByName("RemoveStop")
 	tripServiceMoveStopMethodDescriptor                 = tripServiceServiceDescriptor.Methods().ByName("MoveStop")
+	tripServiceFixDayMethodDescriptor                   = tripServiceServiceDescriptor.Methods().ByName("FixDay")
 	tripServiceReplaceStopMethodDescriptor              = tripServiceServiceDescriptor.Methods().ByName("ReplaceStop")
 	tripServiceSetTripDatesMethodDescriptor             = tripServiceServiceDescriptor.Methods().ByName("SetTripDates")
 	tripServiceSetStayMethodDescriptor                  = tripServiceServiceDescriptor.Methods().ByName("SetStay")
@@ -323,6 +326,9 @@ type TripServiceClient interface {
 	RemoveStop(context.Context, *connect.Request[trip.RemoveStopRequest]) (*connect.Response[trip.TripDraft], error)
 	// Moves a stop within its day or to another day of the trip.
 	MoveStop(context.Context, *connect.Request[trip.MoveStopRequest]) (*connect.Response[trip.TripDraft], error)
+	// Fixes the rest of a day after a disruption (running late, rain, a closed
+	// stop, or one stop too many).
+	FixDay(context.Context, *connect.Request[trip.FixDayRequest]) (*connect.Response[trip.FixDayResponse], error)
 	ReplaceStop(context.Context, *connect.Request[trip.ReplaceStopRequest]) (*connect.Response[trip.TripDraft], error)
 	// The trip's plan. Each takes base_version and answers FailedPrecondition
 	// when it is stale, like the stop edits above.
@@ -581,6 +587,12 @@ func NewTripServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(tripServiceMoveStopMethodDescriptor),
 			connect.WithClientOptions(opts...),
 		),
+		fixDay: connect.NewClient[trip.FixDayRequest, trip.FixDayResponse](
+			httpClient,
+			baseURL+TripServiceFixDayProcedure,
+			connect.WithSchema(tripServiceFixDayMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
 		replaceStop: connect.NewClient[trip.ReplaceStopRequest, trip.TripDraft](
 			httpClient,
 			baseURL+TripServiceReplaceStopProcedure,
@@ -790,6 +802,7 @@ type tripServiceClient struct {
 	addStop                  *connect.Client[trip.AddStopRequest, trip.TripDraft]
 	removeStop               *connect.Client[trip.RemoveStopRequest, trip.TripDraft]
 	moveStop                 *connect.Client[trip.MoveStopRequest, trip.TripDraft]
+	fixDay                   *connect.Client[trip.FixDayRequest, trip.FixDayResponse]
 	replaceStop              *connect.Client[trip.ReplaceStopRequest, trip.TripDraft]
 	setTripDates             *connect.Client[trip.SetTripDatesRequest, trip.TripDraft]
 	setStay                  *connect.Client[trip.SetStayRequest, trip.TripDraft]
@@ -971,6 +984,11 @@ func (c *tripServiceClient) RemoveStop(ctx context.Context, req *connect.Request
 // MoveStop calls loci.trip.TripService.MoveStop.
 func (c *tripServiceClient) MoveStop(ctx context.Context, req *connect.Request[trip.MoveStopRequest]) (*connect.Response[trip.TripDraft], error) {
 	return c.moveStop.CallUnary(ctx, req)
+}
+
+// FixDay calls loci.trip.TripService.FixDay.
+func (c *tripServiceClient) FixDay(ctx context.Context, req *connect.Request[trip.FixDayRequest]) (*connect.Response[trip.FixDayResponse], error) {
+	return c.fixDay.CallUnary(ctx, req)
 }
 
 // ReplaceStop calls loci.trip.TripService.ReplaceStop.
@@ -1185,6 +1203,9 @@ type TripServiceHandler interface {
 	RemoveStop(context.Context, *connect.Request[trip.RemoveStopRequest]) (*connect.Response[trip.TripDraft], error)
 	// Moves a stop within its day or to another day of the trip.
 	MoveStop(context.Context, *connect.Request[trip.MoveStopRequest]) (*connect.Response[trip.TripDraft], error)
+	// Fixes the rest of a day after a disruption (running late, rain, a closed
+	// stop, or one stop too many).
+	FixDay(context.Context, *connect.Request[trip.FixDayRequest]) (*connect.Response[trip.FixDayResponse], error)
 	ReplaceStop(context.Context, *connect.Request[trip.ReplaceStopRequest]) (*connect.Response[trip.TripDraft], error)
 	// The trip's plan. Each takes base_version and answers FailedPrecondition
 	// when it is stale, like the stop edits above.
@@ -1439,6 +1460,12 @@ func NewTripServiceHandler(svc TripServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(tripServiceMoveStopMethodDescriptor),
 		connect.WithHandlerOptions(opts...),
 	)
+	tripServiceFixDayHandler := connect.NewUnaryHandler(
+		TripServiceFixDayProcedure,
+		svc.FixDay,
+		connect.WithSchema(tripServiceFixDayMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
 	tripServiceReplaceStopHandler := connect.NewUnaryHandler(
 		TripServiceReplaceStopProcedure,
 		svc.ReplaceStop,
@@ -1675,6 +1702,8 @@ func NewTripServiceHandler(svc TripServiceHandler, opts ...connect.HandlerOption
 			tripServiceRemoveStopHandler.ServeHTTP(w, r)
 		case TripServiceMoveStopProcedure:
 			tripServiceMoveStopHandler.ServeHTTP(w, r)
+		case TripServiceFixDayProcedure:
+			tripServiceFixDayHandler.ServeHTTP(w, r)
 		case TripServiceReplaceStopProcedure:
 			tripServiceReplaceStopHandler.ServeHTTP(w, r)
 		case TripServiceSetTripDatesProcedure:
@@ -1860,6 +1889,10 @@ func (UnimplementedTripServiceHandler) RemoveStop(context.Context, *connect.Requ
 
 func (UnimplementedTripServiceHandler) MoveStop(context.Context, *connect.Request[trip.MoveStopRequest]) (*connect.Response[trip.TripDraft], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.MoveStop is not implemented"))
+}
+
+func (UnimplementedTripServiceHandler) FixDay(context.Context, *connect.Request[trip.FixDayRequest]) (*connect.Response[trip.FixDayResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.trip.TripService.FixDay is not implemented"))
 }
 
 func (UnimplementedTripServiceHandler) ReplaceStop(context.Context, *connect.Request[trip.ReplaceStopRequest]) (*connect.Response[trip.TripDraft], error) {

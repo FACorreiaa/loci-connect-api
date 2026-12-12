@@ -17,6 +17,22 @@ import (
 // tracerName identifies this package's spans to OpenTelemetry.
 const tracerName = "github.com/FACorreiaa/loci-connect-api/pkg/ai"
 
+type noMessageTraceKey struct{}
+
+// WithoutMessageTrace makes this package's spans leave out
+// gen_ai.input.messages and gen_ai.output.messages for calls made with
+// ctx. Model name, provider and token counts are still recorded.
+func WithoutMessageTrace(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noMessageTraceKey{}, true)
+}
+
+// MessageTraceOff reports whether ctx came from WithoutMessageTrace. It is for
+// tests and assertions; callers must not branch on it.
+func MessageTraceOff(ctx context.Context) bool {
+	off, _ := ctx.Value(noMessageTraceKey{}).(bool)
+	return off
+}
+
 // tracing wraps a ChatClient with the gen_ai.* spans PostHog's AI
 // Observability OTel span processor (wired up in pkg/observability) forwards
 // as $ai_generation events. Go has no provider instrumentation library for
@@ -35,15 +51,15 @@ func newTracing(inner generativeAI.ChatClient, provider string) generativeAI.Cha
 }
 
 func (t *tracing) Generate(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-	ctx, span := t.start(ctx, prompt, cfg)
+	ctx, span, traced := t.start(ctx, prompt, cfg)
 	defer span.End()
 	resp, err := t.inner.Generate(ctx, prompt, cfg)
-	t.finish(span, resp, err)
+	t.finish(span, resp, err, traced)
 	return resp, err
 }
 
 func (t *tracing) GenerateText(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (string, error) {
-	ctx, span := t.start(ctx, prompt, cfg)
+	ctx, span, traced := t.start(ctx, prompt, cfg)
 	defer span.End()
 	text, err := t.inner.GenerateText(ctx, prompt, cfg)
 	if err != nil {
@@ -52,7 +68,9 @@ func (t *tracing) GenerateText(ctx context.Context, prompt string, cfg *genai.Ge
 	}
 	// The SDK discards the response envelope here, so there is no usage to
 	// report, same limitation pkg/ai/metered.go has for this method.
-	span.SetAttributes(attribute.String("gen_ai.output.messages", messagesJSON("assistant", text)))
+	if traced {
+		span.SetAttributes(attribute.String("gen_ai.output.messages", messagesJSON("assistant", text)))
+	}
 	span.SetStatus(codes.Ok, "")
 	return text, nil
 }
@@ -61,7 +79,7 @@ func (t *tracing) GenerateText(ctx context.Context, prompt string, cfg *genai.Ge
 // a caller who abandons the stream still gets a span covering what was
 // produced before they left.
 func (t *tracing) GenerateStream(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (iter.Seq2[*genai.GenerateContentResponse, error], error) {
-	ctx, span := t.start(ctx, prompt, cfg)
+	ctx, span, traced := t.start(ctx, prompt, cfg)
 	seq, err := t.inner.GenerateStream(ctx, prompt, cfg)
 	if err != nil {
 		recordError(span, err)
@@ -90,7 +108,7 @@ func (t *tracing) GenerateStream(ctx context.Context, prompt string, cfg *genai.
 			recordError(span, lastErr)
 			return
 		}
-		t.finish(span, last, nil)
+		t.finish(span, last, nil, traced)
 	}, nil
 }
 
@@ -101,19 +119,22 @@ func (t *tracing) StartChatSession(ctx context.Context, cfg *genai.GenerateConte
 func (t *tracing) Model() string { return t.inner.Model() }
 func (t *tracing) Close() error  { return t.inner.Close() }
 
-func (t *tracing) start(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (context.Context, trace.Span) {
+func (t *tracing) start(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (context.Context, trace.Span, bool) {
 	model := t.inner.Model()
+	traced := !MessageTraceOff(ctx)
 	ctx, span := otel.Tracer(tracerName).Start(ctx, "chat "+model)
 	span.SetAttributes(
 		attribute.String("gen_ai.operation.name", "chat"),
 		attribute.String("gen_ai.provider.name", t.provider),
 		attribute.String("gen_ai.request.model", model),
-		attribute.String("gen_ai.input.messages", inputMessagesJSON(cfg, prompt)),
 	)
-	return ctx, span
+	if traced {
+		span.SetAttributes(attribute.String("gen_ai.input.messages", inputMessagesJSON(cfg, prompt)))
+	}
+	return ctx, span, traced
 }
 
-func (t *tracing) finish(span trace.Span, resp *genai.GenerateContentResponse, err error) {
+func (t *tracing) finish(span trace.Span, resp *genai.GenerateContentResponse, err error, traced bool) {
 	if err != nil {
 		recordError(span, err)
 		return
@@ -122,7 +143,9 @@ func (t *tracing) finish(span trace.Span, resp *genai.GenerateContentResponse, e
 		span.SetStatus(codes.Ok, "")
 		return
 	}
-	span.SetAttributes(attribute.String("gen_ai.output.messages", messagesJSON("assistant", resp.Text())))
+	if traced {
+		span.SetAttributes(attribute.String("gen_ai.output.messages", messagesJSON("assistant", resp.Text())))
+	}
 	if u := resp.UsageMetadata; u != nil {
 		span.SetAttributes(
 			attribute.Int("gen_ai.usage.input_tokens", int(u.PromptTokenCount)),

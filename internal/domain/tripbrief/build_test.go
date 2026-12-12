@@ -33,7 +33,7 @@ func TestBuildMorning_Full(t *testing.T) {
 	}
 	wx := &localcontext.WeatherDay{HighC: 18.4, Condition: "Clear", PrecipProb: 0.1}
 	alerts := []localcontext.Alert{{Title: "Metro strike from 10:00"}}
-	b, ok := BuildMorning(lisbonDay2(), stops, wx, alerts)
+	b, ok := BuildMorning(lisbonDay2(), stops, wx, alerts, false)
 	if !ok {
 		t.Fatal("want a brief")
 	}
@@ -57,35 +57,35 @@ func TestBuildMorning_ClosedStopLinksToASwap(t *testing.T) {
 		{ID: uuid.New(), Name: "Manteigaria"},
 		{ID: closed, Name: "Gulbenkian", OpeningHours: "mon-sat 10:00-18:00; sun closed"},
 	}
-	b, ok := BuildMorning(lisbonDay2(), stops, nil, nil)
+	b, ok := BuildMorning(lisbonDay2(), stops, nil, nil, false)
 	if !ok {
 		t.Fatal("want a brief")
 	}
 	if want := "https://lociai.fyi/trips/11111111-1111-1111-1111-111111111111?swap=" + closed.String(); b.URL != want {
 		t.Errorf("url = %q, want %q", b.URL, want)
 	}
-	b, _ = BuildMorning(lisbonDay2(), stops[:1], nil, nil)
+	b, _ = BuildMorning(lisbonDay2(), stops[:1], nil, nil, false)
 	if strings.Contains(b.URL, "swap") {
 		t.Errorf("nothing closed, nothing to swap: %q", b.URL)
 	}
 }
 
 func TestBuildMorning_WeatherOnly(t *testing.T) {
-	b, ok := BuildMorning(lisbonDay2(), nil, &localcontext.WeatherDay{HighC: 21, Condition: "Rain"}, nil)
+	b, ok := BuildMorning(lisbonDay2(), nil, &localcontext.WeatherDay{HighC: 21, Condition: "Rain"}, nil, false)
 	if !ok || b.Body != "21°C, rain" {
 		t.Fatalf("got (%q, %v)", b.Body, ok)
 	}
 }
 
 func TestBuildMorning_StopsOnly(t *testing.T) {
-	b, ok := BuildMorning(lisbonDay2(), []Stop{{Name: "Belém Tower"}}, nil, nil)
+	b, ok := BuildMorning(lisbonDay2(), []Stop{{Name: "Belém Tower"}}, nil, nil, false)
 	if !ok || b.Body != "1 stop, first Belém Tower" {
 		t.Fatalf("got (%q, %v)", b.Body, ok)
 	}
 }
 
 func TestBuildMorning_NothingToSay(t *testing.T) {
-	if _, ok := BuildMorning(lisbonDay2(), nil, nil, []localcontext.Alert{{Title: "x"}}); ok {
+	if _, ok := BuildMorning(lisbonDay2(), nil, nil, []localcontext.Alert{{Title: "x"}}, false); ok {
 		t.Fatal("no weather and no stops should send nothing")
 	}
 }
@@ -93,7 +93,7 @@ func TestBuildMorning_NothingToSay(t *testing.T) {
 func TestBuildMorning_NoCityNamesTheTrip(t *testing.T) {
 	c := lisbonDay2()
 	c.City = ""
-	b, _ := BuildMorning(c, []Stop{{Name: "A"}}, nil, nil)
+	b, _ := BuildMorning(c, []Stop{{Name: "A"}}, nil, nil, false)
 	if b.Title != "Day 2 of your trip" {
 		t.Errorf("title = %q", b.Title)
 	}
@@ -104,7 +104,7 @@ func TestBuildMorning_BodyIsCapped(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		stops = append(stops, Stop{Name: strings.Repeat("Closed Place ", 3), OpeningHours: "sun closed"})
 	}
-	b, ok := BuildMorning(lisbonDay2(), stops, &localcontext.WeatherDay{HighC: 18, Condition: "Clouds"}, nil)
+	b, ok := BuildMorning(lisbonDay2(), stops, &localcontext.WeatherDay{HighC: 18, Condition: "Clouds"}, nil, false)
 	if !ok {
 		t.Fatal("want a brief")
 	}
@@ -124,12 +124,52 @@ func TestBuildWeatherTurn(t *testing.T) {
 		{0.39, 0.6, true}, // both thresholds inclusive where they should be
 	}
 	for _, c := range cases {
-		b, ok := BuildWeatherTurn(lisbonDay2(), c.morning, c.now)
+		b, ok := BuildWeatherTurn(lisbonDay2(), c.morning, c.now, false)
 		if ok != c.fires {
 			t.Errorf("morning %.2f now %.2f: fired=%v want %v", c.morning, c.now, ok, c.fires)
 		}
 		if ok && b.Title != "Rain likely in Lisbon" {
 			t.Errorf("title = %q", b.Title)
 		}
+	}
+}
+
+func TestBriefFixLinks(t *testing.T) {
+	trip := "https://lociai.fyi/trips/11111111-1111-1111-1111-111111111111"
+	closedID := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	closedStops := []Stop{
+		{ID: uuid.New(), Name: "Manteigaria"},
+		{ID: closedID, Name: "Gulbenkian", OpeningHours: "mon-sat 10:00-18:00; sun closed"},
+	}
+	cases := []struct {
+		name     string
+		build    func(fix bool) string
+		fix, off string
+	}{
+		{"weather turn", func(fix bool) string {
+			b, ok := BuildWeatherTurn(lisbonDay2(), 0.3, 0.7, fix)
+			if !ok {
+				t.Fatal("want a brief")
+			}
+			return b.URL
+		}, trip + "?fix=rain", trip},
+		{"closed stop", func(fix bool) string {
+			b, _ := BuildMorning(lisbonDay2(), closedStops, nil, nil, fix)
+			return b.URL
+		}, trip + "?swap=" + closedID.String() + "&fix=closed", trip + "?swap=" + closedID.String()},
+		{"nothing closed", func(fix bool) string {
+			b, _ := BuildMorning(lisbonDay2(), closedStops[:1], nil, nil, fix)
+			return b.URL
+		}, trip, trip},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.build(true); got != c.fix {
+				t.Errorf("flag on: %q, want %q", got, c.fix)
+			}
+			if got := c.build(false); got != c.off {
+				t.Errorf("flag off: %q, want %q", got, c.off)
+			}
+		})
 	}
 }

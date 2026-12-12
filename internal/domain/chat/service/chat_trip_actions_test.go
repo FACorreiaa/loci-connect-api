@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/chat/common"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/city"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 )
@@ -326,4 +328,220 @@ func TestGenerateDays_NothingGenerated(t *testing.T) {
 	l.runCityFn = func(common.ChatContext) (*locitypes.AiCityResponse, error) { return &locitypes.AiCityResponse{}, nil }
 	_, err := l.GenerateDays(context.Background(), uuid.New(), uuid.Nil, "Lisbon", 2)
 	require.Error(t, err)
+}
+
+// fakeFixer stands in for tripaction.Service.FixTurn.
+type fakeFixer struct {
+	mu       sync.Mutex
+	res      *tripaction.EditResult
+	err      error
+	calls    int
+	got      trip.DayFixRequest
+	deadline bool
+}
+
+func (f *fakeFixer) FixTurn(ctx context.Context, req trip.DayFixRequest) (*tripaction.EditResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.got = req
+	_, f.deadline = ctx.Deadline()
+	return f.res, f.err
+}
+
+func (f *fakeFixer) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestRoutedFixTurnAlwaysAnswersAsAnEdit(t *testing.T) {
+	target := uuid.New()
+	fixRoute := &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteFix, TripID: target, Reason: trip.FixRaining}}
+	turnWith := func(t *testing.T, fx *fakeFixer) (*fakeEditor, common.ChatContext, common.TripTurn, error) {
+		t.Helper()
+		ed := &fakeEditor{res: cards("must not be asked")}
+		l := routedService(t, ed, fixRoute, TripEditConfig{Routing: true, AutoApply: true})
+		l.SetTripFixer(fx)
+		cc := capableTurn("it's pouring")
+		cc.UserLocation = &locitypes.UserLocation{UserLat: 38.7, UserLon: -9.1}
+		turn, err := l.RouteTripTurn(cc)
+		return ed, cc, turn, err
+	}
+
+	t.Run("nothing to do is a trip_edit with the summary", func(t *testing.T) {
+		fx := &fakeFixer{res: &tripaction.EditResult{
+			TripID: target, PriorVersion: 3, AppliedVersion: 3, Fix: true, NothingToDo: true, Summary: "Nothing outside today. Nothing to fix.",
+		}}
+		ed, cc, turn, err := turnWith(t, fx)
+		require.NoError(t, err)
+		require.True(t, turn.Handled)
+		require.Equal(t, []string{locitypes.EventTypeTripEdit, locitypes.EventTypeComplete}, eventTypesOf(turn.Events))
+		require.Equal(t, "Nothing outside today. Nothing to fix.", turn.Events[0].Message)
+		require.Same(t, fx.res, turn.Events[0].Data)
+		require.True(t, turn.Events[1].IsFinal)
+		require.Zero(t, ed.callCount(), "a fix turn never runs the edit")
+
+		require.Equal(t, 1, fx.callCount())
+		require.True(t, fx.deadline, "under proposeTimeout")
+		require.Equal(t, cc.UserID, fx.got.UserID)
+		require.Equal(t, target, fx.got.TripID)
+		require.Equal(t, trip.FixRaining, fx.got.Reason)
+		require.Equal(t, cc.Message, fx.got.Message)
+		require.Equal(t, "req-1", fx.got.RequestID)
+		require.Empty(t, fx.got.Timezone, "ChatRequest has no time zone")
+		require.Equal(t, uuid.Nil, fx.got.DayID)
+		// R-F1: chat's position is read once at page load, or is a default
+		// city centre: a fix typed in chat runs with none.
+		require.Nil(t, fx.got.Lat, "the turn's UserLocation never reaches a fix")
+		require.Nil(t, fx.got.Lon)
+	})
+
+	t.Run("a write is a trip_edit with the trip, then its cards", func(t *testing.T) {
+		res := written(target, "Moved Castelo to tomorrow.")
+		res.Fix = true
+		res.Changes = []trip.FixChange{{Kind: trip.FixMovedDay, StopID: uuid.New(), StopName: "Castelo"}}
+		_, _, turn, err := turnWith(t, &fakeFixer{res: res})
+		require.NoError(t, err)
+		require.True(t, turn.Handled)
+		require.Equal(t, []string{locitypes.EventTypeTripEdit, locitypes.EventTypeComplete}, eventTypesOf(turn.Events))
+		require.Equal(t, "Moved Castelo to tomorrow.", turn.Events[0].Message)
+		got := turn.Events[0].Data.(*tripaction.EditResult)
+		require.NotNil(t, got.Trip)
+		require.Len(t, got.Changes, 1)
+	})
+
+	t.Run("a cap refusal is the error", func(t *testing.T) {
+		limit := &tripaction.LimitError{Unit: tripaction.UnitEdit, Limit: 20}
+		_, _, turn, err := turnWith(t, &fakeFixer{err: limit})
+		require.ErrorIs(t, err, limit)
+		require.False(t, turn.Handled)
+	})
+
+	t.Run("any other error is the unchanged-edit reply", func(t *testing.T) {
+		_, _, turn, err := turnWith(t, &fakeFixer{err: errors.New("db down")})
+		require.NoError(t, err)
+		require.True(t, turn.Handled)
+		require.Equal(t, []string{locitypes.EventTypeTripEdit, locitypes.EventTypeComplete}, eventTypesOf(turn.Events))
+		require.Equal(t, editFailedMessage, turn.Events[0].Message)
+		require.Equal(t, target, turn.Events[0].Data.(*tripaction.EditResult).TripID)
+	})
+
+	t.Run("a re-send still in flight is aborted", func(t *testing.T) {
+		_, _, turn, err := turnWith(t, &fakeFixer{err: connect.NewError(connect.CodeAborted, errors.New("Still working on your last message. Try again in a moment."))})
+		var ce *connect.Error
+		require.ErrorAs(t, err, &ce)
+		require.Equal(t, connect.CodeAborted, ce.Code())
+		require.Equal(t, inFlightMessage, ce.Message())
+		require.False(t, turn.Handled)
+	})
+
+	t.Run("no fixer: the turn is a search", func(t *testing.T) {
+		ed := &fakeEditor{res: cards("must not be asked")}
+		l := routedService(t, ed, fixRoute, TripEditConfig{Routing: true, AutoApply: true})
+		turn, err := l.RouteTripTurn(capableTurn("it's pouring"))
+		require.NoError(t, err)
+		require.False(t, turn.Handled)
+		require.Zero(t, ed.callCount())
+	})
+
+	t.Run("no position: no Lat and Lon", func(t *testing.T) {
+		fx := &fakeFixer{res: &tripaction.EditResult{TripID: target, Fix: true, NothingToDo: true}}
+		l := routedService(t, &fakeEditor{}, fixRoute, TripEditConfig{Routing: true})
+		l.SetTripFixer(fx)
+		_, err := l.RouteTripTurn(capableTurn("it's pouring"))
+		require.NoError(t, err)
+		require.Nil(t, fx.got.Lat)
+		require.Nil(t, fx.got.Lon)
+	})
+}
+
+// R-F1: a routed edit (whose extractor may find a fix) carries no position:
+// the request is the same whether or not the turn had a UserLocation, so
+// the fix it may hand off runs with none.
+func TestRoutedEditCarriesNoPosition(t *testing.T) {
+	target := uuid.New()
+	base := capableTurn("ugh, it's bucketing down")
+	edit := func(loc *locitypes.UserLocation) tripaction.EditRequest {
+		ed := &fakeEditor{res: written(target, "Added Belém Tower.")}
+		l := routedService(t, ed, &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: target}},
+			TripEditConfig{Routing: true, AutoApply: true})
+		cc := base
+		cc.EventCh = make(chan locitypes.StreamEvent, 1)
+		cc.UserLocation = loc
+		_, err := l.RouteTripTurn(cc)
+		require.NoError(t, err)
+		require.Equal(t, 1, ed.callCount())
+		return ed.got
+	}
+	located := edit(&locitypes.UserLocation{UserLat: 38.7, UserLon: -9.1})
+	require.Equal(t, edit(nil), located)
+	require.NotContains(t, fmt.Sprintf("%+v", located), "38.7")
+}
+
+// todayStore is a tripaction.FixStore with one owned trip dated today.
+type todayStore struct {
+	mu    sync.Mutex
+	days  []tripaction.DatedDay
+	calls int
+}
+
+func (s *todayStore) CityZone(context.Context, uuid.UUID) (string, *float64, *float64, error) {
+	return "", nil, nil, nil
+}
+func (s *todayStore) SetCityZone(context.Context, uuid.UUID, string) error { return nil }
+func (s *todayStore) DaysBetween(context.Context, uuid.UUID, time.Time, time.Time) ([]tripaction.DatedDay, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	return s.days, nil
+}
+
+type ownedTrips []trip.TripSummary
+
+func (o ownedTrips) ListTripSummaries(context.Context, uuid.UUID, int) ([]trip.TripSummary, error) {
+	return o, nil
+}
+
+type noSessionTrips struct{}
+
+func (noSessionTrips) LatestForSession(context.Context, uuid.UUID, uuid.UUID) (*trip.Trip, error) {
+	return nil, trip.ErrNotFound
+}
+
+// Review Focus 1, through the real router: a question that holds a fix
+// phrase is a search, and today is never touched.
+func TestQuestionWithAFixPhraseIsASearch(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	saved := now.Add(-time.Hour)
+	lisbon := trip.TripSummary{ID: uuid.New(), Title: "Lisbon", CityName: "Lisbon", Days: 3, SavedAt: &saved, UpdatedAt: saved}
+	store := &todayStore{days: []tripaction.DatedDay{{
+		Trip: lisbon, DayID: uuid.New(), Date: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), CityZone: "Europe/Lisbon",
+	}}}
+	router := tripaction.NewService(tripaction.Deps{
+		Owned: ownedTrips{lisbon}, SessionTrips: noSessionTrips{},
+		Fix: tripaction.FixConfig{Enabled: true}, FixStore: store, Now: func() time.Time { return now },
+	})
+
+	l := newStreamService(t, &TestLLMClient{})
+	ed := &fakeEditor{res: cards("must not be asked")}
+	fx := &fakeFixer{res: &tripaction.EditResult{Fix: true}}
+	l.SetTripEditor(ed)
+	l.SetTripRouter(router)
+	l.SetTripFixer(fx)
+	l.SetTripEdit(TripEditConfig{Routing: true, AutoApply: true})
+
+	turn, err := l.RouteTripTurn(capableTurn("is the Louvre closed on Mondays?"))
+	require.NoError(t, err)
+	require.False(t, turn.Handled, "a question is a search")
+	require.Zero(t, fx.callCount(), "FixTurn is never called")
+	require.Zero(t, ed.callCount())
+
+	// The same trip and store do route a fix: the guard is what said no.
+	turn, err = l.RouteTripTurn(capableTurn("the castle is closed"))
+	require.NoError(t, err)
+	require.True(t, turn.Handled)
+	require.Equal(t, 1, fx.callCount())
+	require.Equal(t, lisbon.ID, fx.got.TripID)
+	require.Equal(t, trip.FixClosed, fx.got.Reason)
 }

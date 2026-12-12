@@ -429,3 +429,28 @@ func TestFeedTripEditFiltersAndDeletes(t *testing.T) {
 	eq("since", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Since: base.Add(-24 * time.Hour)}), "Porto weekend")
 	eq("until", run(locitypes.ActivityFeedFilter{Kinds: []string{"trip_edit"}, Until: base.Add(-24 * time.Hour)}), "Lisbon · 3 days")
 }
+
+func TestActivityFeedShowsAFixedTrip(t *testing.T) {
+	truncate(t)
+	user := newUser(t)
+	base := time.Now().UTC().Truncate(time.Second)
+
+	fixed := insertTrip(t, user, "Lisbon · 3 days", "Lisbon")
+	insertSnapshotAt(t, fixed, 1, "save", base.Add(-3*time.Hour))
+	insertSnapshotAt(t, fixed, 2, "fix_day", base.Add(-2*time.Hour))
+
+	entries, err := quietRepo().GetUserActivityFeed(context.Background(), user, 10, 0, withEdits)
+	if err != nil {
+		t.Fatalf("GetUserActivityFeed: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("want one trip_edit row, got %v", labels(entries))
+	}
+	e := entries[0]
+	if e.Kind != locitypes.ActivityKindTripEdit || e.ID != fixed.String() {
+		t.Errorf("unexpected entry %+v", e)
+	}
+	if !e.OccurredAt.Equal(base.Add(-2 * time.Hour)) {
+		t.Errorf("occurred_at = %v, want the fix_day snapshot", e.OccurredAt)
+	}
+}

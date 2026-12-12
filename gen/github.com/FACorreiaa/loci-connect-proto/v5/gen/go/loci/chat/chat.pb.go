@@ -5163,6 +5163,7 @@ type TripAction struct {
 	//	*TripAction_MoveStop
 	//	*TripAction_ChooseStay
 	//	*TripAction_ReplacePlan
+	//	*TripAction_FixDay
 	Kind          isTripAction_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5295,6 +5296,15 @@ func (x *TripAction) GetReplacePlan() *ReplacePlanAction {
 	return nil
 }
 
+func (x *TripAction) GetFixDay() *FixDayAction {
+	if x != nil {
+		if x, ok := x.Kind.(*TripAction_FixDay); ok {
+			return x.FixDay
+		}
+	}
+	return nil
+}
+
 type isTripAction_Kind interface {
 	isTripAction_Kind()
 }
@@ -5344,6 +5354,11 @@ type TripAction_ReplacePlan struct {
 	ReplacePlan *ReplacePlanAction `protobuf:"bytes,10,opt,name=replace_plan,json=replacePlan,proto3,oneof"`
 }
 
+type TripAction_FixDay struct {
+	// Fix the rest of a day after a disruption.
+	FixDay *FixDayAction `protobuf:"bytes,11,opt,name=fix_day,json=fixDay,proto3,oneof"`
+}
+
 func (*TripAction_SetDates) isTripAction_Kind() {}
 
 func (*TripAction_SearchHotels) isTripAction_Kind() {}
@@ -5364,6 +5379,68 @@ func (*TripAction_ChooseStay) isTripAction_Kind() {}
 
 func (*TripAction_ReplacePlan) isTripAction_Kind() {}
 
+func (*TripAction_FixDay) isTripAction_Kind() {}
+
+type FixDayAction struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        trip.FixReason         `protobuf:"varint,1,opt,name=reason,proto3,enum=loci.trip.FixReason" json:"reason,omitempty"`
+	DayId         string                 `protobuf:"bytes,2,opt,name=day_id,json=dayId,proto3" json:"day_id,omitempty"`
+	StopId        string                 `protobuf:"bytes,3,opt,name=stop_id,json=stopId,proto3" json:"stop_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FixDayAction) Reset() {
+	*x = FixDayAction{}
+	mi := &file_loci_chat_chat_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FixDayAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FixDayAction) ProtoMessage() {}
+
+func (x *FixDayAction) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_chat_chat_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FixDayAction.ProtoReflect.Descriptor instead.
+func (*FixDayAction) Descriptor() ([]byte, []int) {
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *FixDayAction) GetReason() trip.FixReason {
+	if x != nil {
+		return x.Reason
+	}
+	return trip.FixReason(0)
+}
+
+func (x *FixDayAction) GetDayId() string {
+	if x != nil {
+		return x.DayId
+	}
+	return ""
+}
+
+func (x *FixDayAction) GetStopId() string {
+	if x != nil {
+		return x.StopId
+	}
+	return ""
+}
+
 // What a replace_plan proposal will put in place of the current plan.
 type ReplacePlanAction struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5375,7 +5452,7 @@ type ReplacePlanAction struct {
 
 func (x *ReplacePlanAction) Reset() {
 	*x = ReplacePlanAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[53]
+	mi := &file_loci_chat_chat_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5387,7 +5464,7 @@ func (x *ReplacePlanAction) String() string {
 func (*ReplacePlanAction) ProtoMessage() {}
 
 func (x *ReplacePlanAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[53]
+	mi := &file_loci_chat_chat_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5400,7 +5477,7 @@ func (x *ReplacePlanAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplacePlanAction.ProtoReflect.Descriptor instead.
 func (*ReplacePlanAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{53}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ReplacePlanAction) GetDayCount() int32 {
@@ -5435,14 +5512,18 @@ type TripEditPayload struct {
 	// Places the message named that could not be found.
 	Unresolved []*UnresolvedPlace `protobuf:"bytes,8,rep,name=unresolved,proto3" json:"unresolved,omitempty"`
 	// The caller is a co-planner, so the edit went to the trip's owner.
-	AwaitsOwner   bool `protobuf:"varint,9,opt,name=awaits_owner,json=awaitsOwner,proto3" json:"awaits_owner,omitempty"`
+	AwaitsOwner bool `protobuf:"varint,9,opt,name=awaits_owner,json=awaitsOwner,proto3" json:"awaits_owner,omitempty"`
+	// What a fix_day edit changed, stop by stop. Empty for other edits.
+	Changes []*trip.FixChange `protobuf:"bytes,10,rep,name=changes,proto3" json:"changes,omitempty"`
+	// Set when a fix_day edit finished the day or trip.
+	Finish        *trip.DayFinish `protobuf:"bytes,11,opt,name=finish,proto3,oneof" json:"finish,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TripEditPayload) Reset() {
 	*x = TripEditPayload{}
-	mi := &file_loci_chat_chat_proto_msgTypes[54]
+	mi := &file_loci_chat_chat_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5454,7 +5535,7 @@ func (x *TripEditPayload) String() string {
 func (*TripEditPayload) ProtoMessage() {}
 
 func (x *TripEditPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[54]
+	mi := &file_loci_chat_chat_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5467,7 +5548,7 @@ func (x *TripEditPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TripEditPayload.ProtoReflect.Descriptor instead.
 func (*TripEditPayload) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{54}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *TripEditPayload) GetTripId() string {
@@ -5533,6 +5614,20 @@ func (x *TripEditPayload) GetAwaitsOwner() bool {
 	return false
 }
 
+func (x *TripEditPayload) GetChanges() []*trip.FixChange {
+	if x != nil {
+		return x.Changes
+	}
+	return nil
+}
+
+func (x *TripEditPayload) GetFinish() *trip.DayFinish {
+	if x != nil {
+		return x.Finish
+	}
+	return nil
+}
+
 type UnresolvedPlace struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Query    string                 `protobuf:"bytes,1,opt,name=query,proto3" json:"query,omitempty"`
@@ -5545,7 +5640,7 @@ type UnresolvedPlace struct {
 
 func (x *UnresolvedPlace) Reset() {
 	*x = UnresolvedPlace{}
-	mi := &file_loci_chat_chat_proto_msgTypes[55]
+	mi := &file_loci_chat_chat_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5557,7 +5652,7 @@ func (x *UnresolvedPlace) String() string {
 func (*UnresolvedPlace) ProtoMessage() {}
 
 func (x *UnresolvedPlace) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[55]
+	mi := &file_loci_chat_chat_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5570,7 +5665,7 @@ func (x *UnresolvedPlace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnresolvedPlace.ProtoReflect.Descriptor instead.
 func (*UnresolvedPlace) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{55}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *UnresolvedPlace) GetQuery() string {
@@ -5605,7 +5700,7 @@ type TripPickPayload struct {
 
 func (x *TripPickPayload) Reset() {
 	*x = TripPickPayload{}
-	mi := &file_loci_chat_chat_proto_msgTypes[56]
+	mi := &file_loci_chat_chat_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5617,7 +5712,7 @@ func (x *TripPickPayload) String() string {
 func (*TripPickPayload) ProtoMessage() {}
 
 func (x *TripPickPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[56]
+	mi := &file_loci_chat_chat_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5630,7 +5725,7 @@ func (x *TripPickPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TripPickPayload.ProtoReflect.Descriptor instead.
 func (*TripPickPayload) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{56}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *TripPickPayload) GetCandidates() []*TripCandidate {
@@ -5654,7 +5749,7 @@ type TripCandidate struct {
 
 func (x *TripCandidate) Reset() {
 	*x = TripCandidate{}
-	mi := &file_loci_chat_chat_proto_msgTypes[57]
+	mi := &file_loci_chat_chat_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5666,7 +5761,7 @@ func (x *TripCandidate) String() string {
 func (*TripCandidate) ProtoMessage() {}
 
 func (x *TripCandidate) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[57]
+	mi := &file_loci_chat_chat_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5679,7 +5774,7 @@ func (x *TripCandidate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TripCandidate.ProtoReflect.Descriptor instead.
 func (*TripCandidate) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{57}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *TripCandidate) GetTripId() string {
@@ -5737,7 +5832,7 @@ type ChooseStayAction struct {
 
 func (x *ChooseStayAction) Reset() {
 	*x = ChooseStayAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[58]
+	mi := &file_loci_chat_chat_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5749,7 +5844,7 @@ func (x *ChooseStayAction) String() string {
 func (*ChooseStayAction) ProtoMessage() {}
 
 func (x *ChooseStayAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[58]
+	mi := &file_loci_chat_chat_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5762,7 +5857,7 @@ func (x *ChooseStayAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChooseStayAction.ProtoReflect.Descriptor instead.
 func (*ChooseStayAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{58}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ChooseStayAction) GetCityName() string {
@@ -5789,7 +5884,7 @@ type AddStopAction struct {
 
 func (x *AddStopAction) Reset() {
 	*x = AddStopAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[59]
+	mi := &file_loci_chat_chat_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5801,7 +5896,7 @@ func (x *AddStopAction) String() string {
 func (*AddStopAction) ProtoMessage() {}
 
 func (x *AddStopAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[59]
+	mi := &file_loci_chat_chat_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5814,7 +5909,7 @@ func (x *AddStopAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddStopAction.ProtoReflect.Descriptor instead.
 func (*AddStopAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{59}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *AddStopAction) GetDayId() string {
@@ -5840,7 +5935,7 @@ type RemoveStopAction struct {
 
 func (x *RemoveStopAction) Reset() {
 	*x = RemoveStopAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[60]
+	mi := &file_loci_chat_chat_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5852,7 +5947,7 @@ func (x *RemoveStopAction) String() string {
 func (*RemoveStopAction) ProtoMessage() {}
 
 func (x *RemoveStopAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[60]
+	mi := &file_loci_chat_chat_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5865,7 +5960,7 @@ func (x *RemoveStopAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveStopAction.ProtoReflect.Descriptor instead.
 func (*RemoveStopAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{60}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *RemoveStopAction) GetStopId() string {
@@ -5885,7 +5980,7 @@ type ReplaceStopAction struct {
 
 func (x *ReplaceStopAction) Reset() {
 	*x = ReplaceStopAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[61]
+	mi := &file_loci_chat_chat_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5897,7 +5992,7 @@ func (x *ReplaceStopAction) String() string {
 func (*ReplaceStopAction) ProtoMessage() {}
 
 func (x *ReplaceStopAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[61]
+	mi := &file_loci_chat_chat_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5910,7 +6005,7 @@ func (x *ReplaceStopAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceStopAction.ProtoReflect.Descriptor instead.
 func (*ReplaceStopAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{61}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *ReplaceStopAction) GetStopId() string {
@@ -5940,7 +6035,7 @@ type MoveStopAction struct {
 
 func (x *MoveStopAction) Reset() {
 	*x = MoveStopAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[62]
+	mi := &file_loci_chat_chat_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5952,7 +6047,7 @@ func (x *MoveStopAction) String() string {
 func (*MoveStopAction) ProtoMessage() {}
 
 func (x *MoveStopAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[62]
+	mi := &file_loci_chat_chat_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5965,7 +6060,7 @@ func (x *MoveStopAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveStopAction.ProtoReflect.Descriptor instead.
 func (*MoveStopAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{62}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *MoveStopAction) GetStopId() string {
@@ -5999,7 +6094,7 @@ type SetDatesAction struct {
 
 func (x *SetDatesAction) Reset() {
 	*x = SetDatesAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[63]
+	mi := &file_loci_chat_chat_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6011,7 +6106,7 @@ func (x *SetDatesAction) String() string {
 func (*SetDatesAction) ProtoMessage() {}
 
 func (x *SetDatesAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[63]
+	mi := &file_loci_chat_chat_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6024,7 +6119,7 @@ func (x *SetDatesAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDatesAction.ProtoReflect.Descriptor instead.
 func (*SetDatesAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{63}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *SetDatesAction) GetStartDate() string {
@@ -6053,7 +6148,7 @@ type SearchHotelsAction struct {
 
 func (x *SearchHotelsAction) Reset() {
 	*x = SearchHotelsAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[64]
+	mi := &file_loci_chat_chat_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6065,7 +6160,7 @@ func (x *SearchHotelsAction) String() string {
 func (*SearchHotelsAction) ProtoMessage() {}
 
 func (x *SearchHotelsAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[64]
+	mi := &file_loci_chat_chat_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6078,7 +6173,7 @@ func (x *SearchHotelsAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchHotelsAction.ProtoReflect.Descriptor instead.
 func (*SearchHotelsAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{64}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *SearchHotelsAction) GetCityName() string {
@@ -6113,7 +6208,7 @@ type RegenerateDaysAction struct {
 
 func (x *RegenerateDaysAction) Reset() {
 	*x = RegenerateDaysAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[65]
+	mi := &file_loci_chat_chat_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6125,7 +6220,7 @@ func (x *RegenerateDaysAction) String() string {
 func (*RegenerateDaysAction) ProtoMessage() {}
 
 func (x *RegenerateDaysAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[65]
+	mi := &file_loci_chat_chat_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6138,7 +6233,7 @@ func (x *RegenerateDaysAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegenerateDaysAction.ProtoReflect.Descriptor instead.
 func (*RegenerateDaysAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{65}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *RegenerateDaysAction) GetDays() int32 {
@@ -6162,7 +6257,7 @@ type SearchFlightsAction struct {
 
 func (x *SearchFlightsAction) Reset() {
 	*x = SearchFlightsAction{}
-	mi := &file_loci_chat_chat_proto_msgTypes[66]
+	mi := &file_loci_chat_chat_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6174,7 +6269,7 @@ func (x *SearchFlightsAction) String() string {
 func (*SearchFlightsAction) ProtoMessage() {}
 
 func (x *SearchFlightsAction) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[66]
+	mi := &file_loci_chat_chat_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6187,7 +6282,7 @@ func (x *SearchFlightsAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchFlightsAction.ProtoReflect.Descriptor instead.
 func (*SearchFlightsAction) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{66}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *SearchFlightsAction) GetOrigin() *trip.FlightPlace {
@@ -6249,7 +6344,7 @@ type ActionOption struct {
 
 func (x *ActionOption) Reset() {
 	*x = ActionOption{}
-	mi := &file_loci_chat_chat_proto_msgTypes[67]
+	mi := &file_loci_chat_chat_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6261,7 +6356,7 @@ func (x *ActionOption) String() string {
 func (*ActionOption) ProtoMessage() {}
 
 func (x *ActionOption) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[67]
+	mi := &file_loci_chat_chat_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6274,7 +6369,7 @@ func (x *ActionOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionOption.ProtoReflect.Descriptor instead.
 func (*ActionOption) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{67}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ActionOption) GetLabel() string {
@@ -6360,7 +6455,7 @@ type ActionProposal struct {
 
 func (x *ActionProposal) Reset() {
 	*x = ActionProposal{}
-	mi := &file_loci_chat_chat_proto_msgTypes[68]
+	mi := &file_loci_chat_chat_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6372,7 +6467,7 @@ func (x *ActionProposal) String() string {
 func (*ActionProposal) ProtoMessage() {}
 
 func (x *ActionProposal) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[68]
+	mi := &file_loci_chat_chat_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6385,7 +6480,7 @@ func (x *ActionProposal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionProposal.ProtoReflect.Descriptor instead.
 func (*ActionProposal) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{68}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ActionProposal) GetId() string {
@@ -6498,7 +6593,7 @@ type ProposeTripChangeRequest struct {
 
 func (x *ProposeTripChangeRequest) Reset() {
 	*x = ProposeTripChangeRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[69]
+	mi := &file_loci_chat_chat_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6510,7 +6605,7 @@ func (x *ProposeTripChangeRequest) String() string {
 func (*ProposeTripChangeRequest) ProtoMessage() {}
 
 func (x *ProposeTripChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[69]
+	mi := &file_loci_chat_chat_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6523,7 +6618,7 @@ func (x *ProposeTripChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProposeTripChangeRequest.ProtoReflect.Descriptor instead.
 func (*ProposeTripChangeRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{69}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ProposeTripChangeRequest) GetTripId() string {
@@ -6558,7 +6653,7 @@ type ListTripProposalsRequest struct {
 
 func (x *ListTripProposalsRequest) Reset() {
 	*x = ListTripProposalsRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[70]
+	mi := &file_loci_chat_chat_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6570,7 +6665,7 @@ func (x *ListTripProposalsRequest) String() string {
 func (*ListTripProposalsRequest) ProtoMessage() {}
 
 func (x *ListTripProposalsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[70]
+	mi := &file_loci_chat_chat_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6583,7 +6678,7 @@ func (x *ListTripProposalsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTripProposalsRequest.ProtoReflect.Descriptor instead.
 func (*ListTripProposalsRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{70}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *ListTripProposalsRequest) GetTripId() string {
@@ -6610,7 +6705,7 @@ type ListTripProposalsResponse struct {
 
 func (x *ListTripProposalsResponse) Reset() {
 	*x = ListTripProposalsResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[71]
+	mi := &file_loci_chat_chat_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6622,7 +6717,7 @@ func (x *ListTripProposalsResponse) String() string {
 func (*ListTripProposalsResponse) ProtoMessage() {}
 
 func (x *ListTripProposalsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[71]
+	mi := &file_loci_chat_chat_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6635,7 +6730,7 @@ func (x *ListTripProposalsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTripProposalsResponse.ProtoReflect.Descriptor instead.
 func (*ListTripProposalsResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{71}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ListTripProposalsResponse) GetProposals() []*ActionProposal {
@@ -6656,7 +6751,7 @@ type ReactToTripProposalRequest struct {
 
 func (x *ReactToTripProposalRequest) Reset() {
 	*x = ReactToTripProposalRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[72]
+	mi := &file_loci_chat_chat_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6668,7 +6763,7 @@ func (x *ReactToTripProposalRequest) String() string {
 func (*ReactToTripProposalRequest) ProtoMessage() {}
 
 func (x *ReactToTripProposalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[72]
+	mi := &file_loci_chat_chat_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6681,7 +6776,7 @@ func (x *ReactToTripProposalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReactToTripProposalRequest.ProtoReflect.Descriptor instead.
 func (*ReactToTripProposalRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{72}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ReactToTripProposalRequest) GetProposalId() string {
@@ -6707,7 +6802,7 @@ type ActionProposalPayload struct {
 
 func (x *ActionProposalPayload) Reset() {
 	*x = ActionProposalPayload{}
-	mi := &file_loci_chat_chat_proto_msgTypes[73]
+	mi := &file_loci_chat_chat_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6719,7 +6814,7 @@ func (x *ActionProposalPayload) String() string {
 func (*ActionProposalPayload) ProtoMessage() {}
 
 func (x *ActionProposalPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[73]
+	mi := &file_loci_chat_chat_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6732,7 +6827,7 @@ func (x *ActionProposalPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionProposalPayload.ProtoReflect.Descriptor instead.
 func (*ActionProposalPayload) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{73}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ActionProposalPayload) GetProposal() *ActionProposal {
@@ -6755,7 +6850,7 @@ type ApplyTripActionRequest struct {
 
 func (x *ApplyTripActionRequest) Reset() {
 	*x = ApplyTripActionRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[74]
+	mi := &file_loci_chat_chat_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6767,7 +6862,7 @@ func (x *ApplyTripActionRequest) String() string {
 func (*ApplyTripActionRequest) ProtoMessage() {}
 
 func (x *ApplyTripActionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[74]
+	mi := &file_loci_chat_chat_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6780,7 +6875,7 @@ func (x *ApplyTripActionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyTripActionRequest.ProtoReflect.Descriptor instead.
 func (*ApplyTripActionRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{74}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ApplyTripActionRequest) GetProposalId() string {
@@ -6817,7 +6912,7 @@ type ApplyTripActionResponse struct {
 
 func (x *ApplyTripActionResponse) Reset() {
 	*x = ApplyTripActionResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[75]
+	mi := &file_loci_chat_chat_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6829,7 +6924,7 @@ func (x *ApplyTripActionResponse) String() string {
 func (*ApplyTripActionResponse) ProtoMessage() {}
 
 func (x *ApplyTripActionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[75]
+	mi := &file_loci_chat_chat_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6842,7 +6937,7 @@ func (x *ApplyTripActionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyTripActionResponse.ProtoReflect.Descriptor instead.
 func (*ApplyTripActionResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{75}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *ApplyTripActionResponse) GetTrip() *trip.TripDraft {
@@ -6868,7 +6963,7 @@ type DismissTripActionRequest struct {
 
 func (x *DismissTripActionRequest) Reset() {
 	*x = DismissTripActionRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[76]
+	mi := &file_loci_chat_chat_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6880,7 +6975,7 @@ func (x *DismissTripActionRequest) String() string {
 func (*DismissTripActionRequest) ProtoMessage() {}
 
 func (x *DismissTripActionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[76]
+	mi := &file_loci_chat_chat_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6893,7 +6988,7 @@ func (x *DismissTripActionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DismissTripActionRequest.ProtoReflect.Descriptor instead.
 func (*DismissTripActionRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{76}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *DismissTripActionRequest) GetProposalId() string {
@@ -6911,7 +7006,7 @@ type DismissTripActionResponse struct {
 
 func (x *DismissTripActionResponse) Reset() {
 	*x = DismissTripActionResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[77]
+	mi := &file_loci_chat_chat_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6923,7 +7018,7 @@ func (x *DismissTripActionResponse) String() string {
 func (*DismissTripActionResponse) ProtoMessage() {}
 
 func (x *DismissTripActionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[77]
+	mi := &file_loci_chat_chat_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6936,7 +7031,7 @@ func (x *DismissTripActionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DismissTripActionResponse.ProtoReflect.Descriptor instead.
 func (*DismissTripActionResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{77}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{78}
 }
 
 // WatchProposal is what the server understood. The client echoes it back
@@ -6959,7 +7054,7 @@ type WatchProposal struct {
 
 func (x *WatchProposal) Reset() {
 	*x = WatchProposal{}
-	mi := &file_loci_chat_chat_proto_msgTypes[78]
+	mi := &file_loci_chat_chat_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6971,7 +7066,7 @@ func (x *WatchProposal) String() string {
 func (*WatchProposal) ProtoMessage() {}
 
 func (x *WatchProposal) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[78]
+	mi := &file_loci_chat_chat_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6984,7 +7079,7 @@ func (x *WatchProposal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchProposal.ProtoReflect.Descriptor instead.
 func (*WatchProposal) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{78}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *WatchProposal) GetTitle() string {
@@ -7041,7 +7136,7 @@ type Watch struct {
 
 func (x *Watch) Reset() {
 	*x = Watch{}
-	mi := &file_loci_chat_chat_proto_msgTypes[79]
+	mi := &file_loci_chat_chat_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7053,7 +7148,7 @@ func (x *Watch) String() string {
 func (*Watch) ProtoMessage() {}
 
 func (x *Watch) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[79]
+	mi := &file_loci_chat_chat_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7066,7 +7161,7 @@ func (x *Watch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Watch.ProtoReflect.Descriptor instead.
 func (*Watch) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{79}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *Watch) GetId() string {
@@ -7151,7 +7246,7 @@ type ProposeWatchRequest struct {
 
 func (x *ProposeWatchRequest) Reset() {
 	*x = ProposeWatchRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[80]
+	mi := &file_loci_chat_chat_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7163,7 +7258,7 @@ func (x *ProposeWatchRequest) String() string {
 func (*ProposeWatchRequest) ProtoMessage() {}
 
 func (x *ProposeWatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[80]
+	mi := &file_loci_chat_chat_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7176,7 +7271,7 @@ func (x *ProposeWatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProposeWatchRequest.ProtoReflect.Descriptor instead.
 func (*ProposeWatchRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{80}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *ProposeWatchRequest) GetText() string {
@@ -7202,7 +7297,7 @@ type ProposeWatchResponse struct {
 
 func (x *ProposeWatchResponse) Reset() {
 	*x = ProposeWatchResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[81]
+	mi := &file_loci_chat_chat_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7214,7 +7309,7 @@ func (x *ProposeWatchResponse) String() string {
 func (*ProposeWatchResponse) ProtoMessage() {}
 
 func (x *ProposeWatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[81]
+	mi := &file_loci_chat_chat_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7227,7 +7322,7 @@ func (x *ProposeWatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProposeWatchResponse.ProtoReflect.Descriptor instead.
 func (*ProposeWatchResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{81}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *ProposeWatchResponse) GetProposal() *WatchProposal {
@@ -7248,7 +7343,7 @@ type CreateWatchRequest struct {
 
 func (x *CreateWatchRequest) Reset() {
 	*x = CreateWatchRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[82]
+	mi := &file_loci_chat_chat_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7260,7 +7355,7 @@ func (x *CreateWatchRequest) String() string {
 func (*CreateWatchRequest) ProtoMessage() {}
 
 func (x *CreateWatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[82]
+	mi := &file_loci_chat_chat_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7273,7 +7368,7 @@ func (x *CreateWatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateWatchRequest.ProtoReflect.Descriptor instead.
 func (*CreateWatchRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{82}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *CreateWatchRequest) GetSessionId() string {
@@ -7302,7 +7397,7 @@ type CreateWatchResponse struct {
 
 func (x *CreateWatchResponse) Reset() {
 	*x = CreateWatchResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[83]
+	mi := &file_loci_chat_chat_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7314,7 +7409,7 @@ func (x *CreateWatchResponse) String() string {
 func (*CreateWatchResponse) ProtoMessage() {}
 
 func (x *CreateWatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[83]
+	mi := &file_loci_chat_chat_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7327,7 +7422,7 @@ func (x *CreateWatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateWatchResponse.ProtoReflect.Descriptor instead.
 func (*CreateWatchResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{83}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *CreateWatchResponse) GetWatch() *Watch {
@@ -7354,7 +7449,7 @@ type ListWatchesRequest struct {
 
 func (x *ListWatchesRequest) Reset() {
 	*x = ListWatchesRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[84]
+	mi := &file_loci_chat_chat_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7366,7 +7461,7 @@ func (x *ListWatchesRequest) String() string {
 func (*ListWatchesRequest) ProtoMessage() {}
 
 func (x *ListWatchesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[84]
+	mi := &file_loci_chat_chat_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7379,7 +7474,7 @@ func (x *ListWatchesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWatchesRequest.ProtoReflect.Descriptor instead.
 func (*ListWatchesRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{84}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *ListWatchesRequest) GetSessionId() string {
@@ -7398,7 +7493,7 @@ type ListWatchesResponse struct {
 
 func (x *ListWatchesResponse) Reset() {
 	*x = ListWatchesResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[85]
+	mi := &file_loci_chat_chat_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7410,7 +7505,7 @@ func (x *ListWatchesResponse) String() string {
 func (*ListWatchesResponse) ProtoMessage() {}
 
 func (x *ListWatchesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[85]
+	mi := &file_loci_chat_chat_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7423,7 +7518,7 @@ func (x *ListWatchesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWatchesResponse.ProtoReflect.Descriptor instead.
 func (*ListWatchesResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{85}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *ListWatchesResponse) GetWatches() []*Watch {
@@ -7442,7 +7537,7 @@ type DeleteWatchRequest struct {
 
 func (x *DeleteWatchRequest) Reset() {
 	*x = DeleteWatchRequest{}
-	mi := &file_loci_chat_chat_proto_msgTypes[86]
+	mi := &file_loci_chat_chat_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7454,7 +7549,7 @@ func (x *DeleteWatchRequest) String() string {
 func (*DeleteWatchRequest) ProtoMessage() {}
 
 func (x *DeleteWatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[86]
+	mi := &file_loci_chat_chat_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7467,7 +7562,7 @@ func (x *DeleteWatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWatchRequest.ProtoReflect.Descriptor instead.
 func (*DeleteWatchRequest) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{86}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *DeleteWatchRequest) GetId() string {
@@ -7485,7 +7580,7 @@ type DeleteWatchResponse struct {
 
 func (x *DeleteWatchResponse) Reset() {
 	*x = DeleteWatchResponse{}
-	mi := &file_loci_chat_chat_proto_msgTypes[87]
+	mi := &file_loci_chat_chat_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7497,7 +7592,7 @@ func (x *DeleteWatchResponse) String() string {
 func (*DeleteWatchResponse) ProtoMessage() {}
 
 func (x *DeleteWatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_loci_chat_chat_proto_msgTypes[87]
+	mi := &file_loci_chat_chat_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7510,7 +7605,7 @@ func (x *DeleteWatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWatchResponse.ProtoReflect.Descriptor instead.
 func (*DeleteWatchResponse) Descriptor() ([]byte, []int) {
-	return file_loci_chat_chat_proto_rawDescGZIP(), []int{87}
+	return file_loci_chat_chat_proto_rawDescGZIP(), []int{88}
 }
 
 var File_loci_chat_chat_proto protoreflect.FileDescriptor
@@ -8044,7 +8139,7 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"finishedAt\x12\x10\n" +
 	"\x03url\x18\a \x01(\tR\x03url\">\n" +
 	"\x14GetRunStatusResponse\x12&\n" +
-	"\x04runs\x18\x01 \x03(\v2\x12.loci.chat.RunInfoR\x04runs\"\xa0\x05\n" +
+	"\x04runs\x18\x01 \x03(\v2\x12.loci.chat.RunInfoR\x04runs\"\xd4\x05\n" +
 	"\n" +
 	"TripAction\x128\n" +
 	"\tset_dates\x18\x01 \x01(\v2\x19.loci.chat.SetDatesActionH\x00R\bsetDates\x12D\n" +
@@ -8059,12 +8154,18 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"\vchoose_stay\x18\t \x01(\v2\x1b.loci.chat.ChooseStayActionH\x00R\n" +
 	"chooseStay\x12A\n" +
 	"\freplace_plan\x18\n" +
-	" \x01(\v2\x1c.loci.chat.ReplacePlanActionH\x00R\vreplacePlanB\x06\n" +
-	"\x04kind\"O\n" +
+	" \x01(\v2\x1c.loci.chat.ReplacePlanActionH\x00R\vreplacePlan\x122\n" +
+	"\afix_day\x18\v \x01(\v2\x17.loci.chat.FixDayActionH\x00R\x06fixDayB\x06\n" +
+	"\x04kind\"\x8f\x01\n" +
+	"\fFixDayAction\x128\n" +
+	"\x06reason\x18\x01 \x01(\x0e2\x14.loci.trip.FixReasonB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06reason\x12\x1f\n" +
+	"\x06day_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x05dayId\x12$\n" +
+	"\astop_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\x06stopId\"O\n" +
 	"\x11ReplacePlanAction\x12\x1b\n" +
 	"\tday_count\x18\x01 \x01(\x05R\bdayCount\x12\x1d\n" +
 	"\n" +
-	"stop_count\x18\x02 \x01(\x05R\tstopCount\"\xeb\x02\n" +
+	"stop_count\x18\x02 \x01(\x05R\tstopCount\"\xd9\x03\n" +
 	"\x0fTripEditPayload\x12\x17\n" +
 	"\atrip_id\x18\x01 \x01(\tR\x06tripId\x12(\n" +
 	"\x04trip\x18\x02 \x01(\v2\x14.loci.trip.TripDraftR\x04trip\x12$\n" +
@@ -8076,7 +8177,11 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"\n" +
 	"unresolved\x18\b \x03(\v2\x1a.loci.chat.UnresolvedPlaceR\n" +
 	"unresolved\x12!\n" +
-	"\fawaits_owner\x18\t \x01(\bR\vawaitsOwner\"c\n" +
+	"\fawaits_owner\x18\t \x01(\bR\vawaitsOwner\x12.\n" +
+	"\achanges\x18\n" +
+	" \x03(\v2\x14.loci.trip.FixChangeR\achanges\x121\n" +
+	"\x06finish\x18\v \x01(\v2\x14.loci.trip.DayFinishH\x00R\x06finish\x88\x01\x01B\t\n" +
+	"\a_finish\"c\n" +
 	"\x0fUnresolvedPlace\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\x1b\n" +
 	"\tcity_name\x18\x02 \x01(\tR\bcityName\x12\x1d\n" +
@@ -8371,7 +8476,7 @@ func file_loci_chat_chat_proto_rawDescGZIP() []byte {
 }
 
 var file_loci_chat_chat_proto_enumTypes = make([]protoimpl.EnumInfo, 13)
-var file_loci_chat_chat_proto_msgTypes = make([]protoimpl.MessageInfo, 89)
+var file_loci_chat_chat_proto_msgTypes = make([]protoimpl.MessageInfo, 90)
 var file_loci_chat_chat_proto_goTypes = []any{
 	(MessageRole)(0),                      // 0: loci.chat.MessageRole
 	(MessageType)(0),                      // 1: loci.chat.MessageType
@@ -8439,90 +8544,94 @@ var file_loci_chat_chat_proto_goTypes = []any{
 	(*RunInfo)(nil),                       // 63: loci.chat.RunInfo
 	(*GetRunStatusResponse)(nil),          // 64: loci.chat.GetRunStatusResponse
 	(*TripAction)(nil),                    // 65: loci.chat.TripAction
-	(*ReplacePlanAction)(nil),             // 66: loci.chat.ReplacePlanAction
-	(*TripEditPayload)(nil),               // 67: loci.chat.TripEditPayload
-	(*UnresolvedPlace)(nil),               // 68: loci.chat.UnresolvedPlace
-	(*TripPickPayload)(nil),               // 69: loci.chat.TripPickPayload
-	(*TripCandidate)(nil),                 // 70: loci.chat.TripCandidate
-	(*ChooseStayAction)(nil),              // 71: loci.chat.ChooseStayAction
-	(*AddStopAction)(nil),                 // 72: loci.chat.AddStopAction
-	(*RemoveStopAction)(nil),              // 73: loci.chat.RemoveStopAction
-	(*ReplaceStopAction)(nil),             // 74: loci.chat.ReplaceStopAction
-	(*MoveStopAction)(nil),                // 75: loci.chat.MoveStopAction
-	(*SetDatesAction)(nil),                // 76: loci.chat.SetDatesAction
-	(*SearchHotelsAction)(nil),            // 77: loci.chat.SearchHotelsAction
-	(*RegenerateDaysAction)(nil),          // 78: loci.chat.RegenerateDaysAction
-	(*SearchFlightsAction)(nil),           // 79: loci.chat.SearchFlightsAction
-	(*ActionOption)(nil),                  // 80: loci.chat.ActionOption
-	(*ActionProposal)(nil),                // 81: loci.chat.ActionProposal
-	(*ProposeTripChangeRequest)(nil),      // 82: loci.chat.ProposeTripChangeRequest
-	(*ListTripProposalsRequest)(nil),      // 83: loci.chat.ListTripProposalsRequest
-	(*ListTripProposalsResponse)(nil),     // 84: loci.chat.ListTripProposalsResponse
-	(*ReactToTripProposalRequest)(nil),    // 85: loci.chat.ReactToTripProposalRequest
-	(*ActionProposalPayload)(nil),         // 86: loci.chat.ActionProposalPayload
-	(*ApplyTripActionRequest)(nil),        // 87: loci.chat.ApplyTripActionRequest
-	(*ApplyTripActionResponse)(nil),       // 88: loci.chat.ApplyTripActionResponse
-	(*DismissTripActionRequest)(nil),      // 89: loci.chat.DismissTripActionRequest
-	(*DismissTripActionResponse)(nil),     // 90: loci.chat.DismissTripActionResponse
-	(*WatchProposal)(nil),                 // 91: loci.chat.WatchProposal
-	(*Watch)(nil),                         // 92: loci.chat.Watch
-	(*ProposeWatchRequest)(nil),           // 93: loci.chat.ProposeWatchRequest
-	(*ProposeWatchResponse)(nil),          // 94: loci.chat.ProposeWatchResponse
-	(*CreateWatchRequest)(nil),            // 95: loci.chat.CreateWatchRequest
-	(*CreateWatchResponse)(nil),           // 96: loci.chat.CreateWatchResponse
-	(*ListWatchesRequest)(nil),            // 97: loci.chat.ListWatchesRequest
-	(*ListWatchesResponse)(nil),           // 98: loci.chat.ListWatchesResponse
-	(*DeleteWatchRequest)(nil),            // 99: loci.chat.DeleteWatchRequest
-	(*DeleteWatchResponse)(nil),           // 100: loci.chat.DeleteWatchResponse
-	nil,                                   // 101: loci.chat.NavigationData.QueryParamsEntry
-	(*timestamppb.Timestamp)(nil),         // 102: google.protobuf.Timestamp
-	(*profile.UserPreferenceProfile)(nil), // 103: loci.profile.UserPreferenceProfile
-	(*poi.POIDetailedInfo)(nil),           // 104: loci.poi.POIDetailedInfo
-	(*city.GeneralCityData)(nil),          // 105: loci.city.GeneralCityData
-	(*gastronomy.CityGastronomy)(nil),     // 106: loci.gastronomy.CityGastronomy
-	(*trip.TripLeg)(nil),                  // 107: loci.trip.TripLeg
-	(*poi.AccessibilityNote)(nil),         // 108: loci.poi.AccessibilityNote
-	(*HotelComparisonPayload)(nil),        // 109: loci.chat.HotelComparisonPayload
-	(*common.PaginationRequest)(nil),      // 110: loci.common.PaginationRequest
-	(*common.PaginationMetadata)(nil),     // 111: loci.common.PaginationMetadata
-	(*poi.HotelDetailedInfo)(nil),         // 112: loci.poi.HotelDetailedInfo
-	(*poi.RestaurantDetailedInfo)(nil),    // 113: loci.poi.RestaurantDetailedInfo
-	(*trip.TripDraft)(nil),                // 114: loci.trip.TripDraft
-	(*trip.TripStop)(nil),                 // 115: loci.trip.TripStop
-	(*trip.FlightPlace)(nil),              // 116: loci.trip.FlightPlace
-	(trip.FlightCabin)(0),                 // 117: loci.trip.FlightCabin
-	(*trip.TripStay)(nil),                 // 118: loci.trip.TripStay
-	(*trip.TripFlight)(nil),               // 119: loci.trip.TripFlight
-	(*social.PublicUser)(nil),             // 120: loci.social.PublicUser
-	(*common.Response)(nil),               // 121: loci.common.Response
+	(*FixDayAction)(nil),                  // 66: loci.chat.FixDayAction
+	(*ReplacePlanAction)(nil),             // 67: loci.chat.ReplacePlanAction
+	(*TripEditPayload)(nil),               // 68: loci.chat.TripEditPayload
+	(*UnresolvedPlace)(nil),               // 69: loci.chat.UnresolvedPlace
+	(*TripPickPayload)(nil),               // 70: loci.chat.TripPickPayload
+	(*TripCandidate)(nil),                 // 71: loci.chat.TripCandidate
+	(*ChooseStayAction)(nil),              // 72: loci.chat.ChooseStayAction
+	(*AddStopAction)(nil),                 // 73: loci.chat.AddStopAction
+	(*RemoveStopAction)(nil),              // 74: loci.chat.RemoveStopAction
+	(*ReplaceStopAction)(nil),             // 75: loci.chat.ReplaceStopAction
+	(*MoveStopAction)(nil),                // 76: loci.chat.MoveStopAction
+	(*SetDatesAction)(nil),                // 77: loci.chat.SetDatesAction
+	(*SearchHotelsAction)(nil),            // 78: loci.chat.SearchHotelsAction
+	(*RegenerateDaysAction)(nil),          // 79: loci.chat.RegenerateDaysAction
+	(*SearchFlightsAction)(nil),           // 80: loci.chat.SearchFlightsAction
+	(*ActionOption)(nil),                  // 81: loci.chat.ActionOption
+	(*ActionProposal)(nil),                // 82: loci.chat.ActionProposal
+	(*ProposeTripChangeRequest)(nil),      // 83: loci.chat.ProposeTripChangeRequest
+	(*ListTripProposalsRequest)(nil),      // 84: loci.chat.ListTripProposalsRequest
+	(*ListTripProposalsResponse)(nil),     // 85: loci.chat.ListTripProposalsResponse
+	(*ReactToTripProposalRequest)(nil),    // 86: loci.chat.ReactToTripProposalRequest
+	(*ActionProposalPayload)(nil),         // 87: loci.chat.ActionProposalPayload
+	(*ApplyTripActionRequest)(nil),        // 88: loci.chat.ApplyTripActionRequest
+	(*ApplyTripActionResponse)(nil),       // 89: loci.chat.ApplyTripActionResponse
+	(*DismissTripActionRequest)(nil),      // 90: loci.chat.DismissTripActionRequest
+	(*DismissTripActionResponse)(nil),     // 91: loci.chat.DismissTripActionResponse
+	(*WatchProposal)(nil),                 // 92: loci.chat.WatchProposal
+	(*Watch)(nil),                         // 93: loci.chat.Watch
+	(*ProposeWatchRequest)(nil),           // 94: loci.chat.ProposeWatchRequest
+	(*ProposeWatchResponse)(nil),          // 95: loci.chat.ProposeWatchResponse
+	(*CreateWatchRequest)(nil),            // 96: loci.chat.CreateWatchRequest
+	(*CreateWatchResponse)(nil),           // 97: loci.chat.CreateWatchResponse
+	(*ListWatchesRequest)(nil),            // 98: loci.chat.ListWatchesRequest
+	(*ListWatchesResponse)(nil),           // 99: loci.chat.ListWatchesResponse
+	(*DeleteWatchRequest)(nil),            // 100: loci.chat.DeleteWatchRequest
+	(*DeleteWatchResponse)(nil),           // 101: loci.chat.DeleteWatchResponse
+	nil,                                   // 102: loci.chat.NavigationData.QueryParamsEntry
+	(*timestamppb.Timestamp)(nil),         // 103: google.protobuf.Timestamp
+	(*profile.UserPreferenceProfile)(nil), // 104: loci.profile.UserPreferenceProfile
+	(*poi.POIDetailedInfo)(nil),           // 105: loci.poi.POIDetailedInfo
+	(*city.GeneralCityData)(nil),          // 106: loci.city.GeneralCityData
+	(*gastronomy.CityGastronomy)(nil),     // 107: loci.gastronomy.CityGastronomy
+	(*trip.TripLeg)(nil),                  // 108: loci.trip.TripLeg
+	(*poi.AccessibilityNote)(nil),         // 109: loci.poi.AccessibilityNote
+	(*HotelComparisonPayload)(nil),        // 110: loci.chat.HotelComparisonPayload
+	(*common.PaginationRequest)(nil),      // 111: loci.common.PaginationRequest
+	(*common.PaginationMetadata)(nil),     // 112: loci.common.PaginationMetadata
+	(*poi.HotelDetailedInfo)(nil),         // 113: loci.poi.HotelDetailedInfo
+	(*poi.RestaurantDetailedInfo)(nil),    // 114: loci.poi.RestaurantDetailedInfo
+	(trip.FixReason)(0),                   // 115: loci.trip.FixReason
+	(*trip.TripDraft)(nil),                // 116: loci.trip.TripDraft
+	(*trip.FixChange)(nil),                // 117: loci.trip.FixChange
+	(*trip.DayFinish)(nil),                // 118: loci.trip.DayFinish
+	(*trip.TripStop)(nil),                 // 119: loci.trip.TripStop
+	(*trip.FlightPlace)(nil),              // 120: loci.trip.FlightPlace
+	(trip.FlightCabin)(0),                 // 121: loci.trip.FlightCabin
+	(*trip.TripStay)(nil),                 // 122: loci.trip.TripStay
+	(*trip.TripFlight)(nil),               // 123: loci.trip.TripFlight
+	(*social.PublicUser)(nil),             // 124: loci.social.PublicUser
+	(*common.Response)(nil),               // 125: loci.common.Response
 }
 var file_loci_chat_chat_proto_depIdxs = []int32{
-	102, // 0: loci.chat.LlmInteraction.timestamp:type_name -> google.protobuf.Timestamp
+	103, // 0: loci.chat.LlmInteraction.timestamp:type_name -> google.protobuf.Timestamp
 	0,   // 1: loci.chat.ConversationMessage.role:type_name -> loci.chat.MessageRole
 	1,   // 2: loci.chat.ConversationMessage.message_type:type_name -> loci.chat.MessageType
-	102, // 3: loci.chat.ConversationMessage.timestamp:type_name -> google.protobuf.Timestamp
+	103, // 3: loci.chat.ConversationMessage.timestamp:type_name -> google.protobuf.Timestamp
 	15,  // 4: loci.chat.ConversationMessage.metadata:type_name -> loci.chat.MessageMetadata
 	6,   // 5: loci.chat.ConversationMessage.origin:type_name -> loci.chat.MessageOrigin
-	102, // 6: loci.chat.ModificationRecord.timestamp:type_name -> google.protobuf.Timestamp
-	103, // 7: loci.chat.SessionContext.user_preferences:type_name -> loci.profile.UserPreferenceProfile
+	103, // 6: loci.chat.ModificationRecord.timestamp:type_name -> google.protobuf.Timestamp
+	104, // 7: loci.chat.SessionContext.user_preferences:type_name -> loci.profile.UserPreferenceProfile
 	16,  // 8: loci.chat.SessionContext.modification_history:type_name -> loci.chat.ModificationRecord
-	104, // 9: loci.chat.AIItineraryResponse.points_of_interest:type_name -> loci.poi.POIDetailedInfo
-	104, // 10: loci.chat.AIItineraryResponse.restaurants:type_name -> loci.poi.POIDetailedInfo
-	104, // 11: loci.chat.AIItineraryResponse.bars:type_name -> loci.poi.POIDetailedInfo
-	105, // 12: loci.chat.AiCityResponse.general_city_data:type_name -> loci.city.GeneralCityData
-	104, // 13: loci.chat.AiCityResponse.points_of_interest:type_name -> loci.poi.POIDetailedInfo
+	105, // 9: loci.chat.AIItineraryResponse.points_of_interest:type_name -> loci.poi.POIDetailedInfo
+	105, // 10: loci.chat.AIItineraryResponse.restaurants:type_name -> loci.poi.POIDetailedInfo
+	105, // 11: loci.chat.AIItineraryResponse.bars:type_name -> loci.poi.POIDetailedInfo
+	106, // 12: loci.chat.AiCityResponse.general_city_data:type_name -> loci.city.GeneralCityData
+	105, // 13: loci.chat.AiCityResponse.points_of_interest:type_name -> loci.poi.POIDetailedInfo
 	18,  // 14: loci.chat.AiCityResponse.itinerary_response:type_name -> loci.chat.AIItineraryResponse
-	104, // 15: loci.chat.AiCityResponse.hotels:type_name -> loci.poi.POIDetailedInfo
-	104, // 16: loci.chat.AiCityResponse.restaurants:type_name -> loci.poi.POIDetailedInfo
-	104, // 17: loci.chat.AiCityResponse.activities:type_name -> loci.poi.POIDetailedInfo
-	106, // 18: loci.chat.AiCityResponse.gastronomy:type_name -> loci.gastronomy.CityGastronomy
-	102, // 19: loci.chat.SessionEngagementMetrics.peak_activity_time:type_name -> google.protobuf.Timestamp
+	105, // 15: loci.chat.AiCityResponse.hotels:type_name -> loci.poi.POIDetailedInfo
+	105, // 16: loci.chat.AiCityResponse.restaurants:type_name -> loci.poi.POIDetailedInfo
+	105, // 17: loci.chat.AiCityResponse.activities:type_name -> loci.poi.POIDetailedInfo
+	107, // 18: loci.chat.AiCityResponse.gastronomy:type_name -> loci.gastronomy.CityGastronomy
+	103, // 19: loci.chat.SessionEngagementMetrics.peak_activity_time:type_name -> google.protobuf.Timestamp
 	19,  // 20: loci.chat.ChatSession.current_itinerary:type_name -> loci.chat.AiCityResponse
 	14,  // 21: loci.chat.ChatSession.conversation_history:type_name -> loci.chat.ConversationMessage
 	17,  // 22: loci.chat.ChatSession.session_context:type_name -> loci.chat.SessionContext
-	102, // 23: loci.chat.ChatSession.created_at:type_name -> google.protobuf.Timestamp
-	102, // 24: loci.chat.ChatSession.updated_at:type_name -> google.protobuf.Timestamp
-	102, // 25: loci.chat.ChatSession.expires_at:type_name -> google.protobuf.Timestamp
+	103, // 23: loci.chat.ChatSession.created_at:type_name -> google.protobuf.Timestamp
+	103, // 24: loci.chat.ChatSession.updated_at:type_name -> google.protobuf.Timestamp
+	103, // 25: loci.chat.ChatSession.expires_at:type_name -> google.protobuf.Timestamp
 	2,   // 26: loci.chat.ChatSession.status:type_name -> loci.chat.SessionStatus
 	20,  // 27: loci.chat.ChatSession.performance_metrics:type_name -> loci.chat.SessionPerformanceMetrics
 	21,  // 28: loci.chat.ChatSession.content_metrics:type_name -> loci.chat.SessionContentMetrics
@@ -8533,24 +8642,24 @@ var file_loci_chat_chat_proto_depIdxs = []int32{
 	7,   // 33: loci.chat.ChatRequest.intent:type_name -> loci.chat.ChatIntent
 	19,  // 34: loci.chat.ChatResponse.updated_itinerary:type_name -> loci.chat.AiCityResponse
 	4,   // 35: loci.chat.StartPayload.domain:type_name -> loci.chat.DomainType
-	105, // 36: loci.chat.CityDataPayload.general_city_data:type_name -> loci.city.GeneralCityData
-	104, // 37: loci.chat.GeneralPoisPayload.pois:type_name -> loci.poi.POIDetailedInfo
-	105, // 38: loci.chat.GeneralPoisPayload.general_city_data:type_name -> loci.city.GeneralCityData
-	104, // 39: loci.chat.HotelsPayload.pois:type_name -> loci.poi.POIDetailedInfo
-	105, // 40: loci.chat.HotelsPayload.general_city_data:type_name -> loci.city.GeneralCityData
-	104, // 41: loci.chat.RestaurantsPayload.pois:type_name -> loci.poi.POIDetailedInfo
-	105, // 42: loci.chat.RestaurantsPayload.general_city_data:type_name -> loci.city.GeneralCityData
-	104, // 43: loci.chat.ActivitiesPayload.activities:type_name -> loci.poi.POIDetailedInfo
-	105, // 44: loci.chat.ActivitiesPayload.general_city_data:type_name -> loci.city.GeneralCityData
+	106, // 36: loci.chat.CityDataPayload.general_city_data:type_name -> loci.city.GeneralCityData
+	105, // 37: loci.chat.GeneralPoisPayload.pois:type_name -> loci.poi.POIDetailedInfo
+	106, // 38: loci.chat.GeneralPoisPayload.general_city_data:type_name -> loci.city.GeneralCityData
+	105, // 39: loci.chat.HotelsPayload.pois:type_name -> loci.poi.POIDetailedInfo
+	106, // 40: loci.chat.HotelsPayload.general_city_data:type_name -> loci.city.GeneralCityData
+	105, // 41: loci.chat.RestaurantsPayload.pois:type_name -> loci.poi.POIDetailedInfo
+	106, // 42: loci.chat.RestaurantsPayload.general_city_data:type_name -> loci.city.GeneralCityData
+	105, // 43: loci.chat.ActivitiesPayload.activities:type_name -> loci.poi.POIDetailedInfo
+	106, // 44: loci.chat.ActivitiesPayload.general_city_data:type_name -> loci.city.GeneralCityData
 	19,  // 45: loci.chat.ItineraryPayload.city_response:type_name -> loci.chat.AiCityResponse
 	19,  // 46: loci.chat.CompletePayload.result:type_name -> loci.chat.AiCityResponse
 	38,  // 47: loci.chat.RoutePayload.stops:type_name -> loci.chat.StopRef
-	107, // 48: loci.chat.RoutePayload.legs:type_name -> loci.trip.TripLeg
+	108, // 48: loci.chat.RoutePayload.legs:type_name -> loci.trip.TripLeg
 	39,  // 49: loci.chat.RoutePayload.dropped:type_name -> loci.chat.DroppedStop
-	108, // 50: loci.chat.WalkingLeg.notes:type_name -> loci.poi.AccessibilityNote
+	109, // 50: loci.chat.WalkingLeg.notes:type_name -> loci.poi.AccessibilityNote
 	41,  // 51: loci.chat.AccessibleRoutePayload.legs:type_name -> loci.chat.WalkingLeg
-	106, // 52: loci.chat.GastronomyPayload.gastronomy:type_name -> loci.gastronomy.CityGastronomy
-	102, // 53: loci.chat.StreamEvent.timestamp:type_name -> google.protobuf.Timestamp
+	107, // 52: loci.chat.GastronomyPayload.gastronomy:type_name -> loci.gastronomy.CityGastronomy
+	103, // 53: loci.chat.StreamEvent.timestamp:type_name -> google.protobuf.Timestamp
 	45,  // 54: loci.chat.StreamEvent.navigation:type_name -> loci.chat.NavigationData
 	5,   // 55: loci.chat.StreamEvent.event_type:type_name -> loci.chat.StreamEventType
 	28,  // 56: loci.chat.StreamEvent.start:type_name -> loci.chat.StartPayload
@@ -8567,128 +8676,132 @@ var file_loci_chat_chat_proto_depIdxs = []int32{
 	37,  // 67: loci.chat.StreamEvent.complete:type_name -> loci.chat.CompletePayload
 	40,  // 68: loci.chat.StreamEvent.route:type_name -> loci.chat.RoutePayload
 	43,  // 69: loci.chat.StreamEvent.gastronomy:type_name -> loci.chat.GastronomyPayload
-	86,  // 70: loci.chat.StreamEvent.action_proposal:type_name -> loci.chat.ActionProposalPayload
+	87,  // 70: loci.chat.StreamEvent.action_proposal:type_name -> loci.chat.ActionProposalPayload
 	42,  // 71: loci.chat.StreamEvent.accessible_route:type_name -> loci.chat.AccessibleRoutePayload
-	109, // 72: loci.chat.StreamEvent.hotel_comparison:type_name -> loci.chat.HotelComparisonPayload
-	67,  // 73: loci.chat.StreamEvent.trip_edit:type_name -> loci.chat.TripEditPayload
-	69,  // 74: loci.chat.StreamEvent.trip_pick:type_name -> loci.chat.TripPickPayload
-	101, // 75: loci.chat.NavigationData.query_params:type_name -> loci.chat.NavigationData.QueryParamsEntry
+	110, // 72: loci.chat.StreamEvent.hotel_comparison:type_name -> loci.chat.HotelComparisonPayload
+	68,  // 73: loci.chat.StreamEvent.trip_edit:type_name -> loci.chat.TripEditPayload
+	70,  // 74: loci.chat.StreamEvent.trip_pick:type_name -> loci.chat.TripPickPayload
+	102, // 75: loci.chat.NavigationData.query_params:type_name -> loci.chat.NavigationData.QueryParamsEntry
 	4,   // 76: loci.chat.StartChatRequest.context_type:type_name -> loci.chat.DomainType
 	46,  // 77: loci.chat.StartChatRequest.user_location:type_name -> loci.chat.UserLocation
 	4,   // 78: loci.chat.ContinueChatRequest.context_type:type_name -> loci.chat.DomainType
 	23,  // 79: loci.chat.GetChatSessionResponse.session:type_name -> loci.chat.ChatSession
-	110, // 80: loci.chat.GetSessionPOIsRequest.pagination:type_name -> loci.common.PaginationRequest
+	111, // 80: loci.chat.GetSessionPOIsRequest.pagination:type_name -> loci.common.PaginationRequest
 	9,   // 81: loci.chat.GetSessionPOIsRequest.section:type_name -> loci.chat.SessionPOISection
-	104, // 82: loci.chat.GetSessionPOIsResponse.points_of_interest:type_name -> loci.poi.POIDetailedInfo
-	111, // 83: loci.chat.GetSessionPOIsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	105, // 82: loci.chat.GetSessionPOIsResponse.points_of_interest:type_name -> loci.poi.POIDetailedInfo
+	112, // 83: loci.chat.GetSessionPOIsResponse.pagination:type_name -> loci.common.PaginationMetadata
 	9,   // 84: loci.chat.GetSessionPOIsResponse.section:type_name -> loci.chat.SessionPOISection
-	110, // 85: loci.chat.GetChatSessionsRequest.pagination:type_name -> loci.common.PaginationRequest
+	111, // 85: loci.chat.GetChatSessionsRequest.pagination:type_name -> loci.common.PaginationRequest
 	23,  // 86: loci.chat.GetChatSessionsResponse.sessions:type_name -> loci.chat.ChatSession
-	111, // 87: loci.chat.GetChatSessionsResponse.pagination:type_name -> loci.common.PaginationMetadata
-	102, // 88: loci.chat.RecentInteraction.created_at:type_name -> google.protobuf.Timestamp
-	104, // 89: loci.chat.RecentInteraction.pois:type_name -> loci.poi.POIDetailedInfo
-	112, // 90: loci.chat.RecentInteraction.hotels:type_name -> loci.poi.HotelDetailedInfo
-	113, // 91: loci.chat.RecentInteraction.restaurants:type_name -> loci.poi.RestaurantDetailedInfo
+	112, // 87: loci.chat.GetChatSessionsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	103, // 88: loci.chat.RecentInteraction.created_at:type_name -> google.protobuf.Timestamp
+	105, // 89: loci.chat.RecentInteraction.pois:type_name -> loci.poi.POIDetailedInfo
+	113, // 90: loci.chat.RecentInteraction.hotels:type_name -> loci.poi.HotelDetailedInfo
+	114, // 91: loci.chat.RecentInteraction.restaurants:type_name -> loci.poi.RestaurantDetailedInfo
 	55,  // 92: loci.chat.CityInteractions.interactions:type_name -> loci.chat.RecentInteraction
-	102, // 93: loci.chat.CityInteractions.last_activity:type_name -> google.protobuf.Timestamp
-	110, // 94: loci.chat.GetRecentInteractionsRequest.pagination:type_name -> loci.common.PaginationRequest
+	103, // 93: loci.chat.CityInteractions.last_activity:type_name -> google.protobuf.Timestamp
+	111, // 94: loci.chat.GetRecentInteractionsRequest.pagination:type_name -> loci.common.PaginationRequest
 	56,  // 95: loci.chat.GetRecentInteractionsResponse.cities:type_name -> loci.chat.CityInteractions
-	111, // 96: loci.chat.GetRecentInteractionsResponse.pagination:type_name -> loci.common.PaginationMetadata
-	110, // 97: loci.chat.GetBookmarksRequest.pagination:type_name -> loci.common.PaginationRequest
+	112, // 96: loci.chat.GetRecentInteractionsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	111, // 97: loci.chat.GetBookmarksRequest.pagination:type_name -> loci.common.PaginationRequest
 	4,   // 98: loci.chat.RunInfo.domain:type_name -> loci.chat.DomainType
 	10,  // 99: loci.chat.RunInfo.status:type_name -> loci.chat.RunStatus
-	102, // 100: loci.chat.RunInfo.finished_at:type_name -> google.protobuf.Timestamp
+	103, // 100: loci.chat.RunInfo.finished_at:type_name -> google.protobuf.Timestamp
 	63,  // 101: loci.chat.GetRunStatusResponse.runs:type_name -> loci.chat.RunInfo
-	76,  // 102: loci.chat.TripAction.set_dates:type_name -> loci.chat.SetDatesAction
-	77,  // 103: loci.chat.TripAction.search_hotels:type_name -> loci.chat.SearchHotelsAction
-	78,  // 104: loci.chat.TripAction.regenerate_days:type_name -> loci.chat.RegenerateDaysAction
-	79,  // 105: loci.chat.TripAction.search_flights:type_name -> loci.chat.SearchFlightsAction
-	72,  // 106: loci.chat.TripAction.add_stop:type_name -> loci.chat.AddStopAction
-	73,  // 107: loci.chat.TripAction.remove_stop:type_name -> loci.chat.RemoveStopAction
-	74,  // 108: loci.chat.TripAction.replace_stop:type_name -> loci.chat.ReplaceStopAction
-	75,  // 109: loci.chat.TripAction.move_stop:type_name -> loci.chat.MoveStopAction
-	71,  // 110: loci.chat.TripAction.choose_stay:type_name -> loci.chat.ChooseStayAction
-	66,  // 111: loci.chat.TripAction.replace_plan:type_name -> loci.chat.ReplacePlanAction
-	114, // 112: loci.chat.TripEditPayload.trip:type_name -> loci.trip.TripDraft
-	68,  // 113: loci.chat.TripEditPayload.unresolved:type_name -> loci.chat.UnresolvedPlace
-	70,  // 114: loci.chat.TripPickPayload.candidates:type_name -> loci.chat.TripCandidate
-	102, // 115: loci.chat.TripCandidate.saved_at:type_name -> google.protobuf.Timestamp
-	102, // 116: loci.chat.TripCandidate.updated_at:type_name -> google.protobuf.Timestamp
-	115, // 117: loci.chat.AddStopAction.stop:type_name -> loci.trip.TripStop
-	115, // 118: loci.chat.ReplaceStopAction.replacement:type_name -> loci.trip.TripStop
-	116, // 119: loci.chat.SearchFlightsAction.origin:type_name -> loci.trip.FlightPlace
-	116, // 120: loci.chat.SearchFlightsAction.destination:type_name -> loci.trip.FlightPlace
-	117, // 121: loci.chat.SearchFlightsAction.cabin:type_name -> loci.trip.FlightCabin
-	118, // 122: loci.chat.ActionOption.stay:type_name -> loci.trip.TripStay
-	119, // 123: loci.chat.ActionOption.flight:type_name -> loci.trip.TripFlight
-	65,  // 124: loci.chat.ActionProposal.action:type_name -> loci.chat.TripAction
-	80,  // 125: loci.chat.ActionProposal.options:type_name -> loci.chat.ActionOption
-	102, // 126: loci.chat.ActionProposal.expires_at:type_name -> google.protobuf.Timestamp
-	120, // 127: loci.chat.ActionProposal.proposer:type_name -> loci.social.PublicUser
-	11,  // 128: loci.chat.ActionProposal.source:type_name -> loci.chat.ProposalSource
-	12,  // 129: loci.chat.ActionProposal.status:type_name -> loci.chat.ProposalStatus
-	102, // 130: loci.chat.ActionProposal.created_at:type_name -> google.protobuf.Timestamp
-	65,  // 131: loci.chat.ProposeTripChangeRequest.action:type_name -> loci.chat.TripAction
-	81,  // 132: loci.chat.ListTripProposalsResponse.proposals:type_name -> loci.chat.ActionProposal
-	81,  // 133: loci.chat.ActionProposalPayload.proposal:type_name -> loci.chat.ActionProposal
-	114, // 134: loci.chat.ApplyTripActionResponse.trip:type_name -> loci.trip.TripDraft
-	14,  // 135: loci.chat.ApplyTripActionResponse.confirmation:type_name -> loci.chat.ConversationMessage
-	102, // 136: loci.chat.WatchProposal.first_run_at:type_name -> google.protobuf.Timestamp
-	102, // 137: loci.chat.Watch.next_run_at:type_name -> google.protobuf.Timestamp
-	102, // 138: loci.chat.Watch.last_run_at:type_name -> google.protobuf.Timestamp
-	102, // 139: loci.chat.Watch.created_at:type_name -> google.protobuf.Timestamp
-	91,  // 140: loci.chat.ProposeWatchResponse.proposal:type_name -> loci.chat.WatchProposal
-	91,  // 141: loci.chat.CreateWatchRequest.proposal:type_name -> loci.chat.WatchProposal
-	92,  // 142: loci.chat.CreateWatchResponse.watch:type_name -> loci.chat.Watch
-	14,  // 143: loci.chat.CreateWatchResponse.confirmation:type_name -> loci.chat.ConversationMessage
-	92,  // 144: loci.chat.ListWatchesResponse.watches:type_name -> loci.chat.Watch
-	47,  // 145: loci.chat.ChatService.StartChat:input_type -> loci.chat.StartChatRequest
-	48,  // 146: loci.chat.ChatService.ContinueChat:input_type -> loci.chat.ContinueChatRequest
-	49,  // 147: loci.chat.ChatService.GetChatSession:input_type -> loci.chat.GetChatSessionRequest
-	53,  // 148: loci.chat.ChatService.GetChatSessions:input_type -> loci.chat.GetChatSessionsRequest
-	57,  // 149: loci.chat.ChatService.GetRecentInteractions:input_type -> loci.chat.GetRecentInteractionsRequest
-	51,  // 150: loci.chat.ChatService.GetSessionPOIs:input_type -> loci.chat.GetSessionPOIsRequest
-	49,  // 151: loci.chat.ChatService.EndSession:input_type -> loci.chat.GetChatSessionRequest
-	59,  // 152: loci.chat.ChatService.BookmarkPOI:input_type -> loci.chat.BookmarkRequest
-	59,  // 153: loci.chat.ChatService.BookmarkItinerary:input_type -> loci.chat.BookmarkRequest
-	59,  // 154: loci.chat.ChatService.RemoveBookmark:input_type -> loci.chat.BookmarkRequest
-	25,  // 155: loci.chat.ChatService.StreamChat:input_type -> loci.chat.ChatRequest
-	62,  // 156: loci.chat.ChatService.GetRunStatus:input_type -> loci.chat.GetRunStatusRequest
-	87,  // 157: loci.chat.ChatService.ApplyTripAction:input_type -> loci.chat.ApplyTripActionRequest
-	89,  // 158: loci.chat.ChatService.DismissTripAction:input_type -> loci.chat.DismissTripActionRequest
-	82,  // 159: loci.chat.ChatService.ProposeTripChange:input_type -> loci.chat.ProposeTripChangeRequest
-	83,  // 160: loci.chat.ChatService.ListTripProposals:input_type -> loci.chat.ListTripProposalsRequest
-	85,  // 161: loci.chat.ChatService.ReactToTripProposal:input_type -> loci.chat.ReactToTripProposalRequest
-	93,  // 162: loci.chat.WatchService.ProposeWatch:input_type -> loci.chat.ProposeWatchRequest
-	95,  // 163: loci.chat.WatchService.CreateWatch:input_type -> loci.chat.CreateWatchRequest
-	97,  // 164: loci.chat.WatchService.ListWatches:input_type -> loci.chat.ListWatchesRequest
-	99,  // 165: loci.chat.WatchService.DeleteWatch:input_type -> loci.chat.DeleteWatchRequest
-	26,  // 166: loci.chat.ChatService.StartChat:output_type -> loci.chat.ChatResponse
-	26,  // 167: loci.chat.ChatService.ContinueChat:output_type -> loci.chat.ChatResponse
-	50,  // 168: loci.chat.ChatService.GetChatSession:output_type -> loci.chat.GetChatSessionResponse
-	54,  // 169: loci.chat.ChatService.GetChatSessions:output_type -> loci.chat.GetChatSessionsResponse
-	58,  // 170: loci.chat.ChatService.GetRecentInteractions:output_type -> loci.chat.GetRecentInteractionsResponse
-	52,  // 171: loci.chat.ChatService.GetSessionPOIs:output_type -> loci.chat.GetSessionPOIsResponse
-	121, // 172: loci.chat.ChatService.EndSession:output_type -> loci.common.Response
-	60,  // 173: loci.chat.ChatService.BookmarkPOI:output_type -> loci.chat.BookmarkResponse
-	60,  // 174: loci.chat.ChatService.BookmarkItinerary:output_type -> loci.chat.BookmarkResponse
-	60,  // 175: loci.chat.ChatService.RemoveBookmark:output_type -> loci.chat.BookmarkResponse
-	44,  // 176: loci.chat.ChatService.StreamChat:output_type -> loci.chat.StreamEvent
-	64,  // 177: loci.chat.ChatService.GetRunStatus:output_type -> loci.chat.GetRunStatusResponse
-	88,  // 178: loci.chat.ChatService.ApplyTripAction:output_type -> loci.chat.ApplyTripActionResponse
-	90,  // 179: loci.chat.ChatService.DismissTripAction:output_type -> loci.chat.DismissTripActionResponse
-	81,  // 180: loci.chat.ChatService.ProposeTripChange:output_type -> loci.chat.ActionProposal
-	84,  // 181: loci.chat.ChatService.ListTripProposals:output_type -> loci.chat.ListTripProposalsResponse
-	81,  // 182: loci.chat.ChatService.ReactToTripProposal:output_type -> loci.chat.ActionProposal
-	94,  // 183: loci.chat.WatchService.ProposeWatch:output_type -> loci.chat.ProposeWatchResponse
-	96,  // 184: loci.chat.WatchService.CreateWatch:output_type -> loci.chat.CreateWatchResponse
-	98,  // 185: loci.chat.WatchService.ListWatches:output_type -> loci.chat.ListWatchesResponse
-	100, // 186: loci.chat.WatchService.DeleteWatch:output_type -> loci.chat.DeleteWatchResponse
-	166, // [166:187] is the sub-list for method output_type
-	145, // [145:166] is the sub-list for method input_type
-	145, // [145:145] is the sub-list for extension type_name
-	145, // [145:145] is the sub-list for extension extendee
-	0,   // [0:145] is the sub-list for field type_name
+	77,  // 102: loci.chat.TripAction.set_dates:type_name -> loci.chat.SetDatesAction
+	78,  // 103: loci.chat.TripAction.search_hotels:type_name -> loci.chat.SearchHotelsAction
+	79,  // 104: loci.chat.TripAction.regenerate_days:type_name -> loci.chat.RegenerateDaysAction
+	80,  // 105: loci.chat.TripAction.search_flights:type_name -> loci.chat.SearchFlightsAction
+	73,  // 106: loci.chat.TripAction.add_stop:type_name -> loci.chat.AddStopAction
+	74,  // 107: loci.chat.TripAction.remove_stop:type_name -> loci.chat.RemoveStopAction
+	75,  // 108: loci.chat.TripAction.replace_stop:type_name -> loci.chat.ReplaceStopAction
+	76,  // 109: loci.chat.TripAction.move_stop:type_name -> loci.chat.MoveStopAction
+	72,  // 110: loci.chat.TripAction.choose_stay:type_name -> loci.chat.ChooseStayAction
+	67,  // 111: loci.chat.TripAction.replace_plan:type_name -> loci.chat.ReplacePlanAction
+	66,  // 112: loci.chat.TripAction.fix_day:type_name -> loci.chat.FixDayAction
+	115, // 113: loci.chat.FixDayAction.reason:type_name -> loci.trip.FixReason
+	116, // 114: loci.chat.TripEditPayload.trip:type_name -> loci.trip.TripDraft
+	69,  // 115: loci.chat.TripEditPayload.unresolved:type_name -> loci.chat.UnresolvedPlace
+	117, // 116: loci.chat.TripEditPayload.changes:type_name -> loci.trip.FixChange
+	118, // 117: loci.chat.TripEditPayload.finish:type_name -> loci.trip.DayFinish
+	71,  // 118: loci.chat.TripPickPayload.candidates:type_name -> loci.chat.TripCandidate
+	103, // 119: loci.chat.TripCandidate.saved_at:type_name -> google.protobuf.Timestamp
+	103, // 120: loci.chat.TripCandidate.updated_at:type_name -> google.protobuf.Timestamp
+	119, // 121: loci.chat.AddStopAction.stop:type_name -> loci.trip.TripStop
+	119, // 122: loci.chat.ReplaceStopAction.replacement:type_name -> loci.trip.TripStop
+	120, // 123: loci.chat.SearchFlightsAction.origin:type_name -> loci.trip.FlightPlace
+	120, // 124: loci.chat.SearchFlightsAction.destination:type_name -> loci.trip.FlightPlace
+	121, // 125: loci.chat.SearchFlightsAction.cabin:type_name -> loci.trip.FlightCabin
+	122, // 126: loci.chat.ActionOption.stay:type_name -> loci.trip.TripStay
+	123, // 127: loci.chat.ActionOption.flight:type_name -> loci.trip.TripFlight
+	65,  // 128: loci.chat.ActionProposal.action:type_name -> loci.chat.TripAction
+	81,  // 129: loci.chat.ActionProposal.options:type_name -> loci.chat.ActionOption
+	103, // 130: loci.chat.ActionProposal.expires_at:type_name -> google.protobuf.Timestamp
+	124, // 131: loci.chat.ActionProposal.proposer:type_name -> loci.social.PublicUser
+	11,  // 132: loci.chat.ActionProposal.source:type_name -> loci.chat.ProposalSource
+	12,  // 133: loci.chat.ActionProposal.status:type_name -> loci.chat.ProposalStatus
+	103, // 134: loci.chat.ActionProposal.created_at:type_name -> google.protobuf.Timestamp
+	65,  // 135: loci.chat.ProposeTripChangeRequest.action:type_name -> loci.chat.TripAction
+	82,  // 136: loci.chat.ListTripProposalsResponse.proposals:type_name -> loci.chat.ActionProposal
+	82,  // 137: loci.chat.ActionProposalPayload.proposal:type_name -> loci.chat.ActionProposal
+	116, // 138: loci.chat.ApplyTripActionResponse.trip:type_name -> loci.trip.TripDraft
+	14,  // 139: loci.chat.ApplyTripActionResponse.confirmation:type_name -> loci.chat.ConversationMessage
+	103, // 140: loci.chat.WatchProposal.first_run_at:type_name -> google.protobuf.Timestamp
+	103, // 141: loci.chat.Watch.next_run_at:type_name -> google.protobuf.Timestamp
+	103, // 142: loci.chat.Watch.last_run_at:type_name -> google.protobuf.Timestamp
+	103, // 143: loci.chat.Watch.created_at:type_name -> google.protobuf.Timestamp
+	92,  // 144: loci.chat.ProposeWatchResponse.proposal:type_name -> loci.chat.WatchProposal
+	92,  // 145: loci.chat.CreateWatchRequest.proposal:type_name -> loci.chat.WatchProposal
+	93,  // 146: loci.chat.CreateWatchResponse.watch:type_name -> loci.chat.Watch
+	14,  // 147: loci.chat.CreateWatchResponse.confirmation:type_name -> loci.chat.ConversationMessage
+	93,  // 148: loci.chat.ListWatchesResponse.watches:type_name -> loci.chat.Watch
+	47,  // 149: loci.chat.ChatService.StartChat:input_type -> loci.chat.StartChatRequest
+	48,  // 150: loci.chat.ChatService.ContinueChat:input_type -> loci.chat.ContinueChatRequest
+	49,  // 151: loci.chat.ChatService.GetChatSession:input_type -> loci.chat.GetChatSessionRequest
+	53,  // 152: loci.chat.ChatService.GetChatSessions:input_type -> loci.chat.GetChatSessionsRequest
+	57,  // 153: loci.chat.ChatService.GetRecentInteractions:input_type -> loci.chat.GetRecentInteractionsRequest
+	51,  // 154: loci.chat.ChatService.GetSessionPOIs:input_type -> loci.chat.GetSessionPOIsRequest
+	49,  // 155: loci.chat.ChatService.EndSession:input_type -> loci.chat.GetChatSessionRequest
+	59,  // 156: loci.chat.ChatService.BookmarkPOI:input_type -> loci.chat.BookmarkRequest
+	59,  // 157: loci.chat.ChatService.BookmarkItinerary:input_type -> loci.chat.BookmarkRequest
+	59,  // 158: loci.chat.ChatService.RemoveBookmark:input_type -> loci.chat.BookmarkRequest
+	25,  // 159: loci.chat.ChatService.StreamChat:input_type -> loci.chat.ChatRequest
+	62,  // 160: loci.chat.ChatService.GetRunStatus:input_type -> loci.chat.GetRunStatusRequest
+	88,  // 161: loci.chat.ChatService.ApplyTripAction:input_type -> loci.chat.ApplyTripActionRequest
+	90,  // 162: loci.chat.ChatService.DismissTripAction:input_type -> loci.chat.DismissTripActionRequest
+	83,  // 163: loci.chat.ChatService.ProposeTripChange:input_type -> loci.chat.ProposeTripChangeRequest
+	84,  // 164: loci.chat.ChatService.ListTripProposals:input_type -> loci.chat.ListTripProposalsRequest
+	86,  // 165: loci.chat.ChatService.ReactToTripProposal:input_type -> loci.chat.ReactToTripProposalRequest
+	94,  // 166: loci.chat.WatchService.ProposeWatch:input_type -> loci.chat.ProposeWatchRequest
+	96,  // 167: loci.chat.WatchService.CreateWatch:input_type -> loci.chat.CreateWatchRequest
+	98,  // 168: loci.chat.WatchService.ListWatches:input_type -> loci.chat.ListWatchesRequest
+	100, // 169: loci.chat.WatchService.DeleteWatch:input_type -> loci.chat.DeleteWatchRequest
+	26,  // 170: loci.chat.ChatService.StartChat:output_type -> loci.chat.ChatResponse
+	26,  // 171: loci.chat.ChatService.ContinueChat:output_type -> loci.chat.ChatResponse
+	50,  // 172: loci.chat.ChatService.GetChatSession:output_type -> loci.chat.GetChatSessionResponse
+	54,  // 173: loci.chat.ChatService.GetChatSessions:output_type -> loci.chat.GetChatSessionsResponse
+	58,  // 174: loci.chat.ChatService.GetRecentInteractions:output_type -> loci.chat.GetRecentInteractionsResponse
+	52,  // 175: loci.chat.ChatService.GetSessionPOIs:output_type -> loci.chat.GetSessionPOIsResponse
+	125, // 176: loci.chat.ChatService.EndSession:output_type -> loci.common.Response
+	60,  // 177: loci.chat.ChatService.BookmarkPOI:output_type -> loci.chat.BookmarkResponse
+	60,  // 178: loci.chat.ChatService.BookmarkItinerary:output_type -> loci.chat.BookmarkResponse
+	60,  // 179: loci.chat.ChatService.RemoveBookmark:output_type -> loci.chat.BookmarkResponse
+	44,  // 180: loci.chat.ChatService.StreamChat:output_type -> loci.chat.StreamEvent
+	64,  // 181: loci.chat.ChatService.GetRunStatus:output_type -> loci.chat.GetRunStatusResponse
+	89,  // 182: loci.chat.ChatService.ApplyTripAction:output_type -> loci.chat.ApplyTripActionResponse
+	91,  // 183: loci.chat.ChatService.DismissTripAction:output_type -> loci.chat.DismissTripActionResponse
+	82,  // 184: loci.chat.ChatService.ProposeTripChange:output_type -> loci.chat.ActionProposal
+	85,  // 185: loci.chat.ChatService.ListTripProposals:output_type -> loci.chat.ListTripProposalsResponse
+	82,  // 186: loci.chat.ChatService.ReactToTripProposal:output_type -> loci.chat.ActionProposal
+	95,  // 187: loci.chat.WatchService.ProposeWatch:output_type -> loci.chat.ProposeWatchResponse
+	97,  // 188: loci.chat.WatchService.CreateWatch:output_type -> loci.chat.CreateWatchResponse
+	99,  // 189: loci.chat.WatchService.ListWatches:output_type -> loci.chat.ListWatchesResponse
+	101, // 190: loci.chat.WatchService.DeleteWatch:output_type -> loci.chat.DeleteWatchResponse
+	170, // [170:191] is the sub-list for method output_type
+	149, // [149:170] is the sub-list for method input_type
+	149, // [149:149] is the sub-list for extension type_name
+	149, // [149:149] is the sub-list for extension extendee
+	0,   // [0:149] is the sub-list for field type_name
 }
 
 func init() { file_loci_chat_chat_proto_init() }
@@ -8759,20 +8872,22 @@ func file_loci_chat_chat_proto_init() {
 		(*TripAction_MoveStop)(nil),
 		(*TripAction_ChooseStay)(nil),
 		(*TripAction_ReplacePlan)(nil),
+		(*TripAction_FixDay)(nil),
 	}
-	file_loci_chat_chat_proto_msgTypes[66].OneofWrappers = []any{}
-	file_loci_chat_chat_proto_msgTypes[67].OneofWrappers = []any{
+	file_loci_chat_chat_proto_msgTypes[55].OneofWrappers = []any{}
+	file_loci_chat_chat_proto_msgTypes[67].OneofWrappers = []any{}
+	file_loci_chat_chat_proto_msgTypes[68].OneofWrappers = []any{
 		(*ActionOption_Stay)(nil),
 		(*ActionOption_Flight)(nil),
 	}
-	file_loci_chat_chat_proto_msgTypes[74].OneofWrappers = []any{}
+	file_loci_chat_chat_proto_msgTypes[75].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_loci_chat_chat_proto_rawDesc), len(file_loci_chat_chat_proto_rawDesc)),
 			NumEnums:      13,
-			NumMessages:   89,
+			NumMessages:   90,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

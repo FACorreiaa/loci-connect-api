@@ -134,7 +134,8 @@ type editCall struct {
 
 // EditStops applies ops to a copy of the trip's days, minting a new id for
 // every stop it adds or swaps in, as the repository does on save: an id the
-// caller put on an op's stop never comes back.
+// caller put on an op's stop never comes back. A skip or retime of a stop
+// that is not open is refused, as the real one does.
 func (f *fakePlans) EditStops(_ context.Context, _, _ uuid.UUID, base int64, meta trip.EditMeta, ops []trip.StopOp) (*trip.Trip, error) {
 	f.edits = append(f.edits, editCall{base: base, meta: meta, ops: ops})
 	if f.fail != nil {
@@ -181,6 +182,10 @@ func (f *fakePlans) EditStops(_ context.Context, _, _ uuid.UUID, base int64, met
 			if di < 0 {
 				return nil, trip.ErrStopNotFound
 			}
+			// As stop_edits.go: a fix never replaces or moves a marked stop.
+			if op.Kind != trip.StopRemove && meta.Source == trip.FixSource && !days[di].Stops[si].Open() {
+				return nil, trip.ErrStopNotOpen
+			}
 			switch op.Kind {
 			case trip.StopReplace:
 				st := op.Stop
@@ -196,6 +201,32 @@ func (f *fakePlans) EditStops(_ context.Context, _, _ uuid.UUID, base int64, met
 					}
 					days[to].Stops = append(days[to].Stops, moved)
 				}
+			}
+		case trip.StopSkip, trip.StopRetime:
+			// As stop_edits.go: a stop already marked is refused, so a
+			// fix that meets a tick plans again.
+			di, si := stopAt(op.StopID)
+			if di < 0 {
+				return nil, trip.ErrStopNotFound
+			}
+			st := &days[di].Stops[si]
+			if !st.Open() {
+				return nil, trip.ErrStopNotOpen
+			}
+			if op.Kind == trip.StopSkip {
+				if meta.Source != trip.FixSource {
+					return nil, trip.ErrInvalidEdit
+				}
+				st.Status = trip.StopStatusSkipped
+				continue
+			}
+			if op.Start != nil {
+				v := *op.Start
+				st.StartMinute = &v
+			}
+			if op.Duration != nil {
+				v := *op.Duration
+				st.DurationMinutes = &v
 			}
 		}
 	}

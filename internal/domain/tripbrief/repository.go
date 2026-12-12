@@ -118,7 +118,8 @@ func (r *Repository) MorningPrecip(ctx context.Context, userID uuid.UUID, localD
 }
 
 // Stops are a day's stops in order, with their place's stored opening hours
-// when the stop names a known place.
+// when the stop names a known place. Stops marked DONE or SKIPPED are left
+// out: a brief talks about what is still ahead.
 func (r *Repository) Stops(ctx context.Context, dayID uuid.UUID) ([]Stop, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT s.id, s.name, s.start_minute, COALESCE(p.opening_hours::text, '')
@@ -126,7 +127,8 @@ func (r *Repository) Stops(ctx context.Context, dayID uuid.UUID) ([]Stop, error)
 		LEFT JOIN points_of_interest p ON p.id = CASE
 			WHEN s.poi_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 			THEN s.poi_id::uuid END
-		WHERE s.day_id = $1
+		LEFT JOIN trip_stop_marks m ON m.stop_id = s.id
+		WHERE s.day_id = $1 AND m.stop_id IS NULL
 		ORDER BY s.order_index`, dayID)
 	if err != nil {
 		return nil, fmt.Errorf("day stops: %w", err)

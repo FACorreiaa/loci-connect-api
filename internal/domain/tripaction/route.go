@@ -25,6 +25,9 @@ const (
 	RouteSearch RouteKind = iota
 	RouteEdit
 	RoutePick
+	// RouteFix is a "Fix my day" asked for in words (FixPhrase) on the
+	// caller's own trip with a day today: chat answers it with FixTurn.
+	RouteFix
 )
 
 type RouteInput struct {
@@ -35,9 +38,10 @@ type RouteInput struct {
 
 type Route struct {
 	Kind        RouteKind
-	TripID      uuid.UUID          // RouteEdit
+	TripID      uuid.UUID          // RouteEdit, RouteFix
 	Candidates  []trip.TripSummary // RoutePick, at most maxPickCandidates
 	FromSession bool               // the target is the session's own trip
+	Reason      trip.FixReason     // RouteFix
 }
 
 const (
@@ -147,7 +151,14 @@ func buildRef(gap, after []string) tripRef {
 
 // Route decides, without a model, whether a chat message edits one of the
 // user's trips, needs the user to say which, or is a search.
+//
+// With "Fix my day" on, a fix phrase (FixPhrase) is matched first, before
+// the edit verbs ("drop one" is a fix) and before a bound turn's shortcut:
+// see routeFix. With it off the phrase table is never consulted.
 func (s *Service) Route(ctx context.Context, in RouteInput) (Route, error) {
+	if r, ok := s.routeFix(ctx, in); ok {
+		return r, nil
+	}
 	if in.TripID != uuid.Nil {
 		return Route{Kind: RouteEdit, TripID: in.TripID}, nil
 	}

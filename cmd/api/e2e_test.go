@@ -23,6 +23,8 @@ import (
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
 	recommendationpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation/recommendationconnect"
+	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip/tripconnect"
 	userpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/user"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/user/userconnect"
 	"github.com/google/uuid"
@@ -32,6 +34,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/preference"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	"github.com/FACorreiaa/loci-connect-api/internal/testsupport"
 	"github.com/FACorreiaa/loci-connect-api/pkg/config"
@@ -509,4 +512,104 @@ func TestEditEngineIsWired(t *testing.T) {
 			`SELECT COUNT(*) FROM trip_edit_requests WHERE user_id = $1 AND request_id = 'wired-1' AND finished_at IS NOT NULL`, userID).Scan(&logged))
 		assert.Equal(t, 1, logged, "the turn is in the edit log, so a re-send replays")
 	})
+}
+
+// TestFixMyDayIsWired proves "Fix my day" is attached in the fully built
+// server once FIX_MY_DAY_ENABLED is on: FixDay on a day that is not today
+// answers InvalidArgument from the fixer, where an unattached handler or a
+// fixer with the flag off answers Unimplemented; a typed fix is routed to
+// the trip with a day today, which only the fix store can find; and over
+// StreamChat that fix is answered as a trip_edit, which only the chat's
+// fixer (SetTripFixer) can do. The trips' city has its zone stored (UTC, as
+// the dates are), so no forecast is asked: without a zone, stored or from
+// the forecast, a fix never guesses one (R-F2).
+func TestFixMyDayIsWired(t *testing.T) {
+	keepLocal(t)
+	modelCalls := geminiStub(t)
+	t.Setenv("FIX_MY_DAY_ENABLED", "true")
+	t.Setenv("TRIP_EDIT_ROUTING_ENABLED", "true")
+	baseURL, deps, cleanup := bootServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	authClient := authconnect.NewAuthServiceClient(httpClient, baseURL)
+	tripClient := tripconnect.NewTripServiceClient(httpClient, baseURL)
+	chatClient := chatconnect.NewChatServiceClient(httpClient, baseURL)
+
+	email := fmt.Sprintf("fix-wired-%s@example.com", uuid.NewString())
+	const password = "Sup3rStr0ngP@ss!"
+	_, err := authClient.Register(ctx, connect.NewRequest(&authpb.RegisterRequest{
+		Email: email, Username: "fixwired" + uuid.NewString()[:8], Password: password,
+	}))
+	require.NoError(t, err)
+	login, err := authClient.Login(ctx, connect.NewRequest(&authpb.LoginRequest{Email: email, Password: password}))
+	require.NoError(t, err)
+	userID, err := uuid.Parse(login.Msg.GetUserId())
+	require.NoError(t, err)
+
+	cityID := uuid.New()
+	_, err = deps.DB.Pool.Exec(ctx,
+		`INSERT INTO cities (id, name, country, timezone) VALUES ($1, 'Fix Wired City', 'PT', 'UTC')`, cityID)
+	require.NoError(t, err)
+
+	// One day, a month from now: never today anywhere.
+	var tripID, dayID uuid.UUID
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trips (user_id, city_id, city_name, title, constraints, version) VALUES ($1, $2, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
+		userID, cityID).Scan(&tripID))
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trip_days (trip_id, day_number, date) VALUES ($1, 1, now() + interval '30 days') RETURNING id`,
+		tripID).Scan(&dayID))
+
+	req := connect.NewRequest(&tripv1.FixDayRequest{
+		TripId: tripID.String(), DayId: dayID.String(), Reason: tripv1.FixReason_FIX_REASON_CUT_ONE,
+	})
+	req.Header().Set("Authorization", "Bearer "+login.Msg.GetAccessToken())
+	_, err = tripClient.FixDay(ctx, req)
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "%v", err)
+
+	// The fix store: a typed fix finds the trip with a day today through it
+	// (routeFix answers nothing without one).
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	var todayTrip, todayDay, lastStop uuid.UUID
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trips (user_id, city_id, city_name, title, constraints, version) VALUES ($1, $2, 'Lisbon', 'Lisbon', '{}', 1) RETURNING id`,
+		userID, cityID).Scan(&todayTrip))
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trip_days (trip_id, day_number, date) VALUES ($1, 1, $2) RETURNING id`, todayTrip, today).Scan(&todayDay))
+	_, err = deps.DB.Pool.Exec(ctx, `INSERT INTO trip_stops (day_id, order_index, name) VALUES ($1, 0, 'Alfama')`, todayDay)
+	require.NoError(t, err)
+	require.NoError(t, deps.DB.Pool.QueryRow(ctx,
+		`INSERT INTO trip_stops (day_id, order_index, name) VALUES ($1, 1, 'LX Factory') RETURNING id`, todayDay).Scan(&lastStop))
+	require.NotNil(t, deps.tripActions)
+	route, err := deps.tripActions.Route(ctx, tripaction.RouteInput{UserID: userID, Message: "too much today, drop one"})
+	require.NoError(t, err)
+	require.Equal(t, tripaction.Route{Kind: tripaction.RouteFix, TripID: todayTrip, Reason: trip.FixCutOne}, route)
+
+	// The chat's fixer: the same message, typed by a client that renders
+	// trip_edit, is the fix (TRIP_EDIT_ROUTING_ENABLED routes it).
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	chatReq := connect.NewRequest(&chatv1.ChatRequest{
+		Message: "too much today, drop one", CityName: proto.String("Lisbon"),
+		Capabilities: []chatv1.ClientCapability{chatv1.ClientCapability_CLIENT_CAPABILITY_TRIP_EDIT},
+	})
+	chatReq.Header().Set("Authorization", "Bearer "+login.Msg.GetAccessToken())
+	stream, err := chatClient.StreamChat(callCtx, chatReq)
+	require.NoError(t, err)
+	var events []*chatv1.StreamEvent
+	for stream.Receive() {
+		events = append(events, proto.Clone(stream.Msg()).(*chatv1.StreamEvent))
+	}
+	require.NoError(t, stream.Err())
+	require.NoError(t, stream.Close())
+	require.NotEmpty(t, events)
+	edit := events[0]
+	require.Equal(t, chatv1.StreamEventType_STREAM_EVENT_TYPE_TRIP_EDIT, edit.GetEventType(), "the fix answers first")
+	require.Equal(t, todayTrip.String(), edit.GetTripEdit().GetTripId())
+	require.Equal(t, []string{lastStop.String()}, edit.GetTripEdit().GetChangedStopIds(), "the last stop is skipped")
+	require.Equal(t, chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE, events[len(events)-1].GetEventType())
+	require.Zero(t, modelCalls.Load(), "no model, no search")
 }

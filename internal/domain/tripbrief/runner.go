@@ -64,6 +64,7 @@ type Runner struct {
 	logger   *slog.Logger
 	interval time.Duration
 	batch    int
+	fixLinks bool
 	now      func() time.Time
 }
 
@@ -76,6 +77,12 @@ func NewRunner(s store, weather localcontext.WeatherAdapter, alerts AlertSource,
 		store: s, weather: weather, alerts: alerts, sender: sender, locker: locker, logger: logger,
 		interval: DefaultTick, batch: defaultBatch, now: time.Now,
 	}
+}
+
+// WithFixLinks makes the briefs deep-link into Fix my day chips. Off by default.
+func (r *Runner) WithFixLinks(on bool) *Runner {
+	r.fixLinks = on
+	return r
 }
 
 // Run ticks until ctx is cancelled. It returns nil on cancellation.
@@ -134,7 +141,7 @@ func (r *Runner) mornings(ctx context.Context, now time.Time, forecasts map[[2]f
 			start := c.LocalDate
 			alerts = r.alerts.Gather(ctx, *c.Lat, *c.Lon, start, start.AddDate(0, 0, 1))
 		}
-		b, ok := BuildMorning(c, stops, wx, alerts)
+		b, ok := BuildMorning(c, stops, wx, alerts, r.fixLinks)
 		if !ok {
 			continue
 		}
@@ -166,7 +173,7 @@ func (r *Runner) weatherTurns(ctx context.Context, now time.Time, forecasts map[
 		if wx == nil {
 			continue
 		}
-		b, ok := BuildWeatherTurn(c, morning, float32(wx.PrecipProb))
+		b, ok := BuildWeatherTurn(c, morning, float32(wx.PrecipProb), r.fixLinks)
 		if !ok {
 			continue // still dry: look again next tick
 		}
