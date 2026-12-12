@@ -4,6 +4,8 @@ linters:
     - govet
     - staticcheck
     - revive
+    - depguard
+    - forbidigo
   exclusions:
     generated: lax
     presets:
@@ -50,6 +52,21 @@ linters:
       - examples$
 
   settings:
+    # The runtime sizes GOMAXPROCS from the container's CPU limit and keeps it
+    # current. depguard and forbidigo stop code from switching that off.
+    depguard:
+      rules:
+        runtime-owns-gomaxprocs:
+          list-mode: lax
+          deny:
+            - pkg: go.uber.org/automaxprocs
+              desc: the runtime reads the container CPU limit itself since Go 1.25; this turns its updates off
+    forbidigo:
+      forbid:
+        # forbidigo sees the function, not its arguments, so the one call that
+        # only reads the value, GOMAXPROCS(0), carries a nolint.
+        - pattern: ^runtime\.GOMAXPROCS$
+          msg: setting GOMAXPROCS turns off the runtime's container-aware updates
     revive:
       rules:
         # unused-parameter is off. It fires on interface implementations and
