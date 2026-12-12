@@ -2,6 +2,7 @@ package recents
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"testing"
@@ -434,5 +435,23 @@ func TestGetUserRecentInteractions(t *testing.T) {
 
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet expectations: %v", err)
+	}
+}
+
+// The handler passes no filter unless the caller groups by city, and frequent
+// places never has one.
+func TestGetUserRecentInteractions_NoFilter(t *testing.T) {
+	mock, err := pgxmock.NewPool()
+	if err != nil {
+		t.Fatalf("pgxmock: %v", err)
+	}
+	defer mock.Close()
+	boom := errors.New("stop after the first query")
+	mock.ExpectQuery(`ORDER BY last_activity DESC`).
+		WithArgs(pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).WillReturnError(boom)
+
+	_, err = NewRepository(mock, slog.Default()).GetUserRecentInteractions(context.Background(), uuid.New(), 1, 10, nil)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the query's error", err)
 	}
 }
