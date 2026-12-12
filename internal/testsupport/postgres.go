@@ -56,18 +56,20 @@ func image() string {
 }
 
 var (
-	startOnce  sync.Once
-	sharedPool *pgxpool.Pool
-	sharedDSN  string
-	sharedHost string
-	sharedPort int
-	startErr   error
+	startOnce       sync.Once
+	sharedPool      *pgxpool.Pool
+	sharedContainer testcontainers.Container
+	sharedDSN       string
+	sharedHost      string
+	sharedPort      int
+	startErr        error
 )
 
 // StartPostgres returns a connection pool to a shared, migrated Postgres
 // container. The container is built and started once per test process (the
 // PostGIS/pgvector image is expensive to build); subsequent calls
-// reuse it. The container is reaped automatically by Ryuk when the process
+// reuse it. Main closes the pool and stops the container after the tests; in a
+// binary that does not use Main, Ryuk reaps the container when the process
 // exits.
 func StartPostgres(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
@@ -102,6 +104,23 @@ func HostPort(t *testing.T) (string, int) {
 	return sharedHost, sharedPort
 }
 
+// closeShared closes the shared pool and stops the container, if this process
+// started them. It never starts one. The pool's health-check goroutine and the
+// container's connection to Ryuk both end here, which is what lets Main check
+// for leaked goroutines afterwards. Call it only once every test has finished.
+func closeShared() {
+	if sharedPool != nil {
+		sharedPool.Close()
+		sharedPool = nil
+	}
+	if sharedContainer != nil {
+		if err := testcontainers.TerminateContainer(sharedContainer); err != nil {
+			log.Printf("testsupport: failed to stop postgres container: %v", err)
+		}
+		sharedContainer = nil
+	}
+}
+
 func startContainer() (*pgxpool.Pool, string, error) {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -126,6 +145,7 @@ func startContainer() (*pgxpool.Pool, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("start container: %w", err)
 	}
+	sharedContainer = container
 
 	host, err := container.Host(ctx)
 	if err != nil {

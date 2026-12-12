@@ -4,10 +4,10 @@ package poi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"testing"
 
 	cityrepo "github.com/FACorreiaa/loci-connect-api/internal/domain/city"
@@ -32,39 +32,56 @@ func (stubDiscover) TrackSearch(_ context.Context, _ uuid.UUID, _, _, _ string, 
 	return nil
 }
 
+// offlineEmbedder stands in for the embedding provider, which these tests must
+// never reach. Every call fails, as a real client with a dummy key would, so
+// the semantic search lane errors and background embedding logs and moves on.
+type offlineEmbedder struct{}
+
+var errNoEmbeddings = errors.New("no embedding provider in tests")
+
+func (offlineEmbedder) GenerateQueryEmbedding(context.Context, string) ([]float32, error) {
+	return nil, errNoEmbeddings
+}
+
+func (offlineEmbedder) GeneratePOIEmbedding(context.Context, string, string, string) ([]float32, error) {
+	return nil, errNoEmbeddings
+}
+
+func (offlineEmbedder) GenerateCityEmbedding(context.Context, string, string, string) ([]float32, error) {
+	return nil, errNoEmbeddings
+}
+
+func (offlineEmbedder) GenerateUserPreferenceEmbedding(context.Context, []string, map[string]string) ([]float32, error) {
+	return nil, errNoEmbeddings
+}
+
+func (offlineEmbedder) BatchGenerateEmbeddings(context.Context, []string) ([][]float32, error) {
+	return nil, errNoEmbeddings
+}
+
+func (offlineEmbedder) Close() {}
+
 func TestMain(m *testing.M) {
 	testDB = testsupport.MustPool()
-	// The POI service builds Gemini clients from env at construction (no network
-	// call happens until a request); provide dummy values so it constructs.
-	if os.Getenv("GEMINI_API_KEY") == "" {
-		_ = os.Setenv("GEMINI_API_KEY", "test-key")
-	}
-	if os.Getenv("GEMINI_MODEL") == "" {
-		_ = os.Setenv("GEMINI_MODEL", "gemini-1.5-flash")
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	realRepo := NewRepository(testDB, logger)
 	cityRepo := cityrepo.NewCityRepository(testDB, logger)
-	apiKey := os.Getenv("GEMINI_API_KEY")
-	if apiKey == "" {
-		apiKey = "test-key"
-	}
-	model := os.Getenv("GEMINI_MODEL")
-	if model == "" {
-		model = "gemini-1.5-flash"
-	}
 	appCache, err := cachestore.New(cachestore.Config{}, logger)
 	if err != nil {
 		panic(fmt.Sprintf("failed to init test cache: %v", err))
 	}
-	testService = NewServiceImpl(realRepo, nil, cityRepo, stubDiscover{}, config.AIConfig{
+	// Nothing here may reach a provider. The key is a fixed dummy, never one
+	// from the environment, and the embedder is a stub whose query lane fails:
+	// with a nil embedder the service built a real Gemini client, and a search
+	// test then sent a request to Google.
+	testService = NewServiceImpl(realRepo, offlineEmbedder{}, cityRepo, stubDiscover{}, config.AIConfig{
 		Provider:       config.AIProviderGemini,
-		APIKey:         apiKey,
-		Model:          model,
+		APIKey:         "test-key",
+		Model:          "gemini-1.5-flash",
 		EmbeddingModel: "gemini-embedding-exp-03-07",
 		MaxRetries:     3,
 	}, nil, appCache, logger)
-	os.Exit(m.Run())
+	testsupport.Main(m, func() { _ = appCache.Close() })
 }
 
 func clearFavouritesTable(t *testing.T) {

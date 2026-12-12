@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/ratelimit"
 )
 
 // commonsEndpoint is the Wikimedia Commons API. Commons rather than a language
@@ -39,7 +40,7 @@ const commonsMinInterval = 200 * time.Millisecond
 type ImageFetcher struct {
 	httpClient *http.Client
 	endpoint   string
-	lastCall   time.Time
+	limiter    ratelimit.Limiter
 }
 
 // NewImageFetcher builds a fetcher. A nil client gets one with a timeout: this
@@ -48,7 +49,11 @@ func NewImageFetcher(client *http.Client) *ImageFetcher {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	return &ImageFetcher{httpClient: client, endpoint: commonsEndpoint}
+	return &ImageFetcher{
+		httpClient: client,
+		endpoint:   commonsEndpoint,
+		limiter:    ratelimit.New(1, ratelimit.Per(commonsMinInterval), ratelimit.WithoutSlack),
+	}
 }
 
 // WithEndpoint points the fetcher at another base URL. The test seam, matching
@@ -105,7 +110,7 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 		query += " " + city
 	}
 
-	f.pace()
+	f.limiter.Take()
 
 	params := url.Values{
 		"action":              {"query"},
@@ -187,16 +192,6 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 	}
 
 	return out, nil
-}
-
-// pace holds the minimum gap between calls to Commons.
-func (f *ImageFetcher) pace() {
-	if !f.lastCall.IsZero() {
-		if wait := commonsMinInterval - time.Since(f.lastCall); wait > 0 {
-			time.Sleep(wait)
-		}
-	}
-	f.lastCall = time.Now()
 }
 
 var htmlTagRE = regexp.MustCompile(`<[^>]*>`)
