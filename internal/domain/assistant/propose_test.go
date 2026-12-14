@@ -19,6 +19,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 	"github.com/FACorreiaa/loci-connect-api/pkg/anthropic"
+	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
 )
 
 // fakeProposer stands in for the trip action service and records what reached it.
@@ -32,6 +33,7 @@ type fakeProposer struct {
 	applyErr  error
 	current   *tripaction.Proposal
 	result    *trip.Trip
+	zones     []string
 }
 
 func (f *fakeProposer) ProposeActions(_ context.Context, _, tripID, sessionID uuid.UUID, actions []tripaction.Action) ([]tripaction.Proposal, error) {
@@ -45,10 +47,11 @@ func (f *fakeProposer) ProposeActions(_ context.Context, _, tripID, sessionID uu
 	return []tripaction.Proposal{{ID: uuid.New(), TripID: tripID, Summary: "Dates: 12 Nov – 16 Nov 2026", Action: actions[0], Status: tripaction.StatusPending}}, nil
 }
 
-func (f *fakeProposer) ApplyCurrent(_ context.Context, _, proposalID uuid.UUID, _ *int) (*trip.Trip, *locitypes.ConversationMessage, error) {
+func (f *fakeProposer) ApplyCurrentInZone(_ context.Context, _, proposalID uuid.UUID, _ *int, zone string) (*trip.Trip, *locitypes.ConversationMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, proposalID)
+	f.zones = append(f.zones, zone)
 	if f.applyErr != nil {
 		return nil, nil, f.applyErr
 	}
@@ -467,6 +470,27 @@ func TestConfirmTrip_GoesThroughTheTripActionService(t *testing.T) {
 	require.Equal(t, []uuid.UUID{id}, f.proposer.applied)
 	require.Equal(t, "Trip dates set.", res.GetConfirmation())
 	require.NotNil(t, res.GetTrip())
+}
+
+// A trip card's confirm carries ConfirmActionRequest.timezone to the trip
+// action service; Confirm, with no request to read one from, carries "".
+func TestConfirmTripPassesTheZone(t *testing.T) {
+	f := newProposeFixture(t)
+	f.proposer.result = &trip.Trip{ID: f.trips.t.ID, UserID: f.user}
+
+	_, err := f.svc.ConfirmInZone(context.Background(), f.user, uuid.New(), nil, "Europe/Lisbon")
+	require.NoError(t, err)
+	_, err = f.svc.Confirm(context.Background(), f.user, uuid.New(), nil)
+	require.NoError(t, err)
+
+	h := NewHandler(f.svc, nil)
+	signedIn := context.WithValue(context.Background(), interceptors.UserIDKey, f.user.String())
+	_, err = h.ConfirmAction(signedIn, connect.NewRequest(&assistantv1.ConfirmActionRequest{
+		ProposalId: uuid.NewString(), Timezone: "Asia/Tokyo",
+	}))
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"Europe/Lisbon", "", "Asia/Tokyo"}, f.proposer.zones)
 }
 
 func TestConfirmTrip_ACoPlannerIsNotHandedTheOwnersTrip(t *testing.T) {

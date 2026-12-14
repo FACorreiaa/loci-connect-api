@@ -64,6 +64,9 @@ type askInput struct {
 	text string
 	// tripEdit: the client renders trip_edited.
 	tripEdit bool
+	// zone is the device's IANA zone (AskAssistantRequest.context.timezone),
+	// "" when none. Never stored or logged.
+	zone string
 	// fixed is set once a fix_day call reaches the fixer, so the model cannot
 	// fix the day twice in one message. Shared by every copy of the input.
 	fixed *atomic.Bool
@@ -73,6 +76,7 @@ func withAsk(ctx context.Context, req *assistantv1.AskAssistantRequest) (context
 	in := askInput{
 		text:     req.GetText(),
 		tripEdit: slices.Contains(req.GetCapabilities(), assistantv1.AssistantCapability_ASSISTANT_CAPABILITY_TRIP_EDIT),
+		zone:     req.GetContext().GetTimezone(),
 		fixed:    new(atomic.Bool),
 	}
 	return context.WithValue(ctx, askKey{}, in), in

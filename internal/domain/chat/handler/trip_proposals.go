@@ -16,7 +16,7 @@ import (
 // suggest stop edits, list them and react (tripaction.Service). Applying and
 // dismissing stay on ApplyTripAction / DismissTripAction.
 type TripProposals interface {
-	ProposeEdit(ctx context.Context, userID, tripID uuid.UUID, a tripaction.Action, baseVersion int64) (*tripaction.View, error)
+	ProposeEditInZone(ctx context.Context, userID, tripID uuid.UUID, a tripaction.Action, baseVersion int64, zone string) (*tripaction.View, error)
 	List(ctx context.Context, userID, tripID uuid.UUID, includeClosed bool) ([]tripaction.View, error)
 	React(ctx context.Context, userID, proposalID uuid.UUID, value int) (*tripaction.View, error)
 }
@@ -57,7 +57,9 @@ func (h *ChatHandler) ProposeTripChange(ctx context.Context, req *connect.Reques
 	if err != nil {
 		return nil, h.tripActionError(ctx, err)
 	}
-	v, err := h.proposals.ProposeEdit(ctx, userID, tripID, a, req.Msg.GetBaseVersion())
+	// The zone is the device's: a fix_day suggestion reads "today" in it when
+	// the trip's city has none stored.
+	v, err := h.proposals.ProposeEditInZone(ctx, userID, tripID, a, req.Msg.GetBaseVersion(), req.Msg.GetTimezone())
 	if err != nil {
 		return nil, h.tripActionError(ctx, err)
 	}

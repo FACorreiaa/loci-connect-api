@@ -13,12 +13,13 @@ import (
 )
 
 type fakeProposals struct {
-	got tripaction.Action
-	err error
+	got  tripaction.Action
+	zone string
+	err  error
 }
 
-func (f *fakeProposals) ProposeEdit(_ context.Context, _, tripID uuid.UUID, a tripaction.Action, base int64) (*tripaction.View, error) {
-	f.got = a
+func (f *fakeProposals) ProposeEditInZone(_ context.Context, _, tripID uuid.UUID, a tripaction.Action, base int64, zone string) (*tripaction.View, error) {
+	f.got, f.zone = a, zone
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -59,6 +60,25 @@ func TestProposeTripChange(t *testing.T) {
 		Action: &chatv1.TripAction{Kind: &chatv1.TripAction_RemoveStop{RemoveStop: &chatv1.RemoveStopAction{StopId: stop}}},
 	}))
 	require.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
+}
+
+// The suggestion carries the request's zone (ProposeTripChangeRequest.timezone).
+func TestProposeTripChangePassesTheZone(t *testing.T) {
+	f := &fakeProposals{}
+	h := (&ChatHandler{}).WithTripProposals(f)
+	req := func(zone string) *connect.Request[chatv1.ProposeTripChangeRequest] {
+		return connect.NewRequest(&chatv1.ProposeTripChangeRequest{
+			TripId: uuid.NewString(), BaseVersion: 5, Timezone: zone,
+			Action: &chatv1.TripAction{Kind: &chatv1.TripAction_RemoveStop{RemoveStop: &chatv1.RemoveStopAction{StopId: uuid.NewString()}}},
+		})
+	}
+	_, err := h.ProposeTripChange(signedIn(), req("Asia/Tokyo"))
+	require.NoError(t, err)
+	require.Equal(t, "Asia/Tokyo", f.zone)
+
+	_, err = h.ProposeTripChange(signedIn(), req(""))
+	require.NoError(t, err)
+	require.Empty(t, f.zone)
 }
 
 func TestListAndReactToTripProposals(t *testing.T) {

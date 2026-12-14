@@ -149,7 +149,7 @@ func (l *ServiceImpl) RouteTripTurn(cc common.ChatContext) (common.TripTurn, err
 func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error) {
 	route, err := l.tripRouter.Route(cc.Ctx, tripaction.RouteInput{
 		UserID: cc.UserID, TripID: cc.TripID, SessionID: cc.RequestedSessionID,
-		Message: cc.Message, SessionFollowUps: l.tripEdit.SessionFollowUps,
+		Message: cc.Message, SessionFollowUps: l.tripEdit.SessionFollowUps, Timezone: cc.Timezone,
 	})
 	if err != nil {
 		// Routing reads only the database and has spent nothing yet.
@@ -181,7 +181,7 @@ func (l *ServiceImpl) routedTurn(cc common.ChatContext) (common.TripTurn, error)
 	defer cancel()
 	res, err := l.tripEditor.Edit(ctx, tripaction.EditRequest{
 		UserID: cc.UserID, TripID: route.TripID, SessionID: cc.RequestedSessionID,
-		Message: cc.Message, RequestID: cc.RequestID,
+		Message: cc.Message, RequestID: cc.RequestID, Timezone: cc.Timezone,
 		// AutoApply only ever comes with EditMode. No position: a fix the
 		// extractor finds runs with none (R-F1, see fixTurn).
 		EditMode: true, AutoApply: l.tripEdit.AutoApply,
@@ -223,11 +223,12 @@ func (l *ServiceImpl) fixTurn(cc common.ChatContext, route tripaction.Route) (co
 	// No position (R-F1): chat's is read once at page load, or is a default
 	// city centre when the browser has none, so it is never a fix's. Only
 	// FixDay, which reads the device's position at the tap, carries one.
-	// ChatRequest carries no time zone: the fix uses the city's, and with
-	// none known says it cannot tell the local time (R-F2).
+	// The zone is the request's (ChatRequest.timezone), "" when none: the fix
+	// uses the city's, else this one, and with neither says it cannot tell
+	// the local time (R-F2).
 	res, err := l.tripFixer.FixTurn(ctx, trip.DayFixRequest{
 		UserID: cc.UserID, TripID: route.TripID, Reason: route.Reason,
-		Message: cc.Message, RequestID: cc.RequestID,
+		Message: cc.Message, RequestID: cc.RequestID, Timezone: cc.Timezone,
 	})
 	switch {
 	case refusal(err):

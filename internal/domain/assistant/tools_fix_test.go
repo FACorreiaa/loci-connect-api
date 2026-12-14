@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	assistantv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/assistant"
 	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
@@ -224,4 +225,25 @@ func TestFixDayToolRefusedCallDoesNotCount(t *testing.T) {
 	}
 	f.run(t, editAsk("too much today, drop one"))
 	require.Len(t, fx.reqs, 1, "the wrong reason was refused first, the right one ran")
+}
+
+// fix_day hands the fixer the ask's own zone (AskAssistantRequest.context.
+// timezone), and "" when the ask came with no context.
+func TestFixDayToolPassesTheAsksZone(t *testing.T) {
+	zoneOf := func(t *testing.T, req *assistantv1.AskAssistantRequest) string {
+		t.Helper()
+		f, fx := newFixDayFixture(t, true, true)
+		fx.res = &tripaction.EditResult{TripID: f.trips.t.ID, PriorVersion: 3, AppliedVersion: 3, Fix: true, NothingToDo: true, Summary: "Nothing needs fixing."}
+		f.fixTurns("running_late")
+		f.run(t, req)
+		fx.mu.Lock()
+		defer fx.mu.Unlock()
+		require.Len(t, fx.reqs, 1)
+		return fx.reqs[0].Timezone
+	}
+
+	withZone := editAsk("I'm running late")
+	withZone.Context = &assistantv1.ClientContext{Timezone: "Europe/Lisbon"}
+	require.Equal(t, "Europe/Lisbon", zoneOf(t, withZone))
+	require.Empty(t, zoneOf(t, editAsk("I'm running late")), "no context: no zone")
 }

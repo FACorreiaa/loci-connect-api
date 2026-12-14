@@ -17,7 +17,7 @@ import (
 
 // TripActions applies and dismisses what the agent proposed (tripaction.Service).
 type TripActions interface {
-	Apply(ctx context.Context, userID, proposalID uuid.UUID, option *int, baseVersion int64) (*trip.Trip, *locitypes.ConversationMessage, error)
+	ApplyInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, baseVersion int64, zone string) (*trip.Trip, *locitypes.ConversationMessage, error)
 	Dismiss(ctx context.Context, userID, proposalID uuid.UUID) error
 }
 
@@ -59,7 +59,9 @@ func (h *ChatHandler) ApplyTripAction(ctx context.Context, req *connect.Request[
 		v := int(req.Msg.GetOptionIndex())
 		option = &v
 	}
-	t, msg, err := h.tripActions.Apply(ctx, userID, id, option, req.Msg.GetBaseVersion())
+	// The zone is the device's: a fix card reads "today" in it when the
+	// trip's city has none stored.
+	t, msg, err := h.tripActions.ApplyInZone(ctx, userID, id, option, req.Msg.GetBaseVersion(), req.Msg.GetTimezone())
 	if err != nil {
 		return nil, h.tripActionError(ctx, err)
 	}
