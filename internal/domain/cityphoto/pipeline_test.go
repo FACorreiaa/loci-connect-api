@@ -301,3 +301,23 @@ func TestRunBatchCancelledCityIsLeftAloneEvenOnLastAttempt(t *testing.T) {
 		t.Fatalf("stats %+v none %d ready %d", stats, len(q.none), len(q.ready))
 	}
 }
+
+func TestRunBatchRequestTimeoutIsTransientNotAnAbort(t *testing.T) {
+	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 5}, {CityID: uuid.New(), Attempts: 1}}}
+	pl := newTestPipeline(q, nil, &fakePutter{}, "https://m.example.test")
+	calls := 0
+	pl.src = finderFunc{find: func() (*Candidate, error) {
+		calls++
+		if calls == 1 {
+			return nil, fmt.Errorf("x: %w", context.DeadlineExceeded)
+		}
+		return lisbon(), nil
+	}}
+	stats, err := pl.RunBatch(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats != (BatchStats{Claimed: 2, Ready: 1, None: 1}) || len(q.none) != 1 {
+		t.Fatalf("stats %+v none %d", stats, len(q.none))
+	}
+}

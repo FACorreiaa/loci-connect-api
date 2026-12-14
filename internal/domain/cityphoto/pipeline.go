@@ -106,8 +106,9 @@ func (p *Pipeline) process(ctx context.Context, d Due) outcome {
 	case err == nil:
 		log.Info("city photo ready")
 		return outcomeReady
-	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
-		// A shutdown says nothing about the city, so it must not spend the
+	case ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		// Only the batch's own context counts: a per-request timeout is a
+		// transient failure of this city. A shutdown says nothing about the city, so it must not spend the
 		// city's last attempt or park it.
 		log.Info("city photo interrupted")
 		return outcomeAborted
