@@ -56,16 +56,17 @@ func expandContractions(message string) string {
 }
 
 // notNowWords are the folded words that make a message about what is not,
-// or no longer, the case: a negation or the past ("it stopped raining",
-// "sorry we were late", "glad it's not raining"). Negated contractions
-// fold with no apostrophe ("isn't" is "isnt"). A bare "no" is an
-// interjection ("oh no it's closed"), not one of them; "no longer" is
-// (notNowPhrases).
+// or no longer, or only maybe the case: a negation, the past, a hope or a
+// condition ("it stopped raining", "sorry we were late", "glad it's not
+// raining", "hope we don't end up running late", "if it's raining later
+// let me know"). Negated contractions fold with no apostrophe ("isn't" is
+// "isnt"). A bare "no" is an interjection ("oh no it's closed"), not one
+// of them; "no longer" is (notNowPhrases).
 var notNowWords = setOf("not", "never", "stopped", "isnt", "wasnt", "arent", "werent", "didnt",
-	"was", "were", "glad")
+	"dont", "doesnt", "wont", "was", "were", "glad", "if", "unless", "hope", "hopefully")
 
 // notNowPhrases are notNowWords of two words.
-var notNowPhrases = []string{"no longer", "fine now"}
+var notNowPhrases = []string{"no longer", "fine now", "in case"}
 
 // closedNext are the words that may follow a closed phrase in its clause;
 // anything else ("closed to cars", "closed on the 24") is not a fix.
@@ -111,9 +112,10 @@ var (
 //
 // Guards: no match when the raw message holds "?"; when the folded message
 // names another day ("tomorrow", "yesterday", a weekday, or "day" followed
-// by a number); when it holds a negation or past word (notNowWords); when,
-// with every phrase of the matched reason taken out, what is left holds an
-// edit verb; and, for closed, when closedGuard refuses. "too much today,
+// by a number); when it holds a negation, past, hope or condition word
+// (notNowWords, notNowPhrases); when, with every phrase of the matched
+// reason taken out, what is left holds an edit verb; and, for closed, when
+// closedGuard refuses. "too much today,
 // drop one" is a fix; "the castle is closed, swap it for a museum" is an
 // ordinary edit.
 func FixPhrase(message string) (trip.FixReason, bool) {

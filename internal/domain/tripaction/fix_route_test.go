@@ -81,6 +81,15 @@ func TestFixPhrase(t *testing.T) {
 		{"it isn't raining", 0, false},
 		{"we weren't running late", 0, false},
 		{"it never rains, it's pouring", 0, false},
+		// R-FW1: a hope, a condition or a "don't" is not a fix now.
+		{"if it's raining later let me know", 0, false},
+		{"hope we don't end up running late", 0, false},
+		{"hope it isn't too much today", 0, false},
+		{"in case it's raining, what's indoors", 0, false},
+		{"we're running late unless the bus comes", 0, false},
+		{"it doesn't look like it's raining", 0, false},
+		{"don't think the castle is closed", 0, false},
+		{"we won't be running late", 0, false},
 		// R-F3: a closed message with a date, or with anything after the
 		// closed phrase but the end of its clause, today, now or again.
 		{"the Louvre is closed on the 24", 0, false},
@@ -575,6 +584,9 @@ func TestMayFix(t *testing.T) {
 		"the Louvre is closed on the 24":            false,
 		"the bridge is closed to cars so we walked": false,
 		"oh no it's closed":                         true,
+		// R-FW1.
+		"if it's raining later let me know": false,
+		"hope we don't end up running late": false,
 	} {
 		require.Equal(t, want, mayFix(msg), msg)
 	}
