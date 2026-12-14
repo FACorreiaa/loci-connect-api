@@ -29,6 +29,9 @@ type EditRequest struct {
 	// Loci's edit_trip sets it, so a typed fragment ("Lisbon") never writes a
 	// place the user did not name ("Lisbon Story Centre").
 	StrictNames bool
+	// Timezone is the request's IANA zone, "" when none. A fix reads it
+	// only for a city with no stored zone; it is never stored.
+	Timezone string
 }
 
 // Unresolved is a place or stop an edit-mode turn named that could not be
@@ -136,7 +139,7 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) (*EditResult, error
 	// A question, another day or an ordinary edit is never offered a fix
 	// (mayFix): a silent change to today must be what the message asks for.
 	if req.EditMode && s.d.Fix.Enabled && mayFix(req.Message) {
-		today = s.dayToday(ctx, t)
+		today = s.dayToday(ctx, t, req.Timezone)
 		snap.FixToday = today >= 0
 	}
 	actions := req.Actions

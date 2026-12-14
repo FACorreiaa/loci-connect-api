@@ -518,8 +518,15 @@ func (s *Service) flightOption(a Action) (Option, error) {
 
 // Apply makes the change p proposes. The proposal is claimed before the
 // change and given back if the change fails, so a double tap applies once
-// and a failure can be retried.
+// and a failure can be retried. It reads no request zone: see ApplyInZone.
 func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, option *int, baseVersion int64) (*trip.Trip, *locitypes.ConversationMessage, error) {
+	return s.ApplyInZone(ctx, userID, proposalID, option, baseVersion, "")
+}
+
+// ApplyInZone is Apply with the request's IANA zone ("" when none). Only a
+// fix_day card reads it, to judge its day when the city has no stored
+// zone; it is never stored.
+func (s *Service) ApplyInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, baseVersion int64, zone string) (*trip.Trip, *locitypes.ConversationMessage, error) {
 	p, err := s.applicable(ctx, userID, proposalID)
 	if err != nil {
 		return nil, nil, err
@@ -557,7 +564,7 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 		refund()
 		return nil, nil, err
 	}
-	t, said, err := s.apply(ctx, userID, p, opt, baseVersion)
+	t, said, err := s.apply(ctx, userID, p, opt, baseVersion, zone)
 	if err != nil {
 		refund()
 		// The likeliest failure is the context itself (the client left, or
@@ -578,8 +585,15 @@ func (s *Service) Apply(ctx context.Context, userID, proposalID uuid.UUID, optio
 // ApplyCurrent applies a proposal against the trip as it is now. It is for
 // surfaces whose button cannot carry the version it was shown with: a
 // Telegram callback holds 64 bytes. The proposal still applies once and still
-// expires; a change made in between is simply built on.
+// expires; a change made in between is simply built on. It reads no
+// request zone (Telegram has none): see ApplyCurrentInZone.
 func (s *Service) ApplyCurrent(ctx context.Context, userID, proposalID uuid.UUID, option *int) (*trip.Trip, *locitypes.ConversationMessage, error) {
+	return s.ApplyCurrentInZone(ctx, userID, proposalID, option, "")
+}
+
+// ApplyCurrentInZone is ApplyCurrent with the request's IANA zone ("" when
+// none), as ApplyInZone reads it.
+func (s *Service) ApplyCurrentInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, zone string) (*trip.Trip, *locitypes.ConversationMessage, error) {
 	p, err := s.applicable(ctx, userID, proposalID)
 	if err != nil {
 		return nil, nil, err
@@ -588,7 +602,7 @@ func (s *Service) ApplyCurrent(ctx context.Context, userID, proposalID uuid.UUID
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.Apply(ctx, userID, proposalID, option, version)
+	return s.ApplyInZone(ctx, userID, proposalID, option, version, zone)
 }
 
 // currentVersion reads the trip as whoever is applying can see it: planning
@@ -640,10 +654,10 @@ func pick(p *Proposal, option *int) (*Option, error) {
 
 // apply makes p's change at base. said is what the change itself reported,
 // for the confirmation: set only for a fix, whose summary is known only once
-// it has run.
-func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt *Option, base int64) (t *trip.Trip, said string, err error) {
+// it has run. zone is the request's, read only by a fix.
+func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt *Option, base int64, zone string) (t *trip.Trip, said string, err error) {
 	if p.Action.Kind == KindFixDay {
-		return s.applyFix(ctx, userID, p, base)
+		return s.applyFix(ctx, userID, p, base, zone)
 	}
 	t, err = s.applyChange(ctx, userID, p, opt, base)
 	return t, "", err
@@ -651,11 +665,13 @@ func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt 
 
 // applyFix runs a fix_day card as the owner's fix (Apply has checked the
 // owner), planned at that moment against the day as it is: the card's
-// reason, day and stop, BaseVersion base, no position and no request id.
+// reason, day and stop, BaseVersion base, the request's zone (judged as a
+// fix judges it: the city's, else zone, else none, R-F2), no position and no
+// request id.
 // FixDay spends the owner's one edit unit and refunds it when the fix writes
 // nothing or fails. Nothing to do is not a failure: it returns the unchanged
 // trip, and the card closes as applied.
-func (s *Service) applyFix(ctx context.Context, userID uuid.UUID, p *Proposal, base int64) (*trip.Trip, string, error) {
+func (s *Service) applyFix(ctx context.Context, userID uuid.UUID, p *Proposal, base int64, zone string) (*trip.Trip, string, error) {
 	a := p.Action
 	reason, ok := fixReasons[a.Reason]
 	if !ok {
@@ -666,6 +682,7 @@ func (s *Service) applyFix(ctx context.Context, userID uuid.UUID, p *Proposal, b
 		return nil, "", fmt.Errorf("%w: day id %q", trip.ErrInvalidEdit, a.DayID)
 	}
 	req := trip.DayFixRequest{UserID: userID, TripID: p.TripID, DayID: dayID, Reason: reason, BaseVersion: base}
+	req.Timezone = zone
 	if a.StopID != "" {
 		if req.StopID, err = uuid.Parse(a.StopID); err != nil {
 			return nil, "", fmt.Errorf("%w: stop id %q", trip.ErrInvalidEdit, a.StopID)

@@ -111,12 +111,13 @@ func validZone(zone string) error {
 	return nil
 }
 
-// fixZone is the first valid IANA zone of the city's and the request's;
-// false when neither is. A fix never guesses past them: users.timezone is
-// the home zone, written once, and UTC is nobody's (ruling R-F2).
+// fixZone is the first valid IANA zone (validZone) of the city's and the
+// request's; false when neither is. A valid city zone wins even when the
+// request's differs. A fix never guesses past them: users.timezone is the
+// home zone, written once, and UTC is nobody's (ruling R-F2).
 func fixZone(cityZone, requestZone string) (*time.Location, bool) {
 	for _, name := range []string{cityZone, requestZone} {
-		if name == "" || name == "Local" {
+		if validZone(name) != nil {
 			continue
 		}
 		if loc, err := time.LoadLocation(name); err == nil {

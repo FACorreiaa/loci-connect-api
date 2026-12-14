@@ -292,11 +292,13 @@ func namedToday(d *trip.TripDay, message string) uuid.UUID {
 //
 // A co-planner's fix is the fix_day card FixTurn makes (suggestFix): it
 // spends nothing, and Edit's claim records the card so a re-send replays it.
-// Its day is judged again as a fix judges it (dayToday reads stored zones
-// only), so the card is for the city's today.
+// Its day is judged again as a fix judges it (dayToday asks for no
+// forecast), so the card is for the city's today: in its zone, else in the
+// request's (req.Timezone), else none (R-F2). Both runs carry the request's
+// zone; neither stores it.
 func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, a Action, today int) (*EditResult, error) {
 	if !owner {
-		r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID})
+		r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, Timezone: req.Timezone})
 		today, _, _, err := r.today(ctx, t)
 		if note, ok := zoneNote(err); ok {
 			return fixNothing(t, note), nil
@@ -315,7 +317,9 @@ func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, ow
 		}
 		return s.suggestFix(ctx, r, t, fixReasons[a.Reason], today, stop)
 	}
-	fr := trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message}
+	fr := trip.DayFixRequest{
+		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message, Timezone: req.Timezone,
+	}
 	if fr.Reason == trip.FixClosed && a.StopName != "" {
 		if today >= 0 {
 			day := &t.Days[today]
@@ -348,12 +352,12 @@ func dayHolds(d *trip.TripDay, stopID uuid.UUID) bool {
 }
 
 // dayToday is the index of t's day dated today in its city's stored zone,
-// -1 when there is none. It reads only stored zones: unlike a fix, it never
-// asks for a forecast to fill a city's, and a day whose city has no stored
-// zone is never today here (R-F2: no guess from the home zone or UTC), so
-// the extractor is not offered fix_day for it. The fix itself decides
-// again (fixRun.today).
-func (s *Service) dayToday(ctx context.Context, t *trip.Trip) int {
+// else in zone, the request's (fixZone); -1 when there is none. Unlike a
+// fix, it never asks for a forecast to fill a city's, and a day with
+// neither zone is never today here (R-F2: no guess from the home zone or
+// UTC), so the extractor is not offered fix_day for it. zone is never
+// stored. The fix itself decides again (fixRun.today).
+func (s *Service) dayToday(ctx context.Context, t *trip.Trip, zone string) int {
 	if s.d.FixStore == nil {
 		return -1
 	}
@@ -383,7 +387,7 @@ func (s *Service) dayToday(ctx context.Context, t *trip.Trip) int {
 			}
 			zones[*id] = z
 		}
-		if loc, ok := fixZone(z, ""); ok && date.Equal(todayIn(now, loc)) {
+		if loc, ok := fixZone(z, zone); ok && date.Equal(todayIn(now, loc)) {
 			return i
 		}
 	}
