@@ -239,3 +239,43 @@ func TestSearch_NilCacheIsSupported(t *testing.T) {
 }
 
 var _ Forward = (*OpenMeteoGeocoder)(nil)
+
+const lisbonFixture = `{"results":[{"id":2267057,"name":"Lisbon","latitude":38.71667,"longitude":-9.13333,"feature_code":"PPLC","country_code":"PT","country":"Portugal","admin1":"Lisbon","timezone":"Europe/Lisbon","population":517802}]}`
+
+// The place hero needs the GeoNames id to key its content and the IANA zone to
+// render local time, and both come on the same search response.
+func TestSearchDecodesGeoNamesIDAndTimezone(t *testing.T) {
+	g, _, _ := geocodeServer(t, lisbonFixture, http.StatusOK)
+
+	places, err := g.Search(context.Background(), "Lisbon", 5)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(places) != 1 {
+		t.Fatalf("expected 1 place, got %d", len(places))
+	}
+	if places[0].GeoNamesID != 2267057 {
+		t.Errorf("GeoNamesID: got %d, want 2267057", places[0].GeoNamesID)
+	}
+	if places[0].Timezone != "Europe/Lisbon" {
+		t.Errorf("Timezone: got %q, want Europe/Lisbon", places[0].Timezone)
+	}
+}
+
+// Hits live 30 days in the cache. An entry written before these fields existed
+// would keep returning GeoNamesID 0 for a month, so the key carries a version.
+func TestSearchIgnoresUnversionedCache(t *testing.T) {
+	g, hits, _ := geocodeServer(t, lisbonFixture, http.StatusOK)
+	g.cache.Set("geocode:fwd:5:lisbon", `[{"Name":"Lisbon","CountryCode":"PT","Lat":38.7,"Lon":-9.1}]`, ttlHit)
+
+	places, err := g.Search(context.Background(), "Lisbon", 5)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := atomic.LoadInt64(hits); got != 1 {
+		t.Errorf("provider hits: got %d, want 1", got)
+	}
+	if len(places) != 1 || places[0].GeoNamesID != 2267057 {
+		t.Errorf("got %+v, want GeoNamesID 2267057", places)
+	}
+}

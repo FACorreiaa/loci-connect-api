@@ -32,6 +32,11 @@ type Place struct {
 	// administrative capital. Callers filter on it to drop the rivers,
 	// regions and airports that share a city's name.
 	FeatureCode string
+	// GeoNamesID is the GeoNames identifier (Open-Meteo's `id`), stable across
+	// providers; zero when the provider did not return one.
+	GeoNamesID int64
+	// Timezone is the IANA zone name, e.g. "Europe/Lisbon".
+	Timezone string
 }
 
 // Forward resolves a place name to candidate coordinates.

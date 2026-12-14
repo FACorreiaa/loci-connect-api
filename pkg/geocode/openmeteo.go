@@ -75,6 +75,8 @@ func NewOpenMeteo(baseURL, apiKey string, client *httpx.Client, cache cachestore
 // `results` is absent entirely when nothing matched — see Search.
 type searchResponse struct {
 	Results []struct {
+		ID          int64   `json:"id"`
+		Timezone    string  `json:"timezone"`
 		Name        string  `json:"name"`
 		Latitude    float64 `json:"latitude"`
 		Longitude   float64 `json:"longitude"`
@@ -136,6 +138,8 @@ func (g *OpenMeteoGeocoder) Search(ctx context.Context, name string, limit int) 
 			Lon:         r.Longitude,
 			Population:  r.Population,
 			FeatureCode: r.FeatureCode,
+			GeoNamesID:  r.ID,
+			Timezone:    r.Timezone,
 		})
 	}
 
@@ -161,8 +165,11 @@ func isTransient(err error) bool {
 	return true
 }
 
+// cacheKey is versioned because hits live 30 days: entries written before
+// Place carried GeoNamesID and Timezone would otherwise keep returning zero
+// values for a month. Bump the version whenever Place gains a field.
 func cacheKey(name string, limit int) string {
-	return fmt.Sprintf("geocode:fwd:%d:%s", limit, strings.ToLower(name))
+	return fmt.Sprintf("geocode:fwd:v2:%d:%s", limit, strings.ToLower(name))
 }
 
 // cacheGet and cacheSet store JSON strings rather than []Place.
