@@ -7,6 +7,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -54,6 +55,12 @@ type Signer interface {
 	GetURL(ctx context.Context, key string, ttl time.Duration) (string, error)
 	Head(ctx context.Context, key string) (Object, error)
 	Delete(ctx context.Context, key string) error
+}
+
+// Putter uploads bytes the server produced itself. Separate from Signer, whose
+// fakes (journal) would otherwise all need a Put.
+type Putter interface {
+	Put(ctx context.Context, key, contentType, cacheControl string, body []byte) error
 }
 
 // S3 is a Signer over an S3-compatible bucket.
@@ -111,6 +118,24 @@ func signedHeaders(h http.Header) map[string]string {
 		out[k] = v[0]
 	}
 	return out
+}
+
+// Put uploads body under key. It is for objects the server made, such as the
+// pre-blurred city photos, so it sets Cache-Control, which a presigned client
+// upload has no use for.
+func (s *S3) Put(ctx context.Context, key, contentType, cacheControl string, body []byte) error {
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(key),
+		Body:          bytes.NewReader(body),
+		ContentType:   aws.String(contentType),
+		CacheControl:  aws.String(cacheControl),
+		ContentLength: aws.Int64(int64(len(body))),
+	})
+	if err != nil {
+		return fmt.Errorf("put %s: %w", key, err)
+	}
+	return nil
 }
 
 func (s *S3) GetURL(ctx context.Context, key string, ttl time.Duration) (string, error) {

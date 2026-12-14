@@ -2,6 +2,9 @@ package storage
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -44,4 +47,34 @@ func TestGetURL_PathStyle(t *testing.T) {
 	raw, err := s.GetURL(context.Background(), "trips/t/p.jpg", time.Hour)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(raw, "https://media.example/loci-media/trips/t/p.jpg?"), raw)
+}
+
+// Put is for objects the server made itself (the city photo batch), which are
+// served anonymously and forever, so the cache header and type must arrive
+// exactly as given.
+func TestPut_SendsCacheControlAndType(t *testing.T) {
+	const cacheControl = "public, max-age=31536000, immutable"
+	var gotMethod, gotPath, gotType, gotCache string
+	var gotBody []byte
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		gotType, gotCache = r.Header.Get("Content-Type"), r.Header.Get("Cache-Control")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+
+	s, err := NewS3(Config{Endpoint: srv.URL, Bucket: "loci-media", AccessKey: "k", SecretKey: "s", UsePathStyle: true})
+	require.NoError(t, err)
+
+	require.NoError(t, s.Put(context.Background(), "public/city-hero/abc.jpg", "image/jpeg", cacheControl, []byte{1, 2, 3}))
+	require.Equal(t, http.MethodPut, gotMethod)
+	require.Equal(t, "/loci-media/public/city-hero/abc.jpg", gotPath)
+	require.Equal(t, "image/jpeg", gotType)
+	require.Equal(t, cacheControl, gotCache)
+	require.Equal(t, []byte{1, 2, 3}, gotBody)
+
+	status = http.StatusInternalServerError
+	require.Error(t, s.Put(context.Background(), "public/city-hero/abc.jpg", "image/jpeg", cacheControl, []byte{1}))
 }

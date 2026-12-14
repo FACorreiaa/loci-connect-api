@@ -73,6 +73,7 @@ type rawEnv struct {
 	StorageAccessKey                string `env:"STORAGE_ACCESS_KEY"`
 	StorageSecretKey                string `env:"STORAGE_SECRET_KEY"`
 	StorageUsePathStyle             string `env:"STORAGE_USE_PATH_STYLE"`
+	CityPhotoPublicBaseURL          string `env:"CITY_PHOTO_PUBLIC_BASE_URL"`
 	TelegramBotToken                string `env:"TELEGRAM_BOT_TOKEN"`
 	TelegramBotHandle               string `env:"TELEGRAM_BOT_HANDLE"`
 	TelegramWebhookSecret           string `env:"TELEGRAM_WEBHOOK_SECRET"`

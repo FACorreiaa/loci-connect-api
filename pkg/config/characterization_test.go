@@ -210,6 +210,7 @@ func variables() []variable {
 		trim("STORAGE_ACCESS_KEY", "Storage.AccessKey", "", "storage-access"),
 		trim("STORAGE_SECRET_KEY", "Storage.SecretKey", "", "storage-secret"),
 		flag("STORAGE_USE_PATH_STYLE", "Storage.UsePathStyle", true),
+		trim("CITY_PHOTO_PUBLIC_BASE_URL", "CityPhoto.PublicBaseURL", "", "https://media.example.test/loci-media"),
 
 		txt("TELEGRAM_BOT_TOKEN", "Messaging.TelegramBotToken", "", "bot-token"),
 		txt("TELEGRAM_BOT_HANDLE", "Messaging.TelegramBotHandle", "", "loci_bot"),

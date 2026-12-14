@@ -40,10 +40,20 @@ type Config struct {
 	Social        SocialConfig
 	// Storage is the bucket for trip journal photos; unset turns photos off.
 	Storage storage.Config
+	// CityPhoto is where the place hero photos are served from.
+	CityPhoto CityPhotoConfig
 	// BookmarkShimMode is how the legacy bookmark RPCs relate to kept trips:
 	// "legacy" (untouched), "dual" (legacy writes plus keeping the trip) or
 	// "trips" (served from kept trips only).
 	BookmarkShimMode string
+}
+
+// CityPhotoConfig is the public side of the city hero photos.
+type CityPhotoConfig struct {
+	// PublicBaseURL is the anonymous-read prefix of the bucket, for example
+	// https://<storage host>/<bucket>; the infra grants anonymous read on
+	// public/city-hero/ only. Empty turns the photo batch off.
+	PublicBaseURL string
 }
 
 // SocialConfig switches the friends-and-points layer's moving parts.
@@ -627,6 +637,9 @@ func Load() (*Config, error) {
 			AccessKey:    strings.TrimSpace(orDefault(raw.StorageAccessKey, "")),
 			SecretKey:    strings.TrimSpace(orDefault(raw.StorageSecretKey, "")),
 			UsePathStyle: asBool(raw.StorageUsePathStyle, true),
+		},
+		CityPhoto: CityPhotoConfig{
+			PublicBaseURL: strings.TrimSpace(orDefault(raw.CityPhotoPublicBaseURL, "")),
 		},
 		Messaging: MessagingConfig{
 			TelegramBotToken:      orDefault(raw.TelegramBotToken, ""),
