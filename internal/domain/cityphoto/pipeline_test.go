@@ -3,6 +3,7 @@ package cityphoto
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"log/slog"
@@ -25,11 +26,12 @@ type readyCall struct {
 }
 
 type fakeQueue struct {
-	due    []Due
-	ready  []readyCall
-	none   []time.Time
-	qids   []string
-	failOn error
+	due               []Due
+	ready             []readyCall
+	none              []time.Time
+	qids              []string
+	failOn            error
+	readyErr, noneErr error
 }
 
 func (q *fakeQueue) ClaimDue(context.Context, time.Time, int, time.Duration) ([]Due, error) {
@@ -38,12 +40,12 @@ func (q *fakeQueue) ClaimDue(context.Context, time.Time, int, time.Duration) ([]
 
 func (q *fakeQueue) MarkReady(_ context.Context, _ uuid.UUID, p Photo, key, qid, file string) error {
 	q.ready = append(q.ready, readyCall{p, key, qid, file})
-	return nil
+	return q.readyErr
 }
 
 func (q *fakeQueue) MarkNone(_ context.Context, _ uuid.UUID, at time.Time) error {
 	q.none = append(q.none, at)
-	return nil
+	return q.noneErr
 }
 
 func (q *fakeQueue) SetCityWikidataID(_ context.Context, _ uuid.UUID, qid string) error {
@@ -55,6 +57,7 @@ type fakeFinder struct {
 	cand    *Candidate
 	findErr error
 	dlErr   error
+	onDl    func()
 }
 
 func (f *fakeFinder) Find(context.Context, int64, string) (*Candidate, error) {
@@ -62,6 +65,9 @@ func (f *fakeFinder) Find(context.Context, int64, string) (*Candidate, error) {
 }
 
 func (f *fakeFinder) Download(context.Context, string) (image.Image, error) {
+	if f.onDl != nil {
+		f.onDl()
+	}
 	if f.dlErr != nil {
 		return nil, f.dlErr
 	}
@@ -141,7 +147,9 @@ func TestRunBatchLisbonReady(t *testing.T) {
 
 func TestRunBatchKnownQIDIsNotWrittenAgain(t *testing.T) {
 	q := &fakeQueue{due: []Due{{CityID: uuid.New(), WikidataID: "Q597", Attempts: 1}}}
-	newTestPipeline(q, &fakeFinder{cand: lisbon()}, &fakePutter{}, "https://m.example.test").RunBatch(context.Background(), 1) //nolint:errcheck // asserted below
+	if _, err := newTestPipeline(q, &fakeFinder{cand: lisbon()}, &fakePutter{}, "https://m.example.test").RunBatch(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
 	if len(q.qids) != 0 {
 		t.Errorf("SetCityWikidataID = %v", q.qids)
 	}
@@ -151,6 +159,7 @@ func TestRunBatchNoCandidateMarksNone(t *testing.T) {
 	for name, f := range map[string]*fakeFinder{
 		"nil":        {},
 		"permanent":  {findErr: ErrPermanent},
+		"wrapped":    {findErr: fmt.Errorf("x: %w", ErrNoPhoto)},
 		"download":   {cand: lisbon(), dlErr: ErrNoPhoto},
 		"too large":  {cand: lisbon(), dlErr: ErrTooLarge},
 		"bad source": {cand: lisbon(), dlErr: ErrBadSource},
@@ -159,7 +168,7 @@ func TestRunBatchNoCandidateMarksNone(t *testing.T) {
 			q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}}}
 			put := &fakePutter{}
 			stats, _ := newTestPipeline(q, f, put, "https://m.example.test").RunBatch(context.Background(), 1)
-			if stats.None != 1 || len(put.calls) != 0 || len(q.ready) != 0 {
+			if stats.Claimed != 1 || stats.Failed != 0 || stats.None != 1 || len(put.calls) != 0 || len(q.ready) != 0 {
 				t.Fatalf("stats %+v puts %d ready %d", stats, len(put.calls), len(q.ready))
 			}
 			if len(q.none) != 1 || !q.none[0].Equal(pipelineNow.Add(30*24*time.Hour)) {
@@ -194,7 +203,9 @@ func TestRunBatchPutterErrorDoesNotMarkReady(t *testing.T) {
 
 func TestRunBatchTrailingSlashGivesNoDoubleSlash(t *testing.T) {
 	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}}}
-	newTestPipeline(q, &fakeFinder{cand: lisbon()}, &fakePutter{}, "https://media.example.test/loci-media/").RunBatch(context.Background(), 1) //nolint:errcheck // asserted below
+	if _, err := newTestPipeline(q, &fakeFinder{cand: lisbon()}, &fakePutter{}, "https://media.example.test/loci-media/").RunBatch(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
 	if len(q.ready) != 1 {
 		t.Fatal("not ready")
 	}
@@ -233,5 +244,60 @@ func TestRunBatchClaimErrorIsReturned(t *testing.T) {
 	q := &fakeQueue{failOn: errors.New("db down")}
 	if _, err := newTestPipeline(q, &fakeFinder{}, &fakePutter{}, "https://m.example.test").RunBatch(context.Background(), 1); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestRunBatchMarkReadyFailureAfterPutIsFailed(t *testing.T) {
+	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}}, readyErr: errors.New("db down")}
+	put := &fakePutter{}
+	stats, _ := newTestPipeline(q, &fakeFinder{cand: lisbon()}, put, "https://m.example.test").RunBatch(context.Background(), 1)
+	if stats != (BatchStats{Claimed: 1, Failed: 1}) || len(put.calls) != 1 || len(q.none) != 0 {
+		t.Fatalf("stats %+v puts %d none %d", stats, len(put.calls), len(q.none))
+	}
+}
+
+func TestRunBatchMarkNoneFailureIsFailed(t *testing.T) {
+	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}}, noneErr: errors.New("db down")}
+	stats, _ := newTestPipeline(q, &fakeFinder{}, &fakePutter{}, "https://m.example.test").RunBatch(context.Background(), 1)
+	if stats != (BatchStats{Claimed: 1, Failed: 1}) {
+		t.Fatalf("stats = %+v", stats)
+	}
+}
+
+func TestRunBatchInvalidQIDIsNeverStored(t *testing.T) {
+	for _, qid := range []string{"q5", "Q5; DROP", "Property:P1", "Q0"} {
+		t.Run(qid, func(t *testing.T) {
+			cand := lisbon()
+			cand.WikidataID = qid
+			q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}}}
+			put := &fakePutter{}
+			stats, _ := newTestPipeline(q, &fakeFinder{cand: cand}, put, "https://m.example.test").RunBatch(context.Background(), 1)
+			if stats.None != 1 || len(q.qids) != 0 || len(put.calls) != 0 || len(q.ready) != 0 || len(q.none) != 1 {
+				t.Fatalf("stats %+v qids %v puts %d", stats, q.qids, len(put.calls))
+			}
+		})
+	}
+}
+
+func TestRunBatchCancelledCityIsLeftAloneEvenOnLastAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}, {CityID: uuid.New(), Attempts: 5}, {CityID: uuid.New(), Attempts: 1}}}
+	put := &fakePutter{}
+	f := &fakeFinder{cand: lisbon()}
+	calls := 0
+	f.onDl = func() {
+		calls++
+		if calls == 2 {
+			cancel()
+			f.dlErr = ctx.Err()
+		}
+	}
+	stats, err := newTestPipeline(q, f, put, "https://m.example.test").RunBatch(ctx, 3)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if stats != (BatchStats{Claimed: 3, Ready: 1}) || len(q.none) != 0 || len(q.ready) != 1 {
+		t.Fatalf("stats %+v none %d ready %d", stats, len(q.none), len(q.ready))
 	}
 }

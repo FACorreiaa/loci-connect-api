@@ -73,6 +73,12 @@ func (p *Pipeline) RunBatch(ctx context.Context, limit int) (BatchStats, error) 
 			return stats, err
 		}
 		switch p.process(ctx, d) {
+		case outcomeAborted:
+			// The city keeps its claim and its attempt; the lease returns it.
+			if err := ctx.Err(); err != nil {
+				return stats, err
+			}
+			return stats, context.Canceled
 		case outcomeReady:
 			stats.Ready++
 		case outcomeNone:
@@ -90,6 +96,7 @@ const (
 	outcomeFailed outcome = iota
 	outcomeReady
 	outcomeNone
+	outcomeAborted
 )
 
 func (p *Pipeline) process(ctx context.Context, d Due) outcome {
@@ -99,6 +106,11 @@ func (p *Pipeline) process(ctx context.Context, d Due) outcome {
 	case err == nil:
 		log.Info("city photo ready")
 		return outcomeReady
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		// A shutdown says nothing about the city, so it must not spend the
+		// city's last attempt or park it.
+		log.Info("city photo interrupted")
+		return outcomeAborted
 	case isPermanent(err):
 		return p.park(ctx, d, log, "no usable city photo", err)
 	case d.Attempts >= maxAttempts:
@@ -135,7 +147,10 @@ func (p *Pipeline) makeReady(ctx context.Context, d Due) error {
 	if cand == nil {
 		return ErrNoPhoto
 	}
-	if cand.WikidataID != "" && cand.WikidataID != d.WikidataID {
+	if !qidPattern.MatchString(cand.WikidataID) {
+		return fmt.Errorf("%w: not a wikidata item id", ErrNoPhoto)
+	}
+	if cand.WikidataID != d.WikidataID {
 		if err := p.q.SetCityWikidataID(ctx, d.CityID, cand.WikidataID); err != nil {
 			return fmt.Errorf("record wikidata id: %w", err)
 		}

@@ -34,6 +34,7 @@ type stub struct {
 	imageStatus        int
 	imageBody          []byte
 	imageCalls         atomic.Int32
+	claimsCalls        atomic.Int32
 	artist, credit     string
 	commonsOverride    string
 	wikidataBody       string
@@ -85,6 +86,7 @@ func newStub(t *testing.T) *stub {
 				_, _ = w.Write([]byte(st.search))
 				return
 			}
+			st.claimsCalls.Add(1)
 			_, _ = w.Write([]byte(st.claims))
 		default:
 			http.NotFound(w, r)
@@ -265,5 +267,28 @@ func TestSourceDownloadRequiresHTTPS(t *testing.T) {
 	s := NewSource(nil)
 	if _, err := s.Download(context.Background(), "http://"+defaultUploadHost+"/thumb/a.png"); !errors.Is(err, ErrNoPhoto) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSourceFindRefusesNonItemSearchHit(t *testing.T) {
+	st := newStub(t)
+	st.search = `{"query":{"search":[{"title":"Property:P1"}]}}`
+	_, err := st.source().Find(context.Background(), 2267057, "")
+	if !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("err = %v, want ErrNoPhoto", err)
+	}
+	if st.claimsCalls.Load() != 0 {
+		t.Error("wbgetclaims was called with a junk id")
+	}
+}
+
+func TestSourceFindIgnoresInvalidKnownQID(t *testing.T) {
+	st := newStub(t)
+	c, err := st.source().Find(context.Background(), 2267057, "Q5; DROP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.searchCalls.Load() != 1 || c.WikidataID != "Q597" {
+		t.Errorf("searches = %d, qid = %q", st.searchCalls.Load(), c.WikidataID)
 	}
 }

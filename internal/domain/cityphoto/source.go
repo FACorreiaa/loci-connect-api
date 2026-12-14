@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -122,7 +123,9 @@ type Candidate struct {
 // no usable photo.
 func (s *Source) Find(ctx context.Context, geonamesID int64, knownQID string) (*Candidate, error) {
 	qid := strings.TrimSpace(knownQID)
-	if qid == "" {
+	// A stored id that is not a Wikidata item id is ignored, not trusted: the
+	// search below finds the real one.
+	if !qidPattern.MatchString(qid) {
 		var err error
 		if qid, err = s.searchItem(ctx, geonamesID); err != nil {
 			return nil, err
@@ -150,6 +153,8 @@ func (s *Source) Find(ctx context.Context, geonamesID int64, knownQID string) (*
 	return &Candidate{WikidataID: qid, File: file, ThumbURL: thumb, Credit: credit}, nil
 }
 
+var qidPattern = regexp.MustCompile(`^Q[1-9][0-9]*$`)
+
 func (s *Source) searchItem(ctx context.Context, geonamesID int64) (string, error) {
 	var out struct {
 		Query struct {
@@ -171,7 +176,13 @@ func (s *Source) searchItem(ctx context.Context, geonamesID int64) (string, erro
 	if len(out.Query.Search) == 0 || out.Query.Search[0].Title == "" {
 		return "", fmt.Errorf("%w: no wikidata item", ErrNoPhoto)
 	}
-	return out.Query.Search[0].Title, nil
+	title := out.Query.Search[0].Title
+	// The title is third-party data that is stored and sent back as entity=,
+	// so anything but an item id (a "Property:P1" hit, say) is refused.
+	if !qidPattern.MatchString(title) {
+		return "", fmt.Errorf("%w: search hit is not a wikidata item", ErrNoPhoto)
+	}
+	return title, nil
 }
 
 // imageFile picks the P18 file: preferred rank first, then the first normal,
