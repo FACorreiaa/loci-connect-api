@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The server tells clients whether "Fix my day" is on (`Entitlements.fix_my_day`), and a fix that does not come from the owner's chip can use the device's time zone when the city has none stored. This covers typed fixes in chat, Ask Loci, a co-planner's suggestion and the owner's confirm of a card.
+**Goal:** The server tells clients whether "Fix my day" is on (`Entitlements.fix_my_day`), and a fix that does not come from the owner's chip can use the device's time zone when the city has none stored. This covers typed fixes in chat, Ask Loci, a co-planner's suggestion, and the owner's confirm of a card in the trip view or in Ask Loci.
 
 **Architecture:**
 - **One switch value.** `fixConfig` is read once in `initHandlers`. `GetEntitlements` reports `Fix.Enabled && tripActions was built`, which is exactly what makes `FixDay` answer.
@@ -52,7 +52,9 @@
 1. **A phone still on home time, in a city with no stored zone.** The device's zone decides "today", and a fix near midnight may be refused with "fixes are for today only". Once the city has a zone, the city's zone wins. *Pinned by:* the city-wins rows in Task 2's router test, and the stored-zone rows in Task 2's path test.
 2. **A client that sends junk** (`"Mars/Olympus"`, `"Local"`, `""`). It reads as no zone: no InvalidArgument, no UTC guess, and the turn behaves as today. *Pinned by:* Task 2's router and path tables, and Task 4's parity test.
 3. **The request zone leaking into storage.** After a fix that ran on a request zone, `cities.timezone` is still NULL and no `SetCityZone` was called. *Pinned by:* Task 2 (`g.store.sets` empty) and Task 4 (an SQL read of `cities`).
-4. **A confirm that carries no zone.** Telegram's button and Ask Loci's `ConfirmAction` both go through `ApplyCurrent`, and `ConfirmActionRequest` has no zone. On a city with no stored zone, the card closes as applied with "I can't tell the local time in Lisbon yet." and nothing is spent. That is how a nothing-to-do confirm already closes. *Pinned by:* Task 2, as current behaviour; the reply to the owner flags it.
+4. **A confirm that carries no zone.** Only Telegram's confirm button does this now. It goes through `ApplyCurrent` and stays zone-less, by the owner's ruling. On a city with no stored zone, the card closes as applied with "I can't tell the local time in Lisbon yet." and nothing is spent. That is how a nothing-to-do confirm already closes.
+   - Ask Loci's `ConfirmAction` now carries `ConfirmActionRequest.timezone` through `ApplyCurrentInZone`.
+   - *Pinned by:* Task 2 ("confirm, no zone", the Telegram path) and Task 4 (`TestConfirmTripPassesTheZone`).
 5. **The flag is off and a new client sends zones.** Nothing reads them, the router consults no store, and `fix_my_day` is false. *Pinned by:* Tasks 2 and 3, and the e2e assertion in Task 3.
 
 ---
@@ -60,7 +62,7 @@
 ### Task 1: Proto v5.62.0
 
 **Files** (in the proto worktree):
-- Modify: `proto/loci/entitlement/v1/entitlement.proto`, `proto/loci/chat/chat.proto`
+- Modify: `proto/loci/entitlement/v1/entitlement.proto`, `proto/loci/chat/chat.proto`, `proto/loci/assistant/assistant.proto`
 - Regenerate and commit: `gen/**` (Go, TS, Swift, and the docs and OpenAPI that `buf.gen.yaml` also writes)
 
 **Not an unattended task.** Merging the PR, pushing the tag and `buf push` each need **owner approval**. The controller stops and asks the owner before each one.
@@ -73,6 +75,7 @@
 | `ChatRequest` | `string timezone = 13 [(buf.validate.field).string.max_len = 64];` |
 | `ProposeTripChangeRequest` | `string timezone = 4 [(buf.validate.field).string.max_len = 64];` |
 | `ApplyTripActionRequest` | `string timezone = 4 [(buf.validate.field).string.max_len = 64];` |
+| `ConfirmActionRequest` (`assistant.proto`) | `string timezone = 3 [(buf.validate.field).string.max_len = 64];` |
 
 Each `timezone` gets the same comment:
 
@@ -91,28 +94,31 @@ Each `timezone` gets the same comment:
   git worktree add ../.worktrees/proto-fix-switch -b feat/fix-my-day-switch origin/main
   ```
   Expected: the newest tag is `v5.61.0`. If `v5.62.0` exists, stop and ask the owner.
-- [ ] **Re-check the four numbers on the fetched `origin/main`.** The highest field in each message must still be `Entitlements` 7, `ChatRequest` 12, `ProposeTripChangeRequest` 3 and `ApplyTripActionRequest` 3. If any has moved, stop and ask; do not renumber on your own.
+- [ ] **Re-check the five numbers on the fetched `origin/main`.** The highest field in each message must still be `Entitlements` 7, `ChatRequest` 12, `ProposeTripChangeRequest` 3, `ApplyTripActionRequest` 3 and `ConfirmActionRequest` 2. If any has moved, stop and ask; do not renumber on your own.
 - [ ] **Write the check first** (it is not committed):
   ```
   grep -q 'FixMyDay' gen/go/loci/entitlement/v1/entitlement.pb.go && \
   grep -q 'func (x \*ChatRequest) GetTimezone' gen/go/loci/chat/chat.pb.go && \
   grep -q 'func (x \*ProposeTripChangeRequest) GetTimezone' gen/go/loci/chat/chat.pb.go && \
   grep -q 'func (x \*ApplyTripActionRequest) GetTimezone' gen/go/loci/chat/chat.pb.go && \
+  grep -q 'func (x \*ConfirmActionRequest) GetTimezone' gen/go/loci/assistant/assistant.pb.go && \
   grep -q 'fixMyDay' gen/ts/loci/entitlement/v1/entitlement_pb.d.ts && \
   grep -q 'fixMyDay' gen/swift/loci/entitlement/v1/entitlement.pb.swift && \
   [ "$(grep -c 'timezone: string' gen/ts/loci/chat/chat_pb.d.ts)" = 4 ] && \
-  [ "$(grep -c 'public var timezone: String' gen/swift/loci/chat/chat.pb.swift)" = 4 ] && echo ok
+  [ "$(grep -c 'public var timezone: String' gen/swift/loci/chat/chat.pb.swift)" = 4 ] && \
+  [ "$(grep -c 'timezone: string' gen/ts/loci/assistant/assistant_pb.d.ts)" = 2 ] && \
+  [ "$(grep -c 'public var timezone: String' gen/swift/loci/assistant/assistant.pb.swift)" = 2 ] && echo ok
   ```
-  The two counts are 1 at v5.61.0, from `ProposeWatchRequest`.
+  At v5.61.0 each chat count is 1 (`ProposeWatchRequest`) and each assistant count is 1 (`ClientContext`).
   Expected now: no `ok`.
-- [ ] **Edit the two proto files** exactly as the table above says.
+- [ ] **Edit the three proto files** exactly as the table above says.
 - [ ] **Lint and prove the change is additive:** `buf lint && buf breaking --against 'https://github.com/FACorreiaa/loci-connect-proto.git#tag=v5.61.0'`. Expected: no output.
 - [ ] **Generate:** run `buf generate`, then `go build ./gen/go/...`.
   - The header of `gen/go/loci/chat/chat.pb.go` must still name `protoc-gen-go v1.36.10`. If it names another version, the code came from a local toolchain; regenerate with buf.
   - Leave version-only churn in files you did not touch out of the commit.
 - [ ] **Run the check.** Expected: `ok`.
-- [ ] **Commit:** `feat(entitlement,chat): fix_my_day switch and the device zone on fix requests`
-- [ ] **Push the branch and open the PR** against `main` over HTTPS. The PR body says the release is additive and gives the four field numbers.
+- [ ] **Commit:** `feat(entitlement,chat,assistant): fix_my_day switch and the device zone on fix requests`
+- [ ] **Push the branch and open the PR** against `main` over HTTPS. The PR body says the release is additive and gives the five field numbers.
 - [ ] **Owner approval required: merge the PR.**
 - [ ] **Owner approval required: tag.**
   - Fetch `main`, then confirm two things: `git log -1 origin/main` is this PR's merge, and `v5.61.0` is still the newest tag.
@@ -153,7 +159,10 @@ Tripaction only, and no proto is needed.
     - `ProposeEdit` becomes `return s.ProposeEditInZone(ctx, userID, tripID, a, baseVersion, "")`. Its 31 call sites stay as they are.
     - `proposeFix` gains a trailing `zone string` and builds `newFixRun(trip.DayFixRequest{UserID: userID, TripID: t.ID, Timezone: zone})`.
   - `func (s *Service) ApplyInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, baseVersion int64, zone string) (*trip.Trip, *locitypes.ConversationMessage, error)`.
-    - `Apply` becomes `ApplyInZone(..., "")`, so its 58 call sites and `ApplyCurrent` are unchanged.
+    - `Apply` becomes `ApplyInZone(..., "")`, so its 58 call sites are unchanged.
+  - `func (s *Service) ApplyCurrentInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, zone string) (*trip.Trip, *locitypes.ConversationMessage, error)`: `ApplyCurrent`'s body, ending in `ApplyInZone(..., version, zone)`.
+    - `ApplyCurrent` becomes `ApplyCurrentInZone(..., "")`. Telegram (`tripcards/planner.go:152`) keeps calling it and stays zone-less.
+    - Task 4 moves Ask Loci's confirm onto `ApplyCurrentInZone`.
     - `apply` and `applyFix` gain a trailing `zone string`, and `applyFix` sets `req.Timezone = zone`.
 - Comments that state the old rule must be updated: `routeFix`, `tripsToday`, `dayToday`, `editFix`, and `proposeFix`'s "judged as a fix judges it". The new rule is: stored city zone, else the request's, else none (R-F2).
 - Ask Loci's `edit_trip` sends only add actions (`Actions` is set), so `vetActions` never keeps a `fix_day` there. It gets no zone.
@@ -193,16 +202,16 @@ Tripaction only, and no proto is needed.
       - there is one push to the owner;
       - nothing is spent.
     - **"proposal, bad zone".** Pass `"Mars/Olympus"`. The result is `ErrInvalid` containing "I can't tell the local time in Lisbon yet.", with no card and no push.
-    - **"confirm, with zone".** Propose with a zone as above, then call `ApplyInZone(ctx, g.uid, v.ID, nil, 3, "Europe/Lisbon")`. Then:
+    - **"confirm, with zone".** Propose with a zone as above. Then call `ApplyInZone(ctx, g.uid, v.ID, nil, 3, "Europe/Lisbon")` and, on a fresh card, `ApplyCurrentInZone(ctx, g.uid, v.ID, nil, "Europe/Lisbon")` (the trip view's confirm and Ask Loci's). In each case:
       - there is one edit with `meta.Source == trip.FixSource`;
       - `msg.Content == "Skipped C."`;
       - net spend is 1.
-    - **"confirm, no zone".** Propose with a zone, then call `Apply(ctx, g.uid, v.ID, nil, 3)` and, on a fresh card, `ApplyCurrent(ctx, g.uid, v.ID, nil)`. In each case (Review Focus 4):
+    - **"confirm, no zone".** This is Review Focus 4, Telegram's path. Propose with a zone, then call `ApplyCurrent(ctx, g.uid, v.ID, nil)`. Then:
       - `msg.Content == "I can't tell the local time in Lisbon yet."`;
       - no edit;
       - net spend 0;
       - the card is `StatusApplied`.
-- [ ] **Run:** `go test ./internal/domain/tripaction/ -run 'TestRouteFixTakesTheRequestZone|TestRouteFixWithTheFlagOffReadsNoZone|TestRequestZoneReachesEveryFixPath' -count=1`. Expected: FAIL. It does not compile, because `RouteInput.Timezone`, `EditRequest.Timezone`, `ProposeEditInZone` and `ApplyInZone` do not exist yet.
+- [ ] **Run:** `go test ./internal/domain/tripaction/ -run 'TestRouteFixTakesTheRequestZone|TestRouteFixWithTheFlagOffReadsNoZone|TestRequestZoneReachesEveryFixPath' -count=1`. Expected: FAIL. It does not compile, because `RouteInput.Timezone`, `EditRequest.Timezone`, `ProposeEditInZone`, `ApplyInZone` and `ApplyCurrentInZone` do not exist yet.
 - [ ] **Implement** the Interfaces block.
 - [ ] **Run** the three tests, then `go test -race ./internal/domain/tripaction/ -count=1`. Expected: PASS. `TestRouteFixNeedsTheCitysStoredZone` and `TestFixWithNoZoneDoesNotGuess` must pass unchanged: they send no request zone, so they still pin R-F2.
 - [ ] **Commit:** `feat(tripaction): a fix reads the request's zone when the city has none`
@@ -269,22 +278,31 @@ Tripaction only, and no proto is needed.
 - Modify: `internal/domain/chat/handler/trip_actions.go`. The `TripActions` interface's `Apply` becomes `ApplyInZone`, called with `req.Msg.GetTimezone()`.
 - Modify: `internal/domain/assistant/tools_edit.go`
   - `askInput` gains `zone string`.
-  - `withAsk` sets it from `req.GetContext().GetTimezone()`. The zone lives in `ClientContext.timezone`, field 8; `AskAssistantRequest` has no `timezone` field of its own.
+  - `withAsk` sets it from `req.GetContext().GetTimezone()`. The zone is `AskAssistantRequest.context.timezone`, that is `ClientContext.timezone` (field 8); `AskAssistantRequest` has no `timezone` field of its own.
 - Modify: `internal/domain/assistant/tools_fix.go`. The `DayFixRequest` takes `Timezone: ask.zone`. Replace the "No position, time zone or day" comment.
+- Modify: the Ask Loci confirm, which takes `ConfirmActionRequest.timezone` (field 3). That is a separate RPC with no `context`.
+  - `internal/domain/assistant/tools_propose.go:37`: `TripProposer`'s `ApplyCurrent` becomes `ApplyCurrentInZone(ctx, userID, proposalID uuid.UUID, option *int, zone string)`.
+  - `internal/domain/assistant/confirm.go`: add `func (s *Service) ConfirmInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, zone string) (*assistantv1.ConfirmActionResponse, error)`.
+    - `Confirm` becomes `ConfirmInZone(..., "")`, so its 20 test call sites stay as they are.
+    - `confirmTrip` gains `zone string` and calls `ApplyCurrentInZone`.
+  - `internal/domain/assistant/handler.go:77`: call `h.svc.ConfirmInZone(ctx, userID, id, option, req.Msg.GetTimezone())`.
 - Test:
   - `internal/domain/chat/service/chat_trip_actions_test.go`
   - `internal/domain/chat/handler/chat_request_test.go`
   - `internal/domain/chat/handler/trip_proposals_test.go`
   - `internal/domain/chat/handler/trip_actions_test.go`
   - `internal/domain/assistant/tools_fix_test.go`
+  - `internal/domain/assistant/propose_test.go` (`fakeProposer`)
   - `internal/domain/chat/handler/chat_fix_parity_test.go` (integration)
 
 **Interfaces:**
 - Consumes:
-  - From Task 3: `chatv1.ChatRequest.Timezone`, `ProposeTripChangeRequest.Timezone` and `ApplyTripActionRequest.Timezone`.
-  - From Task 2: `RouteInput.Timezone`, `EditRequest.Timezone`, `ProposeEditInZone` and `ApplyInZone`.
-- Produces: `common.ChatContext.Timezone string`.
-- Not in scope: the non-routed bound turn (`chat_trip_actions.go:139`, not edit mode) is never offered a fix, so it takes no zone.
+  - From Task 3: `chatv1.ChatRequest.Timezone`, `ProposeTripChangeRequest.Timezone`, `ApplyTripActionRequest.Timezone` and `assistantv1.ConfirmActionRequest.Timezone`.
+  - From Task 2: `RouteInput.Timezone`, `EditRequest.Timezone`, `ProposeEditInZone`, `ApplyInZone` and `ApplyCurrentInZone`.
+- Produces: `common.ChatContext.Timezone string` and `assistant.Service.ConfirmInZone`.
+- Not in scope:
+  - The non-routed bound turn (`chat_trip_actions.go:139`, not edit mode) is never offered a fix, so it takes no zone.
+  - Telegram's confirm (`messaging/tripcards/planner.go:152`) keeps `ApplyCurrent`, zone-less, by the owner's ruling.
 
 **Steps:**
 
@@ -298,6 +316,10 @@ Tripaction only, and no proto is needed.
   - **`TestFixDayToolPassesTheAsksZone`** (`tools_fix_test.go`). Build the ask as `TestFixDayToolSendsTripEdited` does.
     - With `Context: &assistantv1.ClientContext{Timezone: "Europe/Lisbon"}`, `fakeFixer.got.Timezone == "Europe/Lisbon"`.
     - With no context, it is `""`.
+  - **`TestConfirmTripPassesTheZone`** (`propose_test.go`, built as `TestConfirmTrip_GoesThroughTheTripActionService`). `fakeProposer.ApplyCurrentInZone` records `zone`.
+    - `ConfirmInZone(..., "Europe/Lisbon")` records `"Europe/Lisbon"`.
+    - `Confirm(...)` records `""`.
+    - Through `Handler.ConfirmAction`, a `ConfirmActionRequest{Timezone: "Asia/Tokyo"}` records `"Asia/Tokyo"`.
   - **`TestChatFixTakesTheRequestZoneWhenTheCityHasNone`** (parity, integration).
     - **Setup:** `newFixParity(t, tripaction.FixConfig{Enabled: true})`, then `UPDATE cities SET timezone = NULL` through `p.pool`. The harness has no `Hourly`, so nothing can fill the zone.
     - **No zone:** `capableRequest(fixMessage)` gives `searchEvents`, the version is unchanged and `p.edits(t) == 0`. This is today's behaviour.
@@ -312,7 +334,7 @@ Tripaction only, and no proto is needed.
   - `go test -tags=integration -p 1 -count=1 ./internal/domain/chat/handler/ -run TestChatFixTakesTheRequestZone`
 
   Expected: FAIL.
-- [ ] **Implement** the Files list. Update every fake that implemented the old `ProposeEdit` or `Apply` interface method; `go vet ./...` lists them.
+- [ ] **Implement** the Files list. Update every fake that implemented the old `ProposeEdit`, `Apply` or (assistant's) `ApplyCurrent` interface method; `go vet ./...` lists them.
 - [ ] **Run:**
   - the two commands above;
   - `go test -tags=integration -p 1 -count=1 ./internal/domain/chat/handler/ -run 'TestPhase4ClientReadsAFixAndUndoesIt|TestFixFlagsOffIsToday'`, which must pass unchanged;
@@ -320,3 +342,5 @@ Tripaction only, and no proto is needed.
 
   Expected: PASS.
 - [ ] **Commit:** `feat(chat,assistant): typed fixes, suggestions and confirms carry the device zone`
+
+  Telegram's confirm is the one zone-less path left (Review Focus 4).
