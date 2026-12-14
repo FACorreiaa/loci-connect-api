@@ -68,8 +68,10 @@ type Entitlements struct {
 	PlacesLimit     int32 `protobuf:"varint,5,opt,name=places_limit,json=placesLimit,proto3" json:"places_limit,omitempty"` // 50 free, -1 Pro
 	AdvancedFilters bool  `protobuf:"varint,6,opt,name=advanced_filters,json=advancedFilters,proto3" json:"advanced_filters,omitempty"`
 	ExportFull      bool  `protobuf:"varint,7,opt,name=export_full,json=exportFull,proto3" json:"export_full,omitempty"` // multi-day PDF + Markdown
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// "Fix my day" is switched on for this deployment.
+	FixMyDay      bool `protobuf:"varint,8,opt,name=fix_my_day,json=fixMyDay,proto3" json:"fix_my_day,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Entitlements) Reset() {
@@ -151,12 +153,19 @@ func (x *Entitlements) GetExportFull() bool {
 	return false
 }
 
+func (x *Entitlements) GetFixMyDay() bool {
+	if x != nil {
+		return x.FixMyDay
+	}
+	return false
+}
+
 var File_loci_entitlement_v1_entitlement_proto protoreflect.FileDescriptor
 
 const file_loci_entitlement_v1_entitlement_proto_rawDesc = "" +
 	"\n" +
 	"%loci/entitlement/v1/entitlement.proto\x12\x13loci.entitlement.v1\"\x18\n" +
-	"\x16GetEntitlementsRequest\"\xf4\x01\n" +
+	"\x16GetEntitlementsRequest\"\x92\x02\n" +
 	"\fEntitlements\x12\x12\n" +
 	"\x04plan\x18\x01 \x01(\tR\x04plan\x12\x1d\n" +
 	"\n" +
@@ -167,7 +176,9 @@ const file_loci_entitlement_v1_entitlement_proto_rawDesc = "" +
 	"\fplaces_limit\x18\x05 \x01(\x05R\vplacesLimit\x12)\n" +
 	"\x10advanced_filters\x18\x06 \x01(\bR\x0fadvancedFilters\x12\x1f\n" +
 	"\vexport_full\x18\a \x01(\bR\n" +
-	"exportFull2w\n" +
+	"exportFull\x12\x1c\n" +
+	"\n" +
+	"fix_my_day\x18\b \x01(\bR\bfixMyDay2w\n" +
 	"\x12EntitlementService\x12a\n" +
 	"\x0fGetEntitlements\x12+.loci.entitlement.v1.GetEntitlementsRequest\x1a!.loci.entitlement.v1.EntitlementsBVZTgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/entitlement/v1;entitlementv1b\x06proto3"
 

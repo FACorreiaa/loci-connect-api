@@ -1160,7 +1160,10 @@ type ConfirmActionRequest struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	ProposalId string                 `protobuf:"bytes,1,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
 	// Required for a trip action with options; ignored otherwise.
-	OptionIndex   *int32 `protobuf:"varint,2,opt,name=option_index,json=optionIndex,proto3,oneof" json:"option_index,omitempty"`
+	OptionIndex *int32 `protobuf:"varint,2,opt,name=option_index,json=optionIndex,proto3,oneof" json:"option_index,omitempty"`
+	// The device's IANA zone, e.g. "Europe/Lisbon". A fix judges "today" in it
+	// only when the city has no zone of its own. Never stored.
+	Timezone      string `protobuf:"bytes,3,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1207,6 +1210,13 @@ func (x *ConfirmActionRequest) GetOptionIndex() int32 {
 		return *x.OptionIndex
 	}
 	return 0
+}
+
+func (x *ConfirmActionRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 type ConfirmActionResponse struct {
@@ -1419,11 +1429,12 @@ const file_loci_assistant_assistant_proto_rawDesc = "" +
 	"\x04Done\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1a\n" +
 	"\bdegraded\x18\x02 \x01(\bR\bdegraded\x122\n" +
-	"\x06reason\x18\x03 \x01(\x0e2\x1a.loci.assistant.DoneReasonR\x06reason\"\x83\x01\n" +
+	"\x06reason\x18\x03 \x01(\x0e2\x1a.loci.assistant.DoneReasonR\x06reason\"\xa8\x01\n" +
 	"\x14ConfirmActionRequest\x12)\n" +
 	"\vproposal_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
 	"proposalId\x12/\n" +
-	"\foption_index\x18\x02 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00H\x00R\voptionIndex\x88\x01\x01B\x0f\n" +
+	"\foption_index\x18\x02 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00H\x00R\voptionIndex\x88\x01\x01\x12#\n" +
+	"\btimezone\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18@R\btimezoneB\x0f\n" +
 	"\r_option_index\"s\n" +
 	"\x15ConfirmActionResponse\x12\"\n" +
 	"\fconfirmation\x18\x01 \x01(\tR\fconfirmation\x12-\n" +

@@ -2052,7 +2052,10 @@ type ChatRequest struct {
 	// build keeps getting an answer it can show.
 	Capabilities []ClientCapability `protobuf:"varint,11,rep,packed,name=capabilities,proto3,enum=loci.chat.ClientCapability" json:"capabilities,omitempty"`
 	// What the message is for. Unset behaves as CHAT_INTENT_AUTO.
-	Intent        ChatIntent `protobuf:"varint,12,opt,name=intent,proto3,enum=loci.chat.ChatIntent" json:"intent,omitempty"`
+	Intent ChatIntent `protobuf:"varint,12,opt,name=intent,proto3,enum=loci.chat.ChatIntent" json:"intent,omitempty"`
+	// The device's IANA zone, e.g. "Europe/Lisbon". A fix judges "today" in it
+	// only when the city has no zone of its own. Never stored.
+	Timezone      string `protobuf:"bytes,13,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2169,6 +2172,13 @@ func (x *ChatRequest) GetIntent() ChatIntent {
 		return x.Intent
 	}
 	return ChatIntent_CHAT_INTENT_UNSPECIFIED
+}
+
+func (x *ChatRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 // ChatResponse for chat response
@@ -6586,7 +6596,10 @@ type ProposeTripChangeRequest struct {
 	TripId string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
 	Action *TripAction            `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
 	// The trip version the member was looking at.
-	BaseVersion   int64 `protobuf:"varint,3,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	BaseVersion int64 `protobuf:"varint,3,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	// The device's IANA zone, e.g. "Europe/Lisbon". A fix judges "today" in it
+	// only when the city has no zone of its own. Never stored.
+	Timezone      string `protobuf:"bytes,4,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6640,6 +6653,13 @@ func (x *ProposeTripChangeRequest) GetBaseVersion() int64 {
 		return x.BaseVersion
 	}
 	return 0
+}
+
+func (x *ProposeTripChangeRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 type ListTripProposalsRequest struct {
@@ -6843,7 +6863,10 @@ type ApplyTripActionRequest struct {
 	// Required for actions with options; ignored otherwise.
 	OptionIndex *int32 `protobuf:"varint,2,opt,name=option_index,json=optionIndex,proto3,oneof" json:"option_index,omitempty"`
 	// The trip version the card was shown against.
-	BaseVersion   int64 `protobuf:"varint,3,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	BaseVersion int64 `protobuf:"varint,3,opt,name=base_version,json=baseVersion,proto3" json:"base_version,omitempty"`
+	// The device's IANA zone, e.g. "Europe/Lisbon". A fix judges "today" in it
+	// only when the city has no zone of its own. Never stored.
+	Timezone      string `protobuf:"bytes,4,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6897,6 +6920,13 @@ func (x *ApplyTripActionRequest) GetBaseVersion() int64 {
 		return x.BaseVersion
 	}
 	return 0
+}
+
+func (x *ApplyTripActionRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 type ApplyTripActionResponse struct {
@@ -7768,7 +7798,7 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"\acity_id\x18\x03 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dH\x01R\x06cityId\x88\x01\x01B\t\n" +
 	"\a_nightsB\n" +
 	"\n" +
-	"\b_city_id\"\xe1\x05\n" +
+	"\b_city_id\"\x86\x06\n" +
 	"\vChatRequest\x12.\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tB\n" +
@@ -7788,7 +7818,8 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"\rsuggest_order\x18\n" +
 	" \x01(\bR\fsuggestOrder\x12P\n" +
 	"\fcapabilities\x18\v \x03(\x0e2\x1b.loci.chat.ClientCapabilityB\x0f\xbaH\f\x92\x01\t\x10\x10\"\x05\x82\x01\x02\x10\x01R\fcapabilities\x127\n" +
-	"\x06intent\x18\f \x01(\x0e2\x15.loci.chat.ChatIntentB\b\xbaH\x05\x82\x01\x02\x10\x01R\x06intentB\r\n" +
+	"\x06intent\x18\f \x01(\x0e2\x15.loci.chat.ChatIntentB\b\xbaH\x05\x82\x01\x02\x10\x01R\x06intent\x12#\n" +
+	"\btimezone\x18\r \x01(\tB\a\xbaH\x04r\x02\x18@R\btimezoneB\r\n" +
 	"\v_session_idB\f\n" +
 	"\n" +
 	"_city_nameB\x10\n" +
@@ -8261,11 +8292,12 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"myReaction\x121\n" +
 	"\x06status\x18\r \x01(\x0e2\x19.loci.chat.ProposalStatusR\x06status\x129\n" +
 	"\n" +
-	"created_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\xa0\x01\n" +
+	"created_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\xc5\x01\n" +
 	"\x18ProposeTripChangeRequest\x12!\n" +
 	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x125\n" +
 	"\x06action\x18\x02 \x01(\v2\x15.loci.chat.TripActionB\x06\xbaH\x03\xc8\x01\x01R\x06action\x12*\n" +
-	"\fbase_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\"d\n" +
+	"\fbase_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\x12#\n" +
+	"\btimezone\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18@R\btimezone\"d\n" +
 	"\x18ListTripProposalsRequest\x12!\n" +
 	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x12%\n" +
 	"\x0einclude_closed\x18\x02 \x01(\bR\rincludeClosed\"T\n" +
@@ -8276,12 +8308,13 @@ const file_loci_chat_chat_proto_rawDesc = "" +
 	"proposalId\x12(\n" +
 	"\x05value\x18\x02 \x01(\x05B\x12\xbaH\x0f\x1a\r\x18\x01(\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01R\x05value\"N\n" +
 	"\x15ActionProposalPayload\x125\n" +
-	"\bproposal\x18\x01 \x01(\v2\x19.loci.chat.ActionProposalR\bproposal\"\xb1\x01\n" +
+	"\bproposal\x18\x01 \x01(\v2\x19.loci.chat.ActionProposalR\bproposal\"\xd6\x01\n" +
 	"\x16ApplyTripActionRequest\x12)\n" +
 	"\vproposal_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
 	"proposalId\x12/\n" +
 	"\foption_index\x18\x02 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00H\x00R\voptionIndex\x88\x01\x01\x12*\n" +
-	"\fbase_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersionB\x0f\n" +
+	"\fbase_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\vbaseVersion\x12#\n" +
+	"\btimezone\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18@R\btimezoneB\x0f\n" +
 	"\r_option_index\"\x87\x01\n" +
 	"\x17ApplyTripActionResponse\x12(\n" +
 	"\x04trip\x18\x01 \x01(\v2\x14.loci.trip.TripDraftR\x04trip\x12B\n" +

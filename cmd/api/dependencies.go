@@ -266,7 +266,9 @@ type Dependencies struct {
 	// tripActions is the trip-edit service the chat is wired to. Always set
 	// when the chat service is; the e2e suite reads it to prove the edit meter
 	// is attached.
-	tripActions          *tripaction.Service
+	tripActions *tripaction.Service
+	// fix is "Fix my day"'s switches, read once at the top of initHandlers.
+	fix                  tripaction.FixConfig
 	LocalContextHandler  *localcontext.Handler
 	CompareHandler       *compare.Handler
 	PricingHandler       *pricing.Handler
@@ -704,7 +706,7 @@ func (d *Dependencies) initAssistant(members assistant.TripResolver, friends ass
 			Edits: edits, TripEditEnabled: envFlag("ASSISTANT_TRIP_EDIT_ENABLED", false),
 			// FIX_MY_DAY_ENABLED (default off) adds fix_day, beside edit_trip:
 			// it needs ASSISTANT_TRIP_EDIT_ENABLED on as well.
-			Fixes: fixes, FixDayEnabled: envFlag("FIX_MY_DAY_ENABLED", false),
+			Fixes: fixes, FixDayEnabled: d.fix.Enabled,
 			// Read at call time: d.TripHandler gains options after this.
 			PresentTrip: func(ctx context.Context, viewer uuid.UUID, t *trip.Trip) *tripv1.TripDraft {
 				return d.TripHandler.PresentTrip(ctx, viewer, t)
@@ -1054,6 +1056,7 @@ func (d *Dependencies) initMFA() error {
 
 // initHandlers initializes all handler dependencies
 func (d *Dependencies) initHandlers() error {
+	d.fix = fixConfig(d.Logger)
 	d.AuthHandler = handler.NewAuthHandler(d.AuthService, d.Logger)
 	if d.MFAService != nil {
 		d.AuthHandler.WithMFA(d.MFAService)
@@ -1330,7 +1333,7 @@ func (d *Dependencies) initHandlers() error {
 				// the weather licence allows (nil on OpenWeather without
 				// OPENMETEO_API_KEY); hours come only from stored checks (nil
 				// with PLACE_CHECK_ENABLED off).
-				Fix:      fixConfig(d.Logger),
+				Fix:      d.fix,
 				FixStore: tripaction.NewFixStore(d.DB.Pool),
 				Hourly: newFixForecast(func(baseURL, apiKey string) *localcontext.OpenMeteoAdapter {
 					return localcontext.NewOpenMeteoAdapter(baseURL, apiKey, signalCache)
@@ -1508,7 +1511,7 @@ func (d *Dependencies) initHandlers() error {
 	// with role "admin" (see reviewdomain.Handler.WithAdmins).
 	d.ReviewHandler = reviewdomain.NewHandler(d.ReviewSvc, d.Logger).
 		WithAdmins(append([]string{d.Config.Auth.AdminEmail}, d.Config.Auth.AdminEmails...)...)
-	d.EntitlementHandler = entitlement.NewHandler(d.SubscriptionService, d.ListRepo, d.FavoritesRepo)
+	d.EntitlementHandler = entitlement.NewHandler(d.SubscriptionService, d.ListRepo, d.FavoritesRepo).WithFixMyDay(fixMyDayOn(d.fix, d.tripActions))
 	d.PlaceIntelligenceHandler = placeintel.NewHandler(d.DB.Pool, d.Logger).
 		WithCityResolver(placeCityResolverAdapter{resolver: d.CityResolver}).
 		WithPOIUpserter(placePOIUpserterAdapter{repo: d.POIRepo})
