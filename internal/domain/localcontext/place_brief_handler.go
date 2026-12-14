@@ -37,6 +37,7 @@ type PlaceHero struct {
 	Cities     PlaceCities
 	Conditions ConditionsProvider // nil: fallback adapter only
 	Photos     CityPhotoSource    // nil: no photos
+	Highlights HighlightSource    // nil: GetPlaceHighlights answers an empty list
 }
 
 // WithPlaceHero turns GetPlaceBrief on. Without it the RPC answers

@@ -1622,7 +1622,12 @@ func (d *Dependencies) initHandlers() error {
 		if d.Config.CityPhoto.PublicBaseURL != "" {
 			photos = cityphoto.NewRepository(d.DB.Pool)
 		}
-		d.LocalContextHandler = d.LocalContextHandler.WithPlaceHero(localcontext.PlaceHero{Cities: cities, Conditions: conditions, Photos: photos})
+		d.LocalContextHandler = d.LocalContextHandler.WithPlaceHero(localcontext.PlaceHero{
+			Cities: cities, Conditions: conditions, Photos: photos,
+			// The concrete repository: d.POIRepo is the interface, which has no
+			// highlights method.
+			Highlights: poirepo.NewRepository(d.DB.Pool, d.Logger),
+		})
 	}
 
 	// Give the trip handler the same forecast source, so a packing list can be
