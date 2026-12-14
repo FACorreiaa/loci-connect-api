@@ -47,7 +47,7 @@ func TestGetPlaceHighlightsLimit(t *testing.T) {
 	for _, tc := range []struct {
 		in   int32
 		want int
-	}{{0, 8}, {5, 5}, {12, 12}, {50, 12}} {
+	}{{-3, 8}, {0, 8}, {5, 5}, {12, 12}, {50, 12}} {
 		t.Run(fmt.Sprint(tc.in), func(t *testing.T) {
 			src := &fakeHighlights{}
 			h := highlightsHandler(src, &fakePlaceCities{}, quietLogger())

@@ -93,6 +93,25 @@ func TestHighlightsByCity(t *testing.T) {
 		assert.Equal(t, "https://img.example/first.jpg", got[0].ImageURL)
 	})
 
+	// uniq_poi_city_name makes two places with one name in one city
+	// impossible, so id is a last resort that cannot be reached by a tie on
+	// name. This pins what can be: places equal on every quality column come
+	// back in name order, the same on every call, and the cut at three per
+	// category keeps the same ones.
+	t.Run("equal quality is ordered by name, every time", func(t *testing.T) {
+		c := uuid.New()
+		insertTestCity(t, c, "HighlightTie-"+uuid.NewString()[:8])
+		for _, n := range []string{"Delta", "Bravo", "Echo", "Alpha", "Charlie"} {
+			insertCreditedImage(t, insertRatedPOI(t, c, n, "museum", 5, false), "https://img.example/"+n+".jpg", 0)
+		}
+		for range 5 {
+			got, err := repo.HighlightsByCity(ctx, c, 12)
+			require.NoError(t, err)
+			require.Len(t, got, 3)
+			assert.Equal(t, []string{"Alpha", "Bravo", "Charlie"}, []string{got[0].Name, got[1].Name, got[2].Name})
+		}
+	})
+
 	t.Run("a city with nothing is an empty slice", func(t *testing.T) {
 		c := uuid.New()
 		insertTestCity(t, c, "HighlightEmpty-"+uuid.NewString()[:8])

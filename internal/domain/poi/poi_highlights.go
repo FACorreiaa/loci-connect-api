@@ -45,13 +45,13 @@ WITH c AS (
 ), r AS (
   SELECT *, ROW_NUMBER() OVER (
            PARTITION BY lower(category)
-           ORDER BY is_verified DESC, rating_count DESC, rating DESC, name) AS per_cat
+           ORDER BY is_verified DESC, rating_count DESC, rating DESC, name, id) AS per_cat
   FROM c
 )
 SELECT id, name, category, lat, lon, url, attribution, licence, source_page_url
 FROM r
 WHERE per_cat <= 3
-ORDER BY is_verified DESC, rating_count DESC, rating DESC, name
+ORDER BY is_verified DESC, rating_count DESC, rating DESC, name, id
 LIMIT $2`
 
 // HighlightsByCity lists up to limit of a city's places that have a credited
