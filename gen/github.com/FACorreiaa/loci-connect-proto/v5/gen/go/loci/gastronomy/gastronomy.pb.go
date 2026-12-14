@@ -377,7 +377,11 @@ type GetCityGastronomyRequest struct {
 	//
 	//	*GetCityGastronomyRequest_CityName
 	//	*GetCityGastronomyRequest_CityId
-	City          isGetCityGastronomyRequest_City `protobuf_oneof:"city"`
+	City isGetCityGastronomyRequest_City `protobuf_oneof:"city"`
+	// When true, answer only from cache: a city with no cached gastronomy
+	// returns NotFound instead of generating. The landing screen sets it so
+	// loading the dashboard never spends model budget.
+	CachedOnly    bool `protobuf:"varint,3,opt,name=cached_only,json=cachedOnly,proto3" json:"cached_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -435,6 +439,13 @@ func (x *GetCityGastronomyRequest) GetCityId() string {
 		}
 	}
 	return ""
+}
+
+func (x *GetCityGastronomyRequest) GetCachedOnly() bool {
+	if x != nil {
+		return x.CachedOnly
+	}
+	return false
 }
 
 type isGetCityGastronomyRequest_City interface {
@@ -547,11 +558,13 @@ const file_loci_gastronomy_gastronomy_proto_rawDesc = "" +
 	"\x13culinary_traditions\x18\x04 \x03(\tB\x0f\xbaH\f\x92\x01\t\x10\x14\"\x05r\x03\x18\xf4\x03R\x12culinaryTraditions\x127\n" +
 	"\x06dishes\x18\x05 \x03(\v2\x15.loci.gastronomy.DishB\b\xbaH\x05\x92\x01\x02\x10\x1eR\x06dishes\x120\n" +
 	"\vdining_tips\x18\x06 \x03(\tB\x0f\xbaH\f\x92\x01\t\x10\x14\"\x05r\x03\x18\xf4\x03R\n" +
-	"diningTips\"y\n" +
+	"diningTips\"\x9a\x01\n" +
 	"\x18GetCityGastronomyRequest\x12)\n" +
 	"\tcity_name\x18\x01 \x01(\tB\n" +
 	"\xbaH\ar\x05\x10\x01\x18\xc8\x01H\x00R\bcityName\x12#\n" +
-	"\acity_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\x06cityIdB\r\n" +
+	"\acity_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\x06cityId\x12\x1f\n" +
+	"\vcached_only\x18\x03 \x01(\bR\n" +
+	"cachedOnlyB\r\n" +
 	"\x04city\x12\x05\xbaH\x02\b\x01\"|\n" +
 	"\x19GetCityGastronomyResponse\x12G\n" +
 	"\n" +

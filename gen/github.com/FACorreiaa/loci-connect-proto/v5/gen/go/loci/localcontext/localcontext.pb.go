@@ -1635,6 +1635,990 @@ func (x *HereBrief) GetStale() bool {
 	return false
 }
 
+// PlaceCoordinates is the caller's position. Clients round to 2 decimals
+// (~1 km) before sending; the server rounds again and never logs it.
+type PlaceCoordinates struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Latitude      float64                `protobuf:"fixed64,1,opt,name=latitude,proto3" json:"latitude,omitempty"`
+	Longitude     float64                `protobuf:"fixed64,2,opt,name=longitude,proto3" json:"longitude,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlaceCoordinates) Reset() {
+	*x = PlaceCoordinates{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlaceCoordinates) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlaceCoordinates) ProtoMessage() {}
+
+func (x *PlaceCoordinates) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlaceCoordinates.ProtoReflect.Descriptor instead.
+func (*PlaceCoordinates) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *PlaceCoordinates) GetLatitude() float64 {
+	if x != nil {
+		return x.Latitude
+	}
+	return 0
+}
+
+func (x *PlaceCoordinates) GetLongitude() float64 {
+	if x != nil {
+		return x.Longitude
+	}
+	return 0
+}
+
+type GetPlaceBriefRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Where to describe. device: the caller is standing there. city_id: a trip
+	// city. city_name: the profile's home city (free text, never creates a city).
+	//
+	// Types that are valid to be assigned to Where:
+	//
+	//	*GetPlaceBriefRequest_Device
+	//	*GetPlaceBriefRequest_CityId
+	//	*GetPlaceBriefRequest_CityName
+	Where isGetPlaceBriefRequest_Where `protobuf_oneof:"where"`
+	// IANA zone of the device, e.g. "Europe/Lisbon". Used for this response's
+	// clock only; never stored and never sent to the weather provider.
+	DeviceTimeZone *string `protobuf:"bytes,4,opt,name=device_time_zone,json=deviceTimeZone,proto3,oneof" json:"device_time_zone,omitempty"`
+	// ISO 3166-1 alpha-2. Disambiguates city_name ("Paris", "FR").
+	CountryCode   *string `protobuf:"bytes,5,opt,name=country_code,json=countryCode,proto3,oneof" json:"country_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPlaceBriefRequest) Reset() {
+	*x = GetPlaceBriefRequest{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPlaceBriefRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPlaceBriefRequest) ProtoMessage() {}
+
+func (x *GetPlaceBriefRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPlaceBriefRequest.ProtoReflect.Descriptor instead.
+func (*GetPlaceBriefRequest) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *GetPlaceBriefRequest) GetWhere() isGetPlaceBriefRequest_Where {
+	if x != nil {
+		return x.Where
+	}
+	return nil
+}
+
+func (x *GetPlaceBriefRequest) GetDevice() *PlaceCoordinates {
+	if x != nil {
+		if x, ok := x.Where.(*GetPlaceBriefRequest_Device); ok {
+			return x.Device
+		}
+	}
+	return nil
+}
+
+func (x *GetPlaceBriefRequest) GetCityId() string {
+	if x != nil {
+		if x, ok := x.Where.(*GetPlaceBriefRequest_CityId); ok {
+			return x.CityId
+		}
+	}
+	return ""
+}
+
+func (x *GetPlaceBriefRequest) GetCityName() string {
+	if x != nil {
+		if x, ok := x.Where.(*GetPlaceBriefRequest_CityName); ok {
+			return x.CityName
+		}
+	}
+	return ""
+}
+
+func (x *GetPlaceBriefRequest) GetDeviceTimeZone() string {
+	if x != nil && x.DeviceTimeZone != nil {
+		return *x.DeviceTimeZone
+	}
+	return ""
+}
+
+func (x *GetPlaceBriefRequest) GetCountryCode() string {
+	if x != nil && x.CountryCode != nil {
+		return *x.CountryCode
+	}
+	return ""
+}
+
+type isGetPlaceBriefRequest_Where interface {
+	isGetPlaceBriefRequest_Where()
+}
+
+type GetPlaceBriefRequest_Device struct {
+	Device *PlaceCoordinates `protobuf:"bytes,1,opt,name=device,proto3,oneof"`
+}
+
+type GetPlaceBriefRequest_CityId struct {
+	CityId string `protobuf:"bytes,2,opt,name=city_id,json=cityId,proto3,oneof"`
+}
+
+type GetPlaceBriefRequest_CityName struct {
+	CityName string `protobuf:"bytes,3,opt,name=city_name,json=cityName,proto3,oneof"`
+}
+
+func (*GetPlaceBriefRequest_Device) isGetPlaceBriefRequest_Where() {}
+
+func (*GetPlaceBriefRequest_CityId) isGetPlaceBriefRequest_Where() {}
+
+func (*GetPlaceBriefRequest_CityName) isGetPlaceBriefRequest_Where() {}
+
+// ResolvedCity is the city the brief is about. Empty id when the place is
+// rural or unknown: the hero then names the region and shows no photo.
+type ResolvedCity struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Id          string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name        string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	CountryCode string                 `protobuf:"bytes,3,opt,name=country_code,json=countryCode,proto3" json:"country_code,omitempty"`
+	// City centre, 2 decimals.
+	Latitude  float64 `protobuf:"fixed64,4,opt,name=latitude,proto3" json:"latitude,omitempty"`
+	Longitude float64 `protobuf:"fixed64,5,opt,name=longitude,proto3" json:"longitude,omitempty"`
+	// IANA zone, empty when unknown.
+	TimeZone      string `protobuf:"bytes,6,opt,name=time_zone,json=timeZone,proto3" json:"time_zone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolvedCity) Reset() {
+	*x = ResolvedCity{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolvedCity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolvedCity) ProtoMessage() {}
+
+func (x *ResolvedCity) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolvedCity.ProtoReflect.Descriptor instead.
+func (*ResolvedCity) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *ResolvedCity) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ResolvedCity) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ResolvedCity) GetCountryCode() string {
+	if x != nil {
+		return x.CountryCode
+	}
+	return ""
+}
+
+func (x *ResolvedCity) GetLatitude() float64 {
+	if x != nil {
+		return x.Latitude
+	}
+	return 0
+}
+
+func (x *ResolvedCity) GetLongitude() float64 {
+	if x != nil {
+		return x.Longitude
+	}
+	return 0
+}
+
+func (x *ResolvedCity) GetTimeZone() string {
+	if x != nil {
+		return x.TimeZone
+	}
+	return ""
+}
+
+// CurrentConditions is the weather now. Absent when the provider that
+// answered has no "now" reading.
+type CurrentConditions struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	AsOf       *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=as_of,json=asOf,proto3" json:"as_of,omitempty"`
+	TempC      float64                `protobuf:"fixed64,2,opt,name=temp_c,json=tempC,proto3" json:"temp_c,omitempty"`
+	FeelsLikeC float64                `protobuf:"fixed64,3,opt,name=feels_like_c,json=feelsLikeC,proto3" json:"feels_like_c,omitempty"`
+	// Provider code, e.g. "PartlyCloudy", "Rain". Clients map it to a symbol.
+	ConditionCode string `protobuf:"bytes,4,opt,name=condition_code,json=conditionCode,proto3" json:"condition_code,omitempty"`
+	// Human words in the WeatherDay.condition vocabulary ("Clear", "Rain").
+	Condition     string `protobuf:"bytes,5,opt,name=condition,proto3" json:"condition,omitempty"`
+	IsDaylight    bool   `protobuf:"varint,6,opt,name=is_daylight,json=isDaylight,proto3" json:"is_daylight,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CurrentConditions) Reset() {
+	*x = CurrentConditions{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CurrentConditions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CurrentConditions) ProtoMessage() {}
+
+func (x *CurrentConditions) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CurrentConditions.ProtoReflect.Descriptor instead.
+func (*CurrentConditions) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *CurrentConditions) GetAsOf() *timestamppb.Timestamp {
+	if x != nil {
+		return x.AsOf
+	}
+	return nil
+}
+
+func (x *CurrentConditions) GetTempC() float64 {
+	if x != nil {
+		return x.TempC
+	}
+	return 0
+}
+
+func (x *CurrentConditions) GetFeelsLikeC() float64 {
+	if x != nil {
+		return x.FeelsLikeC
+	}
+	return 0
+}
+
+func (x *CurrentConditions) GetConditionCode() string {
+	if x != nil {
+		return x.ConditionCode
+	}
+	return ""
+}
+
+func (x *CurrentConditions) GetCondition() string {
+	if x != nil {
+		return x.Condition
+	}
+	return ""
+}
+
+func (x *CurrentConditions) GetIsDaylight() bool {
+	if x != nil {
+		return x.IsDaylight
+	}
+	return false
+}
+
+// ForecastDay is one local calendar day at the place.
+type ForecastDay struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Start of the day, local midnight at the place, as an instant.
+	Date          *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=date,proto3" json:"date,omitempty"`
+	HighC         float64                `protobuf:"fixed64,2,opt,name=high_c,json=highC,proto3" json:"high_c,omitempty"`
+	LowC          float64                `protobuf:"fixed64,3,opt,name=low_c,json=lowC,proto3" json:"low_c,omitempty"`
+	ConditionCode string                 `protobuf:"bytes,4,opt,name=condition_code,json=conditionCode,proto3" json:"condition_code,omitempty"`
+	Condition     string                 `protobuf:"bytes,5,opt,name=condition,proto3" json:"condition,omitempty"`
+	// Chance of precipitation, 0..1.
+	PrecipProb float64 `protobuf:"fixed64,6,opt,name=precip_prob,json=precipProb,proto3" json:"precip_prob,omitempty"`
+	// Unset in polar day/night or when the provider has no sun times.
+	Sunrise       *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=sunrise,proto3,oneof" json:"sunrise,omitempty"`
+	Sunset        *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=sunset,proto3,oneof" json:"sunset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForecastDay) Reset() {
+	*x = ForecastDay{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForecastDay) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForecastDay) ProtoMessage() {}
+
+func (x *ForecastDay) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForecastDay.ProtoReflect.Descriptor instead.
+func (*ForecastDay) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *ForecastDay) GetDate() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Date
+	}
+	return nil
+}
+
+func (x *ForecastDay) GetHighC() float64 {
+	if x != nil {
+		return x.HighC
+	}
+	return 0
+}
+
+func (x *ForecastDay) GetLowC() float64 {
+	if x != nil {
+		return x.LowC
+	}
+	return 0
+}
+
+func (x *ForecastDay) GetConditionCode() string {
+	if x != nil {
+		return x.ConditionCode
+	}
+	return ""
+}
+
+func (x *ForecastDay) GetCondition() string {
+	if x != nil {
+		return x.Condition
+	}
+	return ""
+}
+
+func (x *ForecastDay) GetPrecipProb() float64 {
+	if x != nil {
+		return x.PrecipProb
+	}
+	return 0
+}
+
+func (x *ForecastDay) GetSunrise() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Sunrise
+	}
+	return nil
+}
+
+func (x *ForecastDay) GetSunset() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Sunset
+	}
+	return nil
+}
+
+// WeatherAttribution names the provider that answered. Its terms require the
+// mark and the legal link wherever its data is shown.
+type WeatherAttribution struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// "weatherkit", "openweather", "openmeteo".
+	Provider string `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
+	// Display name, e.g. "Apple Weather".
+	ServiceName string `protobuf:"bytes,2,opt,name=service_name,json=serviceName,proto3" json:"service_name,omitempty"`
+	// Absolute logo URLs for light and dark backgrounds; empty when the
+	// provider has none (show service_name as text).
+	LogoLightUrl  string `protobuf:"bytes,3,opt,name=logo_light_url,json=logoLightUrl,proto3" json:"logo_light_url,omitempty"`
+	LogoDarkUrl   string `protobuf:"bytes,4,opt,name=logo_dark_url,json=logoDarkUrl,proto3" json:"logo_dark_url,omitempty"`
+	LegalUrl      string `protobuf:"bytes,5,opt,name=legal_url,json=legalUrl,proto3" json:"legal_url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WeatherAttribution) Reset() {
+	*x = WeatherAttribution{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WeatherAttribution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WeatherAttribution) ProtoMessage() {}
+
+func (x *WeatherAttribution) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WeatherAttribution.ProtoReflect.Descriptor instead.
+func (*WeatherAttribution) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *WeatherAttribution) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *WeatherAttribution) GetServiceName() string {
+	if x != nil {
+		return x.ServiceName
+	}
+	return ""
+}
+
+func (x *WeatherAttribution) GetLogoLightUrl() string {
+	if x != nil {
+		return x.LogoLightUrl
+	}
+	return ""
+}
+
+func (x *WeatherAttribution) GetLogoDarkUrl() string {
+	if x != nil {
+		return x.LogoDarkUrl
+	}
+	return ""
+}
+
+func (x *WeatherAttribution) GetLegalUrl() string {
+	if x != nil {
+		return x.LegalUrl
+	}
+	return ""
+}
+
+// CityPhoto is a small, already-blurred picture of the city. The credit is
+// required by the licence and must be shown with it.
+type CityPhoto struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	BlurredUrl string                 `protobuf:"bytes,1,opt,name=blurred_url,json=blurredUrl,proto3" json:"blurred_url,omitempty"`
+	// "#RRGGBB", painted before the image arrives.
+	DominantColor string `protobuf:"bytes,2,opt,name=dominant_color,json=dominantColor,proto3" json:"dominant_color,omitempty"`
+	Width         int32  `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height        int32  `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	Author        string `protobuf:"bytes,5,opt,name=author,proto3" json:"author,omitempty"`
+	// e.g. "CC BY-SA 4.0".
+	Licence string `protobuf:"bytes,6,opt,name=licence,proto3" json:"licence,omitempty"`
+	// The file's description page, for the credit to link to.
+	SourceUrl string `protobuf:"bytes,7,opt,name=source_url,json=sourceUrl,proto3" json:"source_url,omitempty"`
+	// True when the shown image is a derivative (blurred) of the original.
+	Modified      bool `protobuf:"varint,8,opt,name=modified,proto3" json:"modified,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CityPhoto) Reset() {
+	*x = CityPhoto{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CityPhoto) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CityPhoto) ProtoMessage() {}
+
+func (x *CityPhoto) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CityPhoto.ProtoReflect.Descriptor instead.
+func (*CityPhoto) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *CityPhoto) GetBlurredUrl() string {
+	if x != nil {
+		return x.BlurredUrl
+	}
+	return ""
+}
+
+func (x *CityPhoto) GetDominantColor() string {
+	if x != nil {
+		return x.DominantColor
+	}
+	return ""
+}
+
+func (x *CityPhoto) GetWidth() int32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *CityPhoto) GetHeight() int32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *CityPhoto) GetAuthor() string {
+	if x != nil {
+		return x.Author
+	}
+	return ""
+}
+
+func (x *CityPhoto) GetLicence() string {
+	if x != nil {
+		return x.Licence
+	}
+	return ""
+}
+
+func (x *CityPhoto) GetSourceUrl() string {
+	if x != nil {
+		return x.SourceUrl
+	}
+	return ""
+}
+
+func (x *CityPhoto) GetModified() bool {
+	if x != nil {
+		return x.Modified
+	}
+	return false
+}
+
+type PlaceBrief struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Place   *HerePlace             `protobuf:"bytes,1,opt,name=place,proto3" json:"place,omitempty"`
+	City    *ResolvedCity          `protobuf:"bytes,2,opt,name=city,proto3" json:"city,omitempty"`
+	Current *CurrentConditions     `protobuf:"bytes,3,opt,name=current,proto3,oneof" json:"current,omitempty"`
+	// Up to 10 days from today, local to the place. Fewer when the provider
+	// that answered has fewer; never padded.
+	Daily       []*ForecastDay      `protobuf:"bytes,4,rep,name=daily,proto3" json:"daily,omitempty"`
+	Attribution *WeatherAttribution `protobuf:"bytes,5,opt,name=attribution,proto3" json:"attribution,omitempty"`
+	// Unset until the city has a usable, credited photo.
+	Photo *CityPhoto `protobuf:"bytes,6,opt,name=photo,proto3,oneof" json:"photo,omitempty"`
+	// True when the forecast is a placeholder (no provider configured).
+	WeatherIsEstimated bool `protobuf:"varint,7,opt,name=weather_is_estimated,json=weatherIsEstimated,proto3" json:"weather_is_estimated,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *PlaceBrief) Reset() {
+	*x = PlaceBrief{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlaceBrief) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlaceBrief) ProtoMessage() {}
+
+func (x *PlaceBrief) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlaceBrief.ProtoReflect.Descriptor instead.
+func (*PlaceBrief) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *PlaceBrief) GetPlace() *HerePlace {
+	if x != nil {
+		return x.Place
+	}
+	return nil
+}
+
+func (x *PlaceBrief) GetCity() *ResolvedCity {
+	if x != nil {
+		return x.City
+	}
+	return nil
+}
+
+func (x *PlaceBrief) GetCurrent() *CurrentConditions {
+	if x != nil {
+		return x.Current
+	}
+	return nil
+}
+
+func (x *PlaceBrief) GetDaily() []*ForecastDay {
+	if x != nil {
+		return x.Daily
+	}
+	return nil
+}
+
+func (x *PlaceBrief) GetAttribution() *WeatherAttribution {
+	if x != nil {
+		return x.Attribution
+	}
+	return nil
+}
+
+func (x *PlaceBrief) GetPhoto() *CityPhoto {
+	if x != nil {
+		return x.Photo
+	}
+	return nil
+}
+
+func (x *PlaceBrief) GetWeatherIsEstimated() bool {
+	if x != nil {
+		return x.WeatherIsEstimated
+	}
+	return false
+}
+
+type GetPlaceHighlightsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Where:
+	//
+	//	*GetPlaceHighlightsRequest_Device
+	//	*GetPlaceHighlightsRequest_CityId
+	Where         isGetPlaceHighlightsRequest_Where `protobuf_oneof:"where"`
+	Limit         int32                             `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPlaceHighlightsRequest) Reset() {
+	*x = GetPlaceHighlightsRequest{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPlaceHighlightsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPlaceHighlightsRequest) ProtoMessage() {}
+
+func (x *GetPlaceHighlightsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPlaceHighlightsRequest.ProtoReflect.Descriptor instead.
+func (*GetPlaceHighlightsRequest) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *GetPlaceHighlightsRequest) GetWhere() isGetPlaceHighlightsRequest_Where {
+	if x != nil {
+		return x.Where
+	}
+	return nil
+}
+
+func (x *GetPlaceHighlightsRequest) GetDevice() *PlaceCoordinates {
+	if x != nil {
+		if x, ok := x.Where.(*GetPlaceHighlightsRequest_Device); ok {
+			return x.Device
+		}
+	}
+	return nil
+}
+
+func (x *GetPlaceHighlightsRequest) GetCityId() string {
+	if x != nil {
+		if x, ok := x.Where.(*GetPlaceHighlightsRequest_CityId); ok {
+			return x.CityId
+		}
+	}
+	return ""
+}
+
+func (x *GetPlaceHighlightsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type isGetPlaceHighlightsRequest_Where interface {
+	isGetPlaceHighlightsRequest_Where()
+}
+
+type GetPlaceHighlightsRequest_Device struct {
+	Device *PlaceCoordinates `protobuf:"bytes,1,opt,name=device,proto3,oneof"`
+}
+
+type GetPlaceHighlightsRequest_CityId struct {
+	CityId string `protobuf:"bytes,2,opt,name=city_id,json=cityId,proto3,oneof"`
+}
+
+func (*GetPlaceHighlightsRequest_Device) isGetPlaceHighlightsRequest_Where() {}
+
+func (*GetPlaceHighlightsRequest_CityId) isGetPlaceHighlightsRequest_Where() {}
+
+// PlaceHighlight is a place worth seeing, from Loci's own catalogue. Every
+// highlight has a credited photo. Clients compute distance and bearing from
+// their own position; the server only sees a rounded one.
+type PlaceHighlight struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	PoiId          string                 `protobuf:"bytes,1,opt,name=poi_id,json=poiId,proto3" json:"poi_id,omitempty"`
+	Name           string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Category       string                 `protobuf:"bytes,3,opt,name=category,proto3" json:"category,omitempty"`
+	Latitude       float64                `protobuf:"fixed64,4,opt,name=latitude,proto3" json:"latitude,omitempty"`
+	Longitude      float64                `protobuf:"fixed64,5,opt,name=longitude,proto3" json:"longitude,omitempty"`
+	ImageUrl       string                 `protobuf:"bytes,6,opt,name=image_url,json=imageUrl,proto3" json:"image_url,omitempty"`
+	ImageAuthor    string                 `protobuf:"bytes,7,opt,name=image_author,json=imageAuthor,proto3" json:"image_author,omitempty"`
+	ImageLicence   string                 `protobuf:"bytes,8,opt,name=image_licence,json=imageLicence,proto3" json:"image_licence,omitempty"`
+	ImageSourceUrl string                 `protobuf:"bytes,9,opt,name=image_source_url,json=imageSourceUrl,proto3" json:"image_source_url,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PlaceHighlight) Reset() {
+	*x = PlaceHighlight{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlaceHighlight) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlaceHighlight) ProtoMessage() {}
+
+func (x *PlaceHighlight) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlaceHighlight.ProtoReflect.Descriptor instead.
+func (*PlaceHighlight) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *PlaceHighlight) GetPoiId() string {
+	if x != nil {
+		return x.PoiId
+	}
+	return ""
+}
+
+func (x *PlaceHighlight) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PlaceHighlight) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *PlaceHighlight) GetLatitude() float64 {
+	if x != nil {
+		return x.Latitude
+	}
+	return 0
+}
+
+func (x *PlaceHighlight) GetLongitude() float64 {
+	if x != nil {
+		return x.Longitude
+	}
+	return 0
+}
+
+func (x *PlaceHighlight) GetImageUrl() string {
+	if x != nil {
+		return x.ImageUrl
+	}
+	return ""
+}
+
+func (x *PlaceHighlight) GetImageAuthor() string {
+	if x != nil {
+		return x.ImageAuthor
+	}
+	return ""
+}
+
+func (x *PlaceHighlight) GetImageLicence() string {
+	if x != nil {
+		return x.ImageLicence
+	}
+	return ""
+}
+
+func (x *PlaceHighlight) GetImageSourceUrl() string {
+	if x != nil {
+		return x.ImageSourceUrl
+	}
+	return ""
+}
+
+type GetPlaceHighlightsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Best first. May be empty: clients hide the section.
+	Highlights    []*PlaceHighlight `protobuf:"bytes,1,rep,name=highlights,proto3" json:"highlights,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPlaceHighlightsResponse) Reset() {
+	*x = GetPlaceHighlightsResponse{}
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPlaceHighlightsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPlaceHighlightsResponse) ProtoMessage() {}
+
+func (x *GetPlaceHighlightsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_localcontext_localcontext_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPlaceHighlightsResponse.ProtoReflect.Descriptor instead.
+func (*GetPlaceHighlightsResponse) Descriptor() ([]byte, []int) {
+	return file_loci_localcontext_localcontext_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *GetPlaceHighlightsResponse) GetHighlights() []*PlaceHighlight {
+	if x != nil {
+		return x.Highlights
+	}
+	return nil
+}
+
 var File_loci_localcontext_localcontext_proto protoreflect.FileDescriptor
 
 const file_loci_localcontext_localcontext_proto_rawDesc = "" +
@@ -1774,7 +2758,100 @@ const file_loci_localcontext_localcontext_proto_rawDesc = "" +
 	"disruption\x18\x06 \x03(\v2!.loci.localcontext.NewsTickerItemR\n" +
 	"disruption\x12<\n" +
 	"\bwhats_on\x18\a \x03(\v2!.loci.localcontext.NewsTickerItemR\awhatsOn\x12\x14\n" +
-	"\x05stale\x18\b \x01(\bR\x05stale*\xd2\x01\n" +
+	"\x05stale\x18\b \x01(\bR\x05stale\"~\n" +
+	"\x10PlaceCoordinates\x123\n" +
+	"\blatitude\x18\x01 \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x80V@)\x00\x00\x00\x00\x00\x80V\xc0R\blatitude\x125\n" +
+	"\tlongitude\x18\x02 \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x80f@)\x00\x00\x00\x00\x00\x80f\xc0R\tlongitude\"\xd4\x02\n" +
+	"\x14GetPlaceBriefRequest\x12=\n" +
+	"\x06device\x18\x01 \x01(\v2#.loci.localcontext.PlaceCoordinatesH\x00R\x06device\x12#\n" +
+	"\acity_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\x06cityId\x12)\n" +
+	"\tcity_name\x18\x03 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01H\x00R\bcityName\x126\n" +
+	"\x10device_time_zone\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18@H\x01R\x0edeviceTimeZone\x88\x01\x01\x12?\n" +
+	"\fcountry_code\x18\x05 \x01(\tB\x17\xbaH\x14r\x122\r^[A-Za-z]{2}$\x98\x01\x02H\x02R\vcountryCode\x88\x01\x01B\x0e\n" +
+	"\x05where\x12\x05\xbaH\x02\b\x01B\x13\n" +
+	"\x11_device_time_zoneB\x0f\n" +
+	"\r_country_code\"\xc8\x01\n" +
+	"\fResolvedCity\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
+	"\x04name\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xc8\x01R\x04name\x12*\n" +
+	"\fcountry_code\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\x02R\vcountryCode\x12\x1a\n" +
+	"\blatitude\x18\x04 \x01(\x01R\blatitude\x12\x1c\n" +
+	"\tlongitude\x18\x05 \x01(\x01R\tlongitude\x12$\n" +
+	"\ttime_zone\x18\x06 \x01(\tB\a\xbaH\x04r\x02\x18@R\btimeZone\"\xf5\x01\n" +
+	"\x11CurrentConditions\x12/\n" +
+	"\x05as_of\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04asOf\x12\x15\n" +
+	"\x06temp_c\x18\x02 \x01(\x01R\x05tempC\x12 \n" +
+	"\ffeels_like_c\x18\x03 \x01(\x01R\n" +
+	"feelsLikeC\x12.\n" +
+	"\x0econdition_code\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18@R\rconditionCode\x12%\n" +
+	"\tcondition\x18\x05 \x01(\tB\a\xbaH\x04r\x02\x18dR\tcondition\x12\x1f\n" +
+	"\vis_daylight\x18\x06 \x01(\bR\n" +
+	"isDaylight\"\x8d\x03\n" +
+	"\vForecastDay\x126\n" +
+	"\x04date\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\x04date\x12\x15\n" +
+	"\x06high_c\x18\x02 \x01(\x01R\x05highC\x12\x13\n" +
+	"\x05low_c\x18\x03 \x01(\x01R\x04lowC\x12.\n" +
+	"\x0econdition_code\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18@R\rconditionCode\x12%\n" +
+	"\tcondition\x18\x05 \x01(\tB\a\xbaH\x04r\x02\x18dR\tcondition\x128\n" +
+	"\vprecip_prob\x18\x06 \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x00\xf0?)\x00\x00\x00\x00\x00\x00\x00\x00R\n" +
+	"precipProb\x129\n" +
+	"\asunrise\x18\a \x01(\v2\x1a.google.protobuf.TimestampH\x00R\asunrise\x88\x01\x01\x127\n" +
+	"\x06sunset\x18\b \x01(\v2\x1a.google.protobuf.TimestampH\x01R\x06sunset\x88\x01\x01B\n" +
+	"\n" +
+	"\b_sunriseB\t\n" +
+	"\a_sunset\"\xea\x01\n" +
+	"\x12WeatherAttribution\x12#\n" +
+	"\bprovider\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18 R\bprovider\x12*\n" +
+	"\fservice_name\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18@R\vserviceName\x12.\n" +
+	"\x0elogo_light_url\x18\x03 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x10R\flogoLightUrl\x12,\n" +
+	"\rlogo_dark_url\x18\x04 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x10R\vlogoDarkUrl\x12%\n" +
+	"\tlegal_url\x18\x05 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x10R\blegalUrl\"\xb9\x02\n" +
+	"\tCityPhoto\x12.\n" +
+	"\vblurred_url\x18\x01 \x01(\tB\r\xbaH\n" +
+	"r\b\x10\x01\x18\x80\x10\x88\x01\x01R\n" +
+	"blurredUrl\x12?\n" +
+	"\x0edominant_color\x18\x02 \x01(\tB\x18\xbaH\x15r\x132\x11^#[0-9A-Fa-f]{6}$R\rdominantColor\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\x05R\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\x05R\x06height\x12\"\n" +
+	"\x06author\x18\x05 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01\x18\x80\x04R\x06author\x12$\n" +
+	"\alicence\x18\x06 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01\x18\x80\x02R\alicence\x12'\n" +
+	"\n" +
+	"source_url\x18\a \x01(\tB\b\xbaH\x05r\x03\x18\x80\x10R\tsourceUrl\x12\x1a\n" +
+	"\bmodified\x18\b \x01(\bR\bmodified\"\xca\x03\n" +
+	"\n" +
+	"PlaceBrief\x122\n" +
+	"\x05place\x18\x01 \x01(\v2\x1c.loci.localcontext.HerePlaceR\x05place\x123\n" +
+	"\x04city\x18\x02 \x01(\v2\x1f.loci.localcontext.ResolvedCityR\x04city\x12C\n" +
+	"\acurrent\x18\x03 \x01(\v2$.loci.localcontext.CurrentConditionsH\x00R\acurrent\x88\x01\x01\x12>\n" +
+	"\x05daily\x18\x04 \x03(\v2\x1e.loci.localcontext.ForecastDayB\b\xbaH\x05\x92\x01\x02\x10\x10R\x05daily\x12G\n" +
+	"\vattribution\x18\x05 \x01(\v2%.loci.localcontext.WeatherAttributionR\vattribution\x127\n" +
+	"\x05photo\x18\x06 \x01(\v2\x1c.loci.localcontext.CityPhotoH\x01R\x05photo\x88\x01\x01\x120\n" +
+	"\x14weather_is_estimated\x18\a \x01(\bR\x12weatherIsEstimatedB\n" +
+	"\n" +
+	"\b_currentB\b\n" +
+	"\x06_photoJ\x04\b\b\x10\t\"\xb0\x01\n" +
+	"\x19GetPlaceHighlightsRequest\x12=\n" +
+	"\x06device\x18\x01 \x01(\v2#.loci.localcontext.PlaceCoordinatesH\x00R\x06device\x12#\n" +
+	"\acity_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\x06cityId\x12\x1f\n" +
+	"\x05limit\x18\x03 \x01(\x05B\t\xbaH\x06\x1a\x04\x18\f(\x00R\x05limitB\x0e\n" +
+	"\x05where\x12\x05\xbaH\x02\b\x01\"\xdb\x02\n" +
+	"\x0ePlaceHighlight\x12\x15\n" +
+	"\x06poi_id\x18\x01 \x01(\tR\x05poiId\x12\x1c\n" +
+	"\x04name\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xac\x02R\x04name\x12#\n" +
+	"\bcategory\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18dR\bcategory\x12\x1a\n" +
+	"\blatitude\x18\x04 \x01(\x01R\blatitude\x12\x1c\n" +
+	"\tlongitude\x18\x05 \x01(\x01R\tlongitude\x12%\n" +
+	"\timage_url\x18\x06 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x10R\bimageUrl\x12+\n" +
+	"\fimage_author\x18\a \x01(\tB\b\xbaH\x05r\x03\x18\x80\x04R\vimageAuthor\x12-\n" +
+	"\rimage_licence\x18\b \x01(\tB\b\xbaH\x05r\x03\x18\x80\x02R\fimageLicence\x122\n" +
+	"\x10image_source_url\x18\t \x01(\tB\b\xbaH\x05r\x03\x18\x80\x10R\x0eimageSourceUrl\"i\n" +
+	"\x1aGetPlaceHighlightsResponse\x12K\n" +
+	"\n" +
+	"highlights\x18\x01 \x03(\v2!.loci.localcontext.PlaceHighlightB\b\xbaH\x05\x92\x01\x02\x10\fR\n" +
+	"highlights*\xd2\x01\n" +
 	"\tAlertKind\x12\x1a\n" +
 	"\x16ALERT_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12ALERT_KIND_CLOSURE\x10\x01\x12\x16\n" +
@@ -1783,7 +2860,7 @@ const file_loci_localcontext_localcontext_proto_rawDesc = "" +
 	"\x11ALERT_KIND_HAZARD\x10\x04\x12\x1a\n" +
 	"\x16ALERT_KIND_AIR_QUALITY\x10\x05\x12\x16\n" +
 	"\x12ALERT_KIND_TRANSIT\x10\x06\x12\x17\n" +
-	"\x13ALERT_KIND_ADVISORY\x10\a2\xcd\x05\n" +
+	"\x13ALERT_KIND_ADVISORY\x10\a2\x99\a\n" +
 	"\x13LocalContextService\x12]\n" +
 	"\x0fGetLocalContext\x12).loci.localcontext.GetLocalContextRequest\x1a\x1f.loci.localcontext.LocalContext\x12Y\n" +
 	"\n" +
@@ -1793,7 +2870,9 @@ const file_loci_localcontext_localcontext_proto_rawDesc = "" +
 	"\x11EstimateDriveCost\x12+.loci.localcontext.EstimateDriveCostRequest\x1a,.loci.localcontext.EstimateDriveCostResponse\x12b\n" +
 	"\rGetNewsTicker\x12'.loci.localcontext.GetNewsTickerRequest\x1a(.loci.localcontext.GetNewsTickerResponse\x12w\n" +
 	"\x14SetNewsTickerEnabled\x12..loci.localcontext.SetNewsTickerEnabledRequest\x1a/.loci.localcontext.SetNewsTickerEnabledResponse\x12T\n" +
-	"\fGetHereBrief\x12&.loci.localcontext.GetHereBriefRequest\x1a\x1c.loci.localcontext.HereBriefBSZQgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/localcontext;localcontextb\x06proto3"
+	"\fGetHereBrief\x12&.loci.localcontext.GetHereBriefRequest\x1a\x1c.loci.localcontext.HereBrief\x12W\n" +
+	"\rGetPlaceBrief\x12'.loci.localcontext.GetPlaceBriefRequest\x1a\x1d.loci.localcontext.PlaceBrief\x12q\n" +
+	"\x12GetPlaceHighlights\x12,.loci.localcontext.GetPlaceHighlightsRequest\x1a-.loci.localcontext.GetPlaceHighlightsResponseBSZQgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/localcontext;localcontextb\x06proto3"
 
 var (
 	file_loci_localcontext_localcontext_proto_rawDescOnce sync.Once
@@ -1808,7 +2887,7 @@ func file_loci_localcontext_localcontext_proto_rawDescGZIP() []byte {
 }
 
 var file_loci_localcontext_localcontext_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_loci_localcontext_localcontext_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_loci_localcontext_localcontext_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_loci_localcontext_localcontext_proto_goTypes = []any{
 	(AlertKind)(0),                       // 0: loci.localcontext.AlertKind
 	(*WeatherDay)(nil),                   // 1: loci.localcontext.WeatherDay
@@ -1833,22 +2912,33 @@ var file_loci_localcontext_localcontext_proto_goTypes = []any{
 	(*GetHereBriefRequest)(nil),          // 20: loci.localcontext.GetHereBriefRequest
 	(*HerePlace)(nil),                    // 21: loci.localcontext.HerePlace
 	(*HereBrief)(nil),                    // 22: loci.localcontext.HereBrief
-	(*timestamppb.Timestamp)(nil),        // 23: google.protobuf.Timestamp
+	(*PlaceCoordinates)(nil),             // 23: loci.localcontext.PlaceCoordinates
+	(*GetPlaceBriefRequest)(nil),         // 24: loci.localcontext.GetPlaceBriefRequest
+	(*ResolvedCity)(nil),                 // 25: loci.localcontext.ResolvedCity
+	(*CurrentConditions)(nil),            // 26: loci.localcontext.CurrentConditions
+	(*ForecastDay)(nil),                  // 27: loci.localcontext.ForecastDay
+	(*WeatherAttribution)(nil),           // 28: loci.localcontext.WeatherAttribution
+	(*CityPhoto)(nil),                    // 29: loci.localcontext.CityPhoto
+	(*PlaceBrief)(nil),                   // 30: loci.localcontext.PlaceBrief
+	(*GetPlaceHighlightsRequest)(nil),    // 31: loci.localcontext.GetPlaceHighlightsRequest
+	(*PlaceHighlight)(nil),               // 32: loci.localcontext.PlaceHighlight
+	(*GetPlaceHighlightsResponse)(nil),   // 33: loci.localcontext.GetPlaceHighlightsResponse
+	(*timestamppb.Timestamp)(nil),        // 34: google.protobuf.Timestamp
 }
 var file_loci_localcontext_localcontext_proto_depIdxs = []int32{
-	23, // 0: loci.localcontext.WeatherDay.date:type_name -> google.protobuf.Timestamp
+	34, // 0: loci.localcontext.WeatherDay.date:type_name -> google.protobuf.Timestamp
 	0,  // 1: loci.localcontext.LocalAlert.kind:type_name -> loci.localcontext.AlertKind
-	23, // 2: loci.localcontext.LocalAlert.date:type_name -> google.protobuf.Timestamp
+	34, // 2: loci.localcontext.LocalAlert.date:type_name -> google.protobuf.Timestamp
 	1,  // 3: loci.localcontext.LocalContext.weather:type_name -> loci.localcontext.WeatherDay
 	2,  // 4: loci.localcontext.LocalContext.alerts:type_name -> loci.localcontext.LocalAlert
 	5,  // 5: loci.localcontext.GoScore.factors:type_name -> loci.localcontext.ScoreFactor
-	23, // 6: loci.localcontext.GetGoScoreRequest.start:type_name -> google.protobuf.Timestamp
-	23, // 7: loci.localcontext.GetGoScoreRequest.end:type_name -> google.protobuf.Timestamp
+	34, // 6: loci.localcontext.GetGoScoreRequest.start:type_name -> google.protobuf.Timestamp
+	34, // 7: loci.localcontext.GetGoScoreRequest.end:type_name -> google.protobuf.Timestamp
 	6,  // 8: loci.localcontext.GetGoScoreResponse.score:type_name -> loci.localcontext.GoScore
-	23, // 9: loci.localcontext.FxRate.as_of:type_name -> google.protobuf.Timestamp
+	34, // 9: loci.localcontext.FxRate.as_of:type_name -> google.protobuf.Timestamp
 	9,  // 10: loci.localcontext.GetFxRatesResponse.rates:type_name -> loci.localcontext.FxRate
 	12, // 11: loci.localcontext.EstimateDriveCostResponse.estimate:type_name -> loci.localcontext.DriveCostEstimate
-	23, // 12: loci.localcontext.NewsTickerItem.published_at:type_name -> google.protobuf.Timestamp
+	34, // 12: loci.localcontext.NewsTickerItem.published_at:type_name -> google.protobuf.Timestamp
 	15, // 13: loci.localcontext.GetNewsTickerResponse.items:type_name -> loci.localcontext.NewsTickerItem
 	21, // 14: loci.localcontext.HereBrief.place:type_name -> loci.localcontext.HerePlace
 	1,  // 15: loci.localcontext.HereBrief.weather:type_name -> loci.localcontext.WeatherDay
@@ -1856,25 +2946,42 @@ var file_loci_localcontext_localcontext_proto_depIdxs = []int32{
 	15, // 17: loci.localcontext.HereBrief.local:type_name -> loci.localcontext.NewsTickerItem
 	15, // 18: loci.localcontext.HereBrief.disruption:type_name -> loci.localcontext.NewsTickerItem
 	15, // 19: loci.localcontext.HereBrief.whats_on:type_name -> loci.localcontext.NewsTickerItem
-	3,  // 20: loci.localcontext.LocalContextService.GetLocalContext:input_type -> loci.localcontext.GetLocalContextRequest
-	7,  // 21: loci.localcontext.LocalContextService.GetGoScore:input_type -> loci.localcontext.GetGoScoreRequest
-	10, // 22: loci.localcontext.LocalContextService.GetFxRates:input_type -> loci.localcontext.GetFxRatesRequest
-	13, // 23: loci.localcontext.LocalContextService.EstimateDriveCost:input_type -> loci.localcontext.EstimateDriveCostRequest
-	16, // 24: loci.localcontext.LocalContextService.GetNewsTicker:input_type -> loci.localcontext.GetNewsTickerRequest
-	18, // 25: loci.localcontext.LocalContextService.SetNewsTickerEnabled:input_type -> loci.localcontext.SetNewsTickerEnabledRequest
-	20, // 26: loci.localcontext.LocalContextService.GetHereBrief:input_type -> loci.localcontext.GetHereBriefRequest
-	4,  // 27: loci.localcontext.LocalContextService.GetLocalContext:output_type -> loci.localcontext.LocalContext
-	8,  // 28: loci.localcontext.LocalContextService.GetGoScore:output_type -> loci.localcontext.GetGoScoreResponse
-	11, // 29: loci.localcontext.LocalContextService.GetFxRates:output_type -> loci.localcontext.GetFxRatesResponse
-	14, // 30: loci.localcontext.LocalContextService.EstimateDriveCost:output_type -> loci.localcontext.EstimateDriveCostResponse
-	17, // 31: loci.localcontext.LocalContextService.GetNewsTicker:output_type -> loci.localcontext.GetNewsTickerResponse
-	19, // 32: loci.localcontext.LocalContextService.SetNewsTickerEnabled:output_type -> loci.localcontext.SetNewsTickerEnabledResponse
-	22, // 33: loci.localcontext.LocalContextService.GetHereBrief:output_type -> loci.localcontext.HereBrief
-	27, // [27:34] is the sub-list for method output_type
-	20, // [20:27] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	23, // 20: loci.localcontext.GetPlaceBriefRequest.device:type_name -> loci.localcontext.PlaceCoordinates
+	34, // 21: loci.localcontext.CurrentConditions.as_of:type_name -> google.protobuf.Timestamp
+	34, // 22: loci.localcontext.ForecastDay.date:type_name -> google.protobuf.Timestamp
+	34, // 23: loci.localcontext.ForecastDay.sunrise:type_name -> google.protobuf.Timestamp
+	34, // 24: loci.localcontext.ForecastDay.sunset:type_name -> google.protobuf.Timestamp
+	21, // 25: loci.localcontext.PlaceBrief.place:type_name -> loci.localcontext.HerePlace
+	25, // 26: loci.localcontext.PlaceBrief.city:type_name -> loci.localcontext.ResolvedCity
+	26, // 27: loci.localcontext.PlaceBrief.current:type_name -> loci.localcontext.CurrentConditions
+	27, // 28: loci.localcontext.PlaceBrief.daily:type_name -> loci.localcontext.ForecastDay
+	28, // 29: loci.localcontext.PlaceBrief.attribution:type_name -> loci.localcontext.WeatherAttribution
+	29, // 30: loci.localcontext.PlaceBrief.photo:type_name -> loci.localcontext.CityPhoto
+	23, // 31: loci.localcontext.GetPlaceHighlightsRequest.device:type_name -> loci.localcontext.PlaceCoordinates
+	32, // 32: loci.localcontext.GetPlaceHighlightsResponse.highlights:type_name -> loci.localcontext.PlaceHighlight
+	3,  // 33: loci.localcontext.LocalContextService.GetLocalContext:input_type -> loci.localcontext.GetLocalContextRequest
+	7,  // 34: loci.localcontext.LocalContextService.GetGoScore:input_type -> loci.localcontext.GetGoScoreRequest
+	10, // 35: loci.localcontext.LocalContextService.GetFxRates:input_type -> loci.localcontext.GetFxRatesRequest
+	13, // 36: loci.localcontext.LocalContextService.EstimateDriveCost:input_type -> loci.localcontext.EstimateDriveCostRequest
+	16, // 37: loci.localcontext.LocalContextService.GetNewsTicker:input_type -> loci.localcontext.GetNewsTickerRequest
+	18, // 38: loci.localcontext.LocalContextService.SetNewsTickerEnabled:input_type -> loci.localcontext.SetNewsTickerEnabledRequest
+	20, // 39: loci.localcontext.LocalContextService.GetHereBrief:input_type -> loci.localcontext.GetHereBriefRequest
+	24, // 40: loci.localcontext.LocalContextService.GetPlaceBrief:input_type -> loci.localcontext.GetPlaceBriefRequest
+	31, // 41: loci.localcontext.LocalContextService.GetPlaceHighlights:input_type -> loci.localcontext.GetPlaceHighlightsRequest
+	4,  // 42: loci.localcontext.LocalContextService.GetLocalContext:output_type -> loci.localcontext.LocalContext
+	8,  // 43: loci.localcontext.LocalContextService.GetGoScore:output_type -> loci.localcontext.GetGoScoreResponse
+	11, // 44: loci.localcontext.LocalContextService.GetFxRates:output_type -> loci.localcontext.GetFxRatesResponse
+	14, // 45: loci.localcontext.LocalContextService.EstimateDriveCost:output_type -> loci.localcontext.EstimateDriveCostResponse
+	17, // 46: loci.localcontext.LocalContextService.GetNewsTicker:output_type -> loci.localcontext.GetNewsTickerResponse
+	19, // 47: loci.localcontext.LocalContextService.SetNewsTickerEnabled:output_type -> loci.localcontext.SetNewsTickerEnabledResponse
+	22, // 48: loci.localcontext.LocalContextService.GetHereBrief:output_type -> loci.localcontext.HereBrief
+	30, // 49: loci.localcontext.LocalContextService.GetPlaceBrief:output_type -> loci.localcontext.PlaceBrief
+	33, // 50: loci.localcontext.LocalContextService.GetPlaceHighlights:output_type -> loci.localcontext.GetPlaceHighlightsResponse
+	42, // [42:51] is the sub-list for method output_type
+	33, // [33:42] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_loci_localcontext_localcontext_proto_init() }
@@ -1886,13 +2993,24 @@ func file_loci_localcontext_localcontext_proto_init() {
 	file_loci_localcontext_localcontext_proto_msgTypes[6].OneofWrappers = []any{}
 	file_loci_localcontext_localcontext_proto_msgTypes[9].OneofWrappers = []any{}
 	file_loci_localcontext_localcontext_proto_msgTypes[12].OneofWrappers = []any{}
+	file_loci_localcontext_localcontext_proto_msgTypes[23].OneofWrappers = []any{
+		(*GetPlaceBriefRequest_Device)(nil),
+		(*GetPlaceBriefRequest_CityId)(nil),
+		(*GetPlaceBriefRequest_CityName)(nil),
+	}
+	file_loci_localcontext_localcontext_proto_msgTypes[26].OneofWrappers = []any{}
+	file_loci_localcontext_localcontext_proto_msgTypes[29].OneofWrappers = []any{}
+	file_loci_localcontext_localcontext_proto_msgTypes[30].OneofWrappers = []any{
+		(*GetPlaceHighlightsRequest_Device)(nil),
+		(*GetPlaceHighlightsRequest_CityId)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_loci_localcontext_localcontext_proto_rawDesc), len(file_loci_localcontext_localcontext_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   22,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

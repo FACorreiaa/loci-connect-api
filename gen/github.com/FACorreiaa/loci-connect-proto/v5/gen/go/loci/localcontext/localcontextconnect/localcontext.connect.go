@@ -54,6 +54,12 @@ const (
 	// LocalContextServiceGetHereBriefProcedure is the fully-qualified name of the LocalContextService's
 	// GetHereBrief RPC.
 	LocalContextServiceGetHereBriefProcedure = "/loci.localcontext.LocalContextService/GetHereBrief"
+	// LocalContextServiceGetPlaceBriefProcedure is the fully-qualified name of the
+	// LocalContextService's GetPlaceBrief RPC.
+	LocalContextServiceGetPlaceBriefProcedure = "/loci.localcontext.LocalContextService/GetPlaceBrief"
+	// LocalContextServiceGetPlaceHighlightsProcedure is the fully-qualified name of the
+	// LocalContextService's GetPlaceHighlights RPC.
+	LocalContextServiceGetPlaceHighlightsProcedure = "/loci.localcontext.LocalContextService/GetPlaceHighlights"
 )
 
 // These variables are the protoreflect.Descriptor objects for the RPCs defined in this package.
@@ -66,6 +72,8 @@ var (
 	localContextServiceGetNewsTickerMethodDescriptor        = localContextServiceServiceDescriptor.Methods().ByName("GetNewsTicker")
 	localContextServiceSetNewsTickerEnabledMethodDescriptor = localContextServiceServiceDescriptor.Methods().ByName("SetNewsTickerEnabled")
 	localContextServiceGetHereBriefMethodDescriptor         = localContextServiceServiceDescriptor.Methods().ByName("GetHereBrief")
+	localContextServiceGetPlaceBriefMethodDescriptor        = localContextServiceServiceDescriptor.Methods().ByName("GetPlaceBrief")
+	localContextServiceGetPlaceHighlightsMethodDescriptor   = localContextServiceServiceDescriptor.Methods().ByName("GetPlaceHighlights")
 )
 
 // LocalContextServiceClient is a client for the loci.localcontext.LocalContextService service.
@@ -86,6 +94,14 @@ type LocalContextServiceClient interface {
 	// weather, alerts and three short headline lists. The RPC does not fail
 	// because one source did.
 	GetHereBrief(context.Context, *connect.Request[localcontext.GetHereBriefRequest]) (*connect.Response[localcontext.HereBrief], error)
+	// GetPlaceBrief is the landing hero: the resolved city, current weather,
+	// up to 10 days of forecast and a blurred city photo. It never waits on
+	// news. Answers Unimplemented when the feature is off; clients then keep
+	// their previous layout.
+	GetPlaceBrief(context.Context, *connect.Request[localcontext.GetPlaceBriefRequest]) (*connect.Response[localcontext.PlaceBrief], error)
+	// GetPlaceHighlights lists places worth seeing near the caller or in a
+	// city, from the catalogue only (no generation).
+	GetPlaceHighlights(context.Context, *connect.Request[localcontext.GetPlaceHighlightsRequest]) (*connect.Response[localcontext.GetPlaceHighlightsResponse], error)
 }
 
 // NewLocalContextServiceClient constructs a client for the loci.localcontext.LocalContextService
@@ -140,6 +156,18 @@ func NewLocalContextServiceClient(httpClient connect.HTTPClient, baseURL string,
 			connect.WithSchema(localContextServiceGetHereBriefMethodDescriptor),
 			connect.WithClientOptions(opts...),
 		),
+		getPlaceBrief: connect.NewClient[localcontext.GetPlaceBriefRequest, localcontext.PlaceBrief](
+			httpClient,
+			baseURL+LocalContextServiceGetPlaceBriefProcedure,
+			connect.WithSchema(localContextServiceGetPlaceBriefMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		getPlaceHighlights: connect.NewClient[localcontext.GetPlaceHighlightsRequest, localcontext.GetPlaceHighlightsResponse](
+			httpClient,
+			baseURL+LocalContextServiceGetPlaceHighlightsProcedure,
+			connect.WithSchema(localContextServiceGetPlaceHighlightsMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -152,6 +180,8 @@ type localContextServiceClient struct {
 	getNewsTicker        *connect.Client[localcontext.GetNewsTickerRequest, localcontext.GetNewsTickerResponse]
 	setNewsTickerEnabled *connect.Client[localcontext.SetNewsTickerEnabledRequest, localcontext.SetNewsTickerEnabledResponse]
 	getHereBrief         *connect.Client[localcontext.GetHereBriefRequest, localcontext.HereBrief]
+	getPlaceBrief        *connect.Client[localcontext.GetPlaceBriefRequest, localcontext.PlaceBrief]
+	getPlaceHighlights   *connect.Client[localcontext.GetPlaceHighlightsRequest, localcontext.GetPlaceHighlightsResponse]
 }
 
 // GetLocalContext calls loci.localcontext.LocalContextService.GetLocalContext.
@@ -189,6 +219,16 @@ func (c *localContextServiceClient) GetHereBrief(ctx context.Context, req *conne
 	return c.getHereBrief.CallUnary(ctx, req)
 }
 
+// GetPlaceBrief calls loci.localcontext.LocalContextService.GetPlaceBrief.
+func (c *localContextServiceClient) GetPlaceBrief(ctx context.Context, req *connect.Request[localcontext.GetPlaceBriefRequest]) (*connect.Response[localcontext.PlaceBrief], error) {
+	return c.getPlaceBrief.CallUnary(ctx, req)
+}
+
+// GetPlaceHighlights calls loci.localcontext.LocalContextService.GetPlaceHighlights.
+func (c *localContextServiceClient) GetPlaceHighlights(ctx context.Context, req *connect.Request[localcontext.GetPlaceHighlightsRequest]) (*connect.Response[localcontext.GetPlaceHighlightsResponse], error) {
+	return c.getPlaceHighlights.CallUnary(ctx, req)
+}
+
 // LocalContextServiceHandler is an implementation of the loci.localcontext.LocalContextService
 // service.
 type LocalContextServiceHandler interface {
@@ -208,6 +248,14 @@ type LocalContextServiceHandler interface {
 	// weather, alerts and three short headline lists. The RPC does not fail
 	// because one source did.
 	GetHereBrief(context.Context, *connect.Request[localcontext.GetHereBriefRequest]) (*connect.Response[localcontext.HereBrief], error)
+	// GetPlaceBrief is the landing hero: the resolved city, current weather,
+	// up to 10 days of forecast and a blurred city photo. It never waits on
+	// news. Answers Unimplemented when the feature is off; clients then keep
+	// their previous layout.
+	GetPlaceBrief(context.Context, *connect.Request[localcontext.GetPlaceBriefRequest]) (*connect.Response[localcontext.PlaceBrief], error)
+	// GetPlaceHighlights lists places worth seeing near the caller or in a
+	// city, from the catalogue only (no generation).
+	GetPlaceHighlights(context.Context, *connect.Request[localcontext.GetPlaceHighlightsRequest]) (*connect.Response[localcontext.GetPlaceHighlightsResponse], error)
 }
 
 // NewLocalContextServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -258,6 +306,18 @@ func NewLocalContextServiceHandler(svc LocalContextServiceHandler, opts ...conne
 		connect.WithSchema(localContextServiceGetHereBriefMethodDescriptor),
 		connect.WithHandlerOptions(opts...),
 	)
+	localContextServiceGetPlaceBriefHandler := connect.NewUnaryHandler(
+		LocalContextServiceGetPlaceBriefProcedure,
+		svc.GetPlaceBrief,
+		connect.WithSchema(localContextServiceGetPlaceBriefMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	localContextServiceGetPlaceHighlightsHandler := connect.NewUnaryHandler(
+		LocalContextServiceGetPlaceHighlightsProcedure,
+		svc.GetPlaceHighlights,
+		connect.WithSchema(localContextServiceGetPlaceHighlightsMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/loci.localcontext.LocalContextService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case LocalContextServiceGetLocalContextProcedure:
@@ -274,6 +334,10 @@ func NewLocalContextServiceHandler(svc LocalContextServiceHandler, opts ...conne
 			localContextServiceSetNewsTickerEnabledHandler.ServeHTTP(w, r)
 		case LocalContextServiceGetHereBriefProcedure:
 			localContextServiceGetHereBriefHandler.ServeHTTP(w, r)
+		case LocalContextServiceGetPlaceBriefProcedure:
+			localContextServiceGetPlaceBriefHandler.ServeHTTP(w, r)
+		case LocalContextServiceGetPlaceHighlightsProcedure:
+			localContextServiceGetPlaceHighlightsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -309,4 +373,12 @@ func (UnimplementedLocalContextServiceHandler) SetNewsTickerEnabled(context.Cont
 
 func (UnimplementedLocalContextServiceHandler) GetHereBrief(context.Context, *connect.Request[localcontext.GetHereBriefRequest]) (*connect.Response[localcontext.HereBrief], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.localcontext.LocalContextService.GetHereBrief is not implemented"))
+}
+
+func (UnimplementedLocalContextServiceHandler) GetPlaceBrief(context.Context, *connect.Request[localcontext.GetPlaceBriefRequest]) (*connect.Response[localcontext.PlaceBrief], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.localcontext.LocalContextService.GetPlaceBrief is not implemented"))
+}
+
+func (UnimplementedLocalContextServiceHandler) GetPlaceHighlights(context.Context, *connect.Request[localcontext.GetPlaceHighlightsRequest]) (*connect.Response[localcontext.GetPlaceHighlightsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.localcontext.LocalContextService.GetPlaceHighlights is not implemented"))
 }

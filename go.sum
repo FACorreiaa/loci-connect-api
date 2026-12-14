@@ -32,8 +32,8 @@ github.com/FACorreiaa/go-genai-sdk/v2 v2.2.0 h1:NCSKqbT0Vf+JDiog0iJW1JstVFiLObqf
 github.com/FACorreiaa/go-genai-sdk/v2 v2.2.0/go.mod h1:oEubhErXzUj22nEmOT+vAYv5hvohG9lfXdIaxJc6Qkc=
 github.com/FACorreiaa/go-utils v1.2.0 h1:QDa6Zm7dyaYIOiDrDvYbptRWw1GnsyW2PL7bbHB0MpA=
 github.com/FACorreiaa/go-utils v1.2.0/go.mod h1:71jEB4wk4KeQpwYFL5SZ3a7snAFs1EJYsbnTnuFTiYw=
-github.com/FACorreiaa/loci-connect-proto/v5 v5.62.0 h1:zB7Inj4c1XZ+b8TfNvP/H1tz+DV7IF/pbBQgqkpIIdo=
-github.com/FACorreiaa/loci-connect-proto/v5 v5.62.0/go.mod h1:hPaWgOFfXwpBin/jm7npzmkdgJ9ECcYjY5C73sv1f/Q=
+github.com/FACorreiaa/loci-connect-proto/v5 v5.63.0 h1:i49hNOy71iS3y831qBRS9T+4w38jgpJu4UqQ+Bcl5Qw=
+github.com/FACorreiaa/loci-connect-proto/v5 v5.63.0/go.mod h1:hPaWgOFfXwpBin/jm7npzmkdgJ9ECcYjY5C73sv1f/Q=
 github.com/Masterminds/squirrel v1.5.4 h1:uUcX/aBc8O7Fg9kaISIUsHXdKuqehiXAMQTYX8afzqM=
 github.com/Masterminds/squirrel v1.5.4/go.mod h1:NNaOrjSoIDfDA40n7sr2tPNZRfjzjA400rg+riTZj10=
 github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
