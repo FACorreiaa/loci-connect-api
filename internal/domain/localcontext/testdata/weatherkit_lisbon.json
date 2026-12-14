@@ -1,0 +1,142 @@
+{
+  "currentWeather": {
+    "name": "CurrentWeather",
+    "metadata": {
+      "attributionURL": "https://developer.apple.com/weatherkit/data-source-attribution/",
+      "expireTime": "2026-12-14T09:05:00Z",
+      "latitude": 38.72,
+      "longitude": -9.14,
+      "readTime": "2026-12-14T09:00:00Z",
+      "reportedTime": "2026-12-14T08:00:00Z",
+      "units": "m",
+      "version": 1
+    },
+    "asOf": "2026-12-14T09:00:00Z",
+    "cloudCover": 0.45,
+    "conditionCode": "PartlyCloudy",
+    "daylight": true,
+    "humidity": 0.72,
+    "pressure": 1018.4,
+    "temperature": 18.4,
+    "temperatureApparent": 16.2,
+    "uvIndex": 1,
+    "visibility": 24000.0,
+    "windDirection": 340,
+    "windSpeed": 14.2
+  },
+  "forecastDaily": {
+    "name": "DailyForecast",
+    "metadata": {
+      "attributionURL": "https://developer.apple.com/weatherkit/data-source-attribution/",
+      "expireTime": "2026-12-14T10:00:00Z",
+      "latitude": 38.72,
+      "longitude": -9.14,
+      "readTime": "2026-12-14T09:00:00Z",
+      "reportedTime": "2026-12-14T08:00:00Z",
+      "units": "m",
+      "version": 1
+    },
+    "days": [
+      {
+        "forecastStart": "2026-12-14T00:00:00Z",
+        "forecastEnd": "2026-12-15T00:00:00Z",
+        "conditionCode": "PartlyCloudy",
+        "temperatureMax": 17.5,
+        "temperatureMin": 10.2,
+        "precipitationChance": 0.35,
+        "sunrise": "2026-12-14T07:48:00Z",
+        "sunset": "2026-12-14T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-15T00:00:00Z",
+        "forecastEnd": "2026-12-16T00:00:00Z",
+        "conditionCode": "Rain",
+        "temperatureMax": 17.2,
+        "temperatureMin": 10.0,
+        "precipitationChance": 0.8,
+        "sunrise": "2026-12-15T07:48:00Z",
+        "sunset": "2026-12-15T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-16T00:00:00Z",
+        "forecastEnd": "2026-12-17T00:00:00Z",
+        "conditionCode": "Drizzle",
+        "temperatureMax": 16.9,
+        "temperatureMin": 9.8,
+        "precipitationChance": 0.6,
+        "sunrise": "2026-12-16T07:48:00Z",
+        "sunset": "2026-12-16T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-17T00:00:00Z",
+        "forecastEnd": "2026-12-18T00:00:00Z",
+        "conditionCode": "Clear",
+        "temperatureMax": 16.6,
+        "temperatureMin": 9.6,
+        "precipitationChance": 0.0,
+        "sunrise": "2026-12-17T07:48:00Z",
+        "sunset": "2026-12-17T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-18T00:00:00Z",
+        "forecastEnd": "2026-12-19T00:00:00Z",
+        "conditionCode": "MostlyClear",
+        "temperatureMax": 16.3,
+        "temperatureMin": 9.4,
+        "precipitationChance": 0.05,
+        "sunrise": "2026-12-18T07:48:00Z",
+        "sunset": "2026-12-18T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-19T00:00:00Z",
+        "forecastEnd": "2026-12-20T00:00:00Z",
+        "conditionCode": "Cloudy",
+        "temperatureMax": 16.0,
+        "temperatureMin": 9.2,
+        "precipitationChance": 0.2,
+        "sunrise": "2026-12-19T07:48:00Z",
+        "sunset": "2026-12-19T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-20T00:00:00Z",
+        "forecastEnd": "2026-12-21T00:00:00Z",
+        "conditionCode": "Rain",
+        "temperatureMax": 15.7,
+        "temperatureMin": 9.0,
+        "precipitationChance": 0.9,
+        "sunrise": "2026-12-20T07:48:00Z",
+        "sunset": "2026-12-20T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-21T00:00:00Z",
+        "forecastEnd": "2026-12-22T00:00:00Z",
+        "conditionCode": "PartlyCloudy",
+        "temperatureMax": 15.4,
+        "temperatureMin": 8.8,
+        "precipitationChance": 0.3,
+        "sunrise": "2026-12-21T07:48:00Z",
+        "sunset": "2026-12-21T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-22T00:00:00Z",
+        "forecastEnd": "2026-12-23T00:00:00Z",
+        "conditionCode": "Clear",
+        "temperatureMax": 15.1,
+        "temperatureMin": 8.6,
+        "precipitationChance": 0.0,
+        "sunrise": "2026-12-22T07:48:00Z",
+        "sunset": "2026-12-22T17:17:00Z"
+      },
+      {
+        "forecastStart": "2026-12-23T00:00:00Z",
+        "forecastEnd": "2026-12-24T00:00:00Z",
+        "conditionCode": "MostlyCloudy",
+        "temperatureMax": 14.8,
+        "temperatureMin": 8.4,
+        "precipitationChance": 0.1,
+        "sunrise": "2026-12-23T07:48:00Z",
+        "sunset": "2026-12-23T17:17:00Z"
+      }
+    ]
+  }
+}
