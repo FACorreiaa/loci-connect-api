@@ -68,8 +68,9 @@ type wkStub struct {
 	// Knobs, set before the calls they affect.
 	currentTTL, dailyTTL time.Duration
 	extraDays            int
-	failAfter            int // > 0: weather answers 500 once it has served this many
-	attrStatus           int // 0 = 200
+	failAfter            int    // > 0: weather answers 500 once it has served this many
+	attrStatus           int    // 0 = 200
+	legalURL             string // non-empty: replaces currentWeather.metadata.attributionURL
 	arrived              chan struct{}
 	release              chan struct{} // non-nil: weather blocks until it is closed
 }
@@ -130,7 +131,7 @@ func (s *wkStub) serveWeather(t *testing.T, w http.ResponseWriter, r *http.Reque
 	s.auths = append(s.auths, r.Header.Get("Authorization"))
 	s.paths = append(s.paths, r.URL.Path)
 	s.rawQueries = append(s.rawQueries, r.URL.RawQuery)
-	failAfter, extraDays := s.failAfter, s.extraDays
+	failAfter, extraDays, legalURL := s.failAfter, s.extraDays, s.legalURL
 	currentTTL, dailyTTL := s.currentTTL, s.dailyTTL
 	arrived, release := s.arrived, s.release
 	s.mu.Unlock()
@@ -155,6 +156,9 @@ func (s *wkStub) serveWeather(t *testing.T, w http.ResponseWriter, r *http.Reque
 	current := doc["currentWeather"].(map[string]any)
 	daily := doc["forecastDaily"].(map[string]any)
 	current["metadata"].(map[string]any)["expireTime"] = now.Add(currentTTL).Format(time.RFC3339)
+	if legalURL != "" {
+		current["metadata"].(map[string]any)["attributionURL"] = legalURL
+	}
 	daily["metadata"].(map[string]any)["expireTime"] = now.Add(dailyTTL).Format(time.RFC3339)
 	days := daily["days"].([]any)
 	for range extraDays {
@@ -332,6 +336,16 @@ func TestWeatherKitMapsFixture(t *testing.T) {
 	}
 }
 
+// The legal URL is whatever the response names, not the constant.
+func TestWeatherKitLegalURLFromResponse(t *testing.T) {
+	s := newWKStub(t)
+	s.legalURL = "https://example.test/attribution"
+	c := mustConditions(t, s.client(t, 100), 38.72, -9.14)
+	if c.Attribution.LegalURL != "https://example.test/attribution" {
+		t.Errorf("LegalURL = %q, want the response's attributionURL", c.Attribution.LegalURL)
+	}
+}
+
 func TestWeatherKitMapsFixtureKeepsTenDays(t *testing.T) {
 	s := newWKStub(t)
 	s.extraDays = 1
@@ -407,6 +421,47 @@ func TestWeatherKitSingleflight(t *testing.T) {
 	}
 	if n, _ := s.counts(); n != 1 {
 		t.Errorf("%d upstream requests, want 1", n)
+	}
+}
+
+// Eight places at once contend the budget and the token: exactly the budget is
+// spent, the rest fall back, and one token serves every request.
+func TestWeatherKitBudgetAndTokenUnderContention(t *testing.T) {
+	s := newWKStub(t)
+	w := s.client(t, 5)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	answered, fellBack := 0, 0
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := w.Conditions(context.Background(), 10+float64(i), 20)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				t.Errorf("Conditions: %v", err)
+			case c == nil:
+				fellBack++
+			default:
+				answered++
+			}
+		}()
+	}
+	wg.Wait()
+
+	if answered != 5 || fellBack != 3 {
+		t.Errorf("answered %d, fell back %d; want 5 and 3", answered, fellBack)
+	}
+	if n, _ := s.counts(); n != 5 {
+		t.Errorf("%d upstream requests, want 5", n)
+	}
+	for i := range 5 {
+		if s.auth(i) != s.auth(0) {
+			t.Errorf("request %d carried a different token", i)
+		}
 	}
 }
 
