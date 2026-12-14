@@ -27,6 +27,7 @@ func main() {
 	interval := flag.Duration("interval", 0, "repeat interval (0 = run once)")
 	embeddingBatch := flag.Int("embedding-batch", 50, "backfill this many missing POI embeddings before reranking (0 = disabled)")
 	imageBatch := flag.Int("image-batch", 50, "look up Wikimedia images for this many POIs that have none (0 = disabled)")
+	cityPhotoBatch := flag.Int("city-photo-batch", 0, "bake hero photos for this many queued cities (0 = disabled)")
 	dbWait := flag.Duration("db-wait", 15*time.Minute, "how long to keep waiting for the database before giving up")
 	flag.Parse()
 
@@ -36,6 +37,13 @@ func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Error("config load failed", "error", err)
+		os.Exit(1)
+	}
+
+	// A CronJob that asks for the photo batch without storage would otherwise
+	// do nothing and look healthy.
+	if err := checkCityPhotoConfig(*cityPhotoBatch, cfg.Storage, cfg.CityPhoto.PublicBaseURL); err != nil {
+		logger.Error("city photo batch misconfigured", "error", err)
 		os.Exit(1)
 	}
 
@@ -88,6 +96,12 @@ func main() {
 		defer embeddingClient.Close()
 	}
 
+	cityPhotos, err := newCityPhotoBatch(*cityPhotoBatch, cfg, database.Pool, logger)
+	if err != nil {
+		logger.Error("city photo batch setup failed", "error", err)
+		os.Exit(1)
+	}
+
 	run := func() error {
 		if *embeddingBatch > 0 {
 			embeddingRun, startErr := recorder.Start(ctx, health.RunPOIEmbeddings)
@@ -138,6 +152,11 @@ func main() {
 				logger.Info("POI image backfill complete",
 					"found", found, "no_image_on_commons", missing, "failed", failed)
 			}
+		}
+
+		// A real shutdown returns ctx.Err(); the rerank below stops on it too.
+		if _, batchErr := runCityPhotoBatch(ctx, cityPhotos, *cityPhotoBatch, recorder, logger); batchErr != nil {
+			logger.Warn("city photo batch ended with an error", "error", batchErr)
 		}
 
 		rerankRun, startErr := recorder.Start(ctx, health.RunPreferenceRank)
