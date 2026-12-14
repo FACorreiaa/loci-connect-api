@@ -2,6 +2,7 @@ package cityphoto
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -198,5 +199,56 @@ func TestBakeBusyImagesStayUnderTheCap(t *testing.T) {
 			t.Fatalf("block %d: %v", block, err)
 		}
 		t.Logf("random %dpx blocks -> %d bytes", block, len(got.JPEG))
+	}
+}
+
+// The next two tests lower package state and so must not run in parallel.
+func TestBakeTooLargeWhenNothingFits(t *testing.T) {
+	old := maxBakedBytes
+	t.Cleanup(func() { maxBakedBytes = old })
+	maxBakedBytes = 10
+	if _, err := Bake(noiseImage(800, 600, 4)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestBakeStepsQualityDownToFit(t *testing.T) {
+	src := noiseImage(800, 600, 5)
+	full, err := Bake(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := maxBakedBytes
+	t.Cleanup(func() { maxBakedBytes = old })
+	maxBakedBytes = len(full.JPEG) - 1 // q60 no longer fits
+	got, err := Bake(src)
+	if err != nil {
+		t.Fatalf("Bake: %v", err)
+	}
+	if len(got.JPEG) >= len(full.JPEG) || len(got.JPEG) > maxBakedBytes {
+		t.Fatalf("got %d bytes, q60 was %d, cap %d", len(got.JPEG), len(full.JPEG), maxBakedBytes)
+	}
+}
+
+func TestBakeTransparentSourceIsNotBlack(t *testing.T) {
+	got, err := Bake(image.NewNRGBA(image.Rect(0, 0, 800, 600)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DominantColor == "#000000" {
+		t.Fatalf("transparent source baked to %s", got.DominantColor)
+	}
+	t.Logf("transparent -> %s", got.DominantColor)
+}
+
+func TestBakeOddWidthPortraitIsExactly480(t *testing.T) {
+	for _, w := range []int{1001, 1003, 999, 641} {
+		got, err := Bake(solidImage(w, 1200, color.RGBA{B: 200, A: 255}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Width != 640 || got.Height != 480 {
+			t.Fatalf("width %d: size = %dx%d, want 640x480", w, got.Width, got.Height)
+		}
 	}
 }

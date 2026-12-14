@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/jpeg"
 	_ "image/png" // register the PNG decoder for Decode
@@ -17,15 +18,21 @@ import (
 )
 
 const (
-	bakedWidth    = 640
-	maxBakedBytes = 15 * 1024
-	blurRadius    = 10
-	blurPasses    = 3
+	bakedWidth     = 640
+	bakedMinHeight = bakedWidth * 3 / 4 // 480: the height of a 4:3 bake
+	blurRadius     = 10
+	blurPasses     = 3
 	// maxSourceSide caps either side of a source photo, and maxSourcePixels its
 	// area, so a tiny file that declares a huge canvas cannot exhaust memory.
 	maxSourceSide   = 12000
 	maxSourcePixels = 80_000_000
 )
+
+// maxBakedBytes is the size cap; a variable only so tests can lower it.
+var maxBakedBytes = 15 * 1024
+
+// backdrop is what transparent source pixels turn into, so they do not go black.
+var backdrop = color.RGBA{R: 0x80, G: 0x80, B: 0x80, A: 0xFF}
 
 // jpegQualities are tried in order until the result fits maxBakedBytes.
 var jpegQualities = []int{60, 50, 40}
@@ -79,12 +86,13 @@ func Bake(src image.Image) (Baked, error) {
 	}
 
 	crop := cropRect(sb)
-	height := int(math.Round(float64(bakedWidth) * float64(crop.Dy()) / float64(crop.Dx())))
-	if height < 1 {
-		height = 1
+	height := bakedMinHeight
+	if crop == sb { // a wide source keeps its own aspect; a cropped one is exactly 4:3
+		height = max(1, int(math.Round(float64(bakedWidth)*float64(crop.Dy())/float64(crop.Dx()))))
 	}
 	img := image.NewRGBA(image.Rect(0, 0, bakedWidth, height))
-	xdraw.ApproxBiLinear.Scale(img, img.Bounds(), src, crop, draw.Src, nil)
+	draw.Draw(img, img.Bounds(), image.NewUniform(backdrop), image.Point{}, draw.Src)
+	xdraw.ApproxBiLinear.Scale(img, img.Bounds(), src, crop, draw.Over, nil)
 
 	for range blurPasses {
 		boxBlur(img, blurRadius)
