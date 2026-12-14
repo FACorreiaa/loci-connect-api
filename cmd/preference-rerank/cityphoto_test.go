@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/cityphoto"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/health"
@@ -13,15 +14,18 @@ import (
 )
 
 type fakeBatch struct {
-	stats cityphoto.BatchStats
-	err   error
-	calls int
-	limit int
+	stats       cityphoto.BatchStats
+	err         error
+	calls       int
+	limit       int
+	deadline    time.Time
+	hasDeadline bool
 }
 
-func (f *fakeBatch) RunBatch(_ context.Context, limit int) (cityphoto.BatchStats, error) {
+func (f *fakeBatch) RunBatch(ctx context.Context, limit int) (cityphoto.BatchStats, error) {
 	f.calls++
 	f.limit = limit
+	f.deadline, f.hasDeadline = ctx.Deadline()
 	return f.stats, f.err
 }
 
@@ -50,6 +54,23 @@ func TestRunCityPhotoBatchRecordsStats(t *testing.T) {
 	}
 	if run.Kind != health.RunCityPhotos || run.ItemsSeen != 3 || run.ItemsUpdated != 2 || run.ItemsFailed != 0 {
 		t.Fatalf("run = %+v", run)
+	}
+}
+
+// M1: the batch must end before its claims' lease does, or a slow run would
+// still be working rows another run has already re-claimed.
+func TestRunCityPhotoBatchEndsBeforeTheLease(t *testing.T) {
+	fake := &fakeBatch{}
+	before := time.Now()
+	if _, err := runCityPhotoBatch(context.Background(), fake, 5, health.NewRecorder(nil), quietLogger()); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now()
+	if !fake.hasDeadline {
+		t.Fatal("the batch ran without a deadline")
+	}
+	if fake.deadline.Before(before.Add(cityphoto.BatchTimeout)) || fake.deadline.After(after.Add(cityphoto.BatchTimeout)) {
+		t.Errorf("batch deadline %v, want %v after the start", fake.deadline.Sub(before), cityphoto.BatchTimeout)
 	}
 }
 

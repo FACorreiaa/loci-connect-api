@@ -19,13 +19,18 @@ import (
 
 const (
 	bakedWidth     = 640
-	bakedMinHeight = bakedWidth * 3 / 4 // 480: the height of a 4:3 bake
+	bakedMinHeight = bakedWidth * 3 / 4  // 480: the height of a 4:3 bake
+	bakedMaxHeight = bakedWidth * 9 / 16 // 360: the height of a 16:9 bake
 	blurRadius     = 10
 	blurPasses     = 3
 	// maxSourceSide caps either side of a source photo, and maxSourcePixels its
 	// area, so a tiny file that declares a huge canvas cannot exhaust memory.
+	// 24 MP is a 6000x4000 camera frame, and about 100 MB once decoded to
+	// RGBA. It matters when a file has no thumbnail and the original is
+	// fetched instead: the byte cap alone admits a compressed canvas far
+	// larger than that.
 	maxSourceSide   = 12000
-	maxSourcePixels = 80_000_000
+	maxSourcePixels = 24_000_000
 )
 
 // maxBakedBytes is the size cap; a variable only so tests can lower it.
@@ -76,20 +81,16 @@ func checkDimensions(w, h int) error {
 	return nil
 }
 
-// Bake crops src to at least 4:3, resizes it to 640 px wide, blurs it with
-// three box-blur passes and encodes a JPEG under 15 KB. It is pure: no I/O,
-// no goroutines.
+// Bake crops src to between 4:3 and 16:9, resizes it to 640 px wide, blurs it
+// with three box-blur passes and encodes a JPEG under 15 KB. It is pure: no
+// I/O, no goroutines.
 func Bake(src image.Image) (Baked, error) {
 	sb := src.Bounds()
 	if err := checkDimensions(sb.Dx(), sb.Dy()); err != nil {
 		return Baked{}, err
 	}
 
-	crop := cropRect(sb)
-	height := bakedMinHeight
-	if crop == sb { // a wide source keeps its own aspect; a cropped one is exactly 4:3
-		height = max(1, int(math.Round(float64(bakedWidth)*float64(crop.Dy())/float64(crop.Dx()))))
-	}
+	crop, height := cropRect(sb)
 	img := image.NewRGBA(image.Rect(0, 0, bakedWidth, height))
 	draw.Draw(img, img.Bounds(), image.NewUniform(backdrop), image.Point{}, draw.Src)
 	xdraw.ApproxBiLinear.Scale(img, img.Bounds(), src, crop, draw.Over, nil)
@@ -112,19 +113,26 @@ func Bake(src image.Image) (Baked, error) {
 	}, nil
 }
 
-// cropRect centre-crops b to an aspect of at least 4:3: a portrait or square
-// source loses height to become 4:3, a wider one keeps its whole frame.
-func cropRect(b image.Rectangle) image.Rectangle {
+// cropRect centre-crops b to an aspect between 4:3 and 16:9 and returns the
+// crop with the baked height. A portrait or square source loses height to
+// become 4:3 (480 px); a panorama loses width to become 16:9 (360 px), so it
+// does not bake to a thin strip; anything between keeps its whole frame. The
+// two cropped cases use the exact height rather than one rounded from the
+// crop, which integer division can leave a pixel off.
+func cropRect(b image.Rectangle) (image.Rectangle, int) {
 	w, h := b.Dx(), b.Dy()
-	if w*3 >= h*4 {
-		return b
+	switch {
+	case w*3 < h*4:
+		want := max(1, w*3/4)
+		top := b.Min.Y + (h-want)/2
+		return image.Rect(b.Min.X, top, b.Max.X, top+want), bakedMinHeight
+	case w*9 > h*16:
+		want := max(1, h*16/9)
+		left := b.Min.X + (w-want)/2
+		return image.Rect(left, b.Min.Y, left+want, b.Max.Y), bakedMaxHeight
+	default:
+		return b, max(1, int(math.Round(float64(bakedWidth)*float64(h)/float64(w))))
 	}
-	want := w * 3 / 4
-	if want < 1 {
-		want = 1
-	}
-	top := b.Min.Y + (h-want)/2
-	return image.Rect(b.Min.X, top, b.Max.X, top+want)
 }
 
 func encode(img image.Image) ([]byte, error) {

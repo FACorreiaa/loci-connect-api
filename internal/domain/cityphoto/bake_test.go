@@ -82,13 +82,76 @@ func TestBakePortraitBecomesFourByThree(t *testing.T) {
 	}
 }
 
+// A source between 4:3 and 16:9 keeps its own aspect.
 func TestBakeWideKeepsItsAspect(t *testing.T) {
-	got, err := Bake(solidImage(2000, 1000, color.RGBA{A: 255}))
+	got, err := Bake(solidImage(1600, 1000, color.RGBA{A: 255}))
 	if err != nil {
 		t.Fatalf("Bake: %v", err)
 	}
-	if got.Width != 640 || got.Height != 320 {
-		t.Fatalf("size = %dx%d, want 640x320", got.Width, got.Height)
+	if got.Width != 640 || got.Height != 400 {
+		t.Fatalf("size = %dx%d, want 640x400", got.Width, got.Height)
+	}
+}
+
+// M8: a source wider than 16:9 is centre-cropped to 16:9 first, so a
+// panorama bakes to 640x360 rather than a thin strip.
+func TestBakePanoramaIsCroppedToSixteenByNine(t *testing.T) {
+	for _, size := range [][2]int{{2000, 200}, {2000, 1000}, {1600, 900}, {1601, 900}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			got, err := Bake(solidImage(size[0], size[1], color.RGBA{A: 255}))
+			if err != nil {
+				t.Fatalf("Bake: %v", err)
+			}
+			if got.Width != 640 || got.Height != 360 {
+				t.Fatalf("size = %dx%d, want 640x360", got.Width, got.Height)
+			}
+		})
+	}
+}
+
+// The crop is centred: a panorama whose middle is red and whose sides are
+// blue bakes red.
+func TestBakePanoramaCropIsCentred(t *testing.T) {
+	src := solidImage(3200, 360, color.RGBA{B: 255, A: 255})
+	for y := range 360 {
+		for x := 1280; x < 1920; x++ {
+			src.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
+		}
+	}
+	got, err := Bake(src)
+	if err != nil {
+		t.Fatalf("Bake: %v", err)
+	}
+	if got.DominantColor[1:3] < "C0" || got.DominantColor[5:7] > "40" {
+		t.Errorf("dominant colour = %s, want the red centre", got.DominantColor)
+	}
+}
+
+// M4: the area cap is 24 MP, side cap unchanged, so the original file that
+// stands in for a missing thumbnail is still bounded.
+func TestCheckDimensionsCapsTheArea(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		ok   bool
+	}{
+		{6000, 4000, true},
+		{4000, 6000, true},
+		{5000, 5000, false},
+		{6000, 4001, false},
+		{maxSourceSide, 2000, true},
+		{maxSourceSide + 1, 10, false},
+	} {
+		err := checkDimensions(tc.w, tc.h)
+		if (err == nil) != tc.ok {
+			t.Errorf("%dx%d: err = %v, want ok=%v", tc.w, tc.h, err, tc.ok)
+		}
+		if err != nil && !errors.Is(err, ErrBadSource) {
+			t.Errorf("%dx%d: err = %v, want ErrBadSource", tc.w, tc.h, err)
+		}
+	}
+	// Bake refuses on bounds alone, before touching a pixel.
+	if _, err := Bake(&image.Gray{Rect: image.Rect(0, 0, 5000, 5000)}); !errors.Is(err, ErrBadSource) {
+		t.Errorf("Bake 25 MP: err = %v, want ErrBadSource", err)
 	}
 }
 

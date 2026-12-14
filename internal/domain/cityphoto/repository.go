@@ -44,27 +44,32 @@ type Repository struct{ pool *pgxpool.Pool }
 
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
-// ReadyOrQueue queues the city when it has no row yet and returns its photo
-// only when one is ready. A pending or none row yields nil.
+// ReadyOrQueue returns the city's photo when one is ready, and queues the
+// city when it has no row yet. A pending or none row yields nil. Every brief
+// calls this, so a city that has a row is answered by the read alone; only a
+// city seen for the first time costs an INSERT.
 func (r *Repository) ReadyOrQueue(ctx context.Context, cityID uuid.UUID) (*Photo, error) {
-	if _, err := r.pool.Exec(ctx,
-		`INSERT INTO city_photos (city_id) VALUES ($1) ON CONFLICT (city_id) DO NOTHING`, cityID); err != nil {
-		return nil, fmt.Errorf("queue city photo: %w", err)
-	}
 	var p Photo
-	var source *string
+	var status string
+	// A row that is not ready has NULL photo columns; the ready one is
+	// guaranteed whole by city_photos_ready_is_credited.
 	err := r.pool.QueryRow(ctx, `
-		SELECT url, dominant_color, width, height, author, licence, source_url
-		FROM city_photos WHERE city_id = $1 AND status = 'ready'`, cityID).
-		Scan(&p.URL, &p.DominantColor, &p.Width, &p.Height, &p.Author, &p.Licence, &source)
+		SELECT status, COALESCE(url, ''), COALESCE(dominant_color, ''), COALESCE(width, 0), COALESCE(height, 0),
+		       COALESCE(author, ''), COALESCE(licence, ''), COALESCE(source_url, '')
+		FROM city_photos WHERE city_id = $1`, cityID).
+		Scan(&status, &p.URL, &p.DominantColor, &p.Width, &p.Height, &p.Author, &p.Licence, &p.SourceURL)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil //nolint:nilnil // no ready photo is not an error
+		if _, err := r.pool.Exec(ctx,
+			`INSERT INTO city_photos (city_id) VALUES ($1) ON CONFLICT (city_id) DO NOTHING`, cityID); err != nil {
+			return nil, fmt.Errorf("queue city photo: %w", err)
+		}
+		return nil, nil //nolint:nilnil // just queued: no photo yet is not an error
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read city photo: %w", err)
 	}
-	if source != nil {
-		p.SourceURL = *source
+	if status != "ready" {
+		return nil, nil //nolint:nilnil // no ready photo is not an error
 	}
 	return &p, nil
 }
@@ -143,15 +148,28 @@ func (r *Repository) MarkReady(ctx context.Context, cityID uuid.UUID, p Photo, o
 // MarkNone records that no usable, credited picture exists and parks the city
 // until retryAfter. attempts goes back to zero: the verdict is final for now,
 // so one network error after the park must not count on top of old failures.
+//
+// A ready row is never parked over: another run that re-claimed the city
+// after a lease ran out may have finished it. That case returns nil, because
+// the city has a photo, which is what the caller was working towards. A city
+// with no row at all is still an error.
 func (r *Repository) MarkNone(ctx context.Context, cityID uuid.UUID, retryAfter time.Time) error {
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE city_photos
 		SET status = 'none', attempts = 0, retry_after = $2, updated_at = NOW()
-		WHERE city_id = $1`, cityID, retryAfter)
+		WHERE city_id = $1 AND status <> 'ready'`, cityID, retryAfter)
 	if err != nil {
 		return fmt.Errorf("mark city photo none: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	var exists bool
+	if err := r.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM city_photos WHERE city_id = $1)`, cityID).Scan(&exists); err != nil {
+		return fmt.Errorf("mark city photo none: %w", err)
+	}
+	if !exists {
 		return fmt.Errorf("mark city photo none: no row for city %s", cityID)
 	}
 	return nil
@@ -163,6 +181,23 @@ func (r *Repository) SetCityWikidataID(ctx context.Context, cityID uuid.UUID, qi
 	if _, err := r.pool.Exec(ctx,
 		`UPDATE cities SET wikidata_id = COALESCE(wikidata_id, $2) WHERE id = $1`, cityID, qid); err != nil {
 		return fmt.Errorf("set city wikidata id: %w", err)
+	}
+	return nil
+}
+
+// Release hands claimed rows that were never worked back to the queue: due
+// again at at, with the claim's attempt given back. A batch calls it when it
+// is cancelled, so a shutdown neither spends attempts nor leaves the rows
+// waiting out their lease. Ready rows are left alone.
+func (r *Repository) Release(ctx context.Context, cityIDs []uuid.UUID, at time.Time) error {
+	if len(cityIDs) == 0 {
+		return nil
+	}
+	if _, err := r.pool.Exec(ctx, `
+		UPDATE city_photos
+		SET retry_after = $2, attempts = GREATEST(attempts - 1, 0), updated_at = NOW()
+		WHERE city_id = ANY($1) AND status <> 'ready'`, cityIDs, at); err != nil {
+		return fmt.Errorf("release city photos: %w", err)
 	}
 	return nil
 }

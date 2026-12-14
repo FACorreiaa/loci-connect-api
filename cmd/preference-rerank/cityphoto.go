@@ -74,7 +74,11 @@ func runCityPhotoBatch(
 	if startErr != nil {
 		logger.Warn("could not open city photo run record", "error", startErr)
 	}
-	stats, batchErr := p.RunBatch(ctx, limit)
+	// The run ends before its claims' lease does, so it never works a row
+	// another run has re-claimed. The run record keeps the outer context.
+	batchCtx, cancel := context.WithTimeout(ctx, cityphoto.BatchTimeout)
+	stats, batchErr := p.RunBatch(batchCtx, limit)
+	cancel()
 	run.ItemsSeen = stats.Claimed
 	run.ItemsUpdated = stats.Ready
 	run.ItemsFailed = stats.Failed

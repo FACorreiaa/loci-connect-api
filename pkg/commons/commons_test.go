@@ -80,6 +80,50 @@ func TestNamedCreditFor(t *testing.T) {
 	}
 }
 
+// M5: the city hero shows the credit large, so the author is capped at 120
+// runes (counted as runes, not bytes) and the source must be a Commons page.
+func TestNamedCreditForBoundsAuthorAndSource(t *testing.T) {
+	for name, tc := range map[string]struct {
+		author string
+		ok     bool
+	}{
+		"120 runes":            {strings.Repeat("a", 120), true},
+		"121 runes":            {strings.Repeat("a", 121), false},
+		"120 multi-byte runes": {strings.Repeat("é", 120), true},
+		"121 multi-byte runes": {strings.Repeat("é", 121), false},
+	} {
+		if _, ok := NamedCreditFor(info("CC BY-SA 4.0", tc.author, "")); ok != tc.ok {
+			t.Errorf("%s: ok=%v want %v", name, ok, tc.ok)
+		}
+	}
+
+	for source, want := range map[string]bool{
+		"https://commons.wikimedia.org/wiki/File:X.jpg": true,
+		"": false,
+		"http://commons.wikimedia.org/wiki/File:X.jpg":            false,
+		"https://commons.wikimedia.org.evil.test/wiki/File:X.jpg": false,
+		"https://commons.wikimedia.org@evil.test/wiki/File:X.jpg": false,
+		"https://en.wikipedia.org/wiki/File:X.jpg":                false,
+		"//commons.wikimedia.org/wiki/File:X.jpg":                 false,
+		"javascript:alert(1)":                                     false,
+	} {
+		i := info("CC BY-SA 4.0", "Jane Doe", "")
+		i.DescriptionURL = source
+		if _, ok := NamedCreditFor(i); ok != want {
+			t.Errorf("source %q: ok=%v want %v", source, ok, want)
+		}
+	}
+}
+
+// The POI path keeps its rules: a long author and any source still pass.
+func TestCreditForKeepsPOIBehaviour(t *testing.T) {
+	i := info("CC BY 4.0", strings.Repeat("a", 300), "")
+	i.DescriptionURL = "https://en.wikipedia.org/wiki/File:X.jpg"
+	if _, ok := CreditFor(i); !ok {
+		t.Error("CreditFor must not apply the city-photo bounds")
+	}
+}
+
 func TestCleanHTML(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"link", `<a href="//x">Jane Doe</a>`, "Jane Doe"},

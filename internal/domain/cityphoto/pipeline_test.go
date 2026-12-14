@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,12 @@ type fakeQueue struct {
 	due               []Due
 	ready             []readyCall
 	none              []time.Time
+	noneIDs           []uuid.UUID
 	qids              []string
+	released          []uuid.UUID
+	releasedAt        time.Time
+	releaseCtxErr     error
+	releaseCalls      int
 	failOn            error
 	readyErr, noneErr error
 }
@@ -43,9 +49,18 @@ func (q *fakeQueue) MarkReady(_ context.Context, _ uuid.UUID, p Photo, key, qid,
 	return q.readyErr
 }
 
-func (q *fakeQueue) MarkNone(_ context.Context, _ uuid.UUID, at time.Time) error {
+func (q *fakeQueue) MarkNone(_ context.Context, id uuid.UUID, at time.Time) error {
 	q.none = append(q.none, at)
+	q.noneIDs = append(q.noneIDs, id)
 	return q.noneErr
+}
+
+func (q *fakeQueue) Release(ctx context.Context, ids []uuid.UUID, at time.Time) error {
+	q.releaseCalls++
+	q.released = append(q.released, ids...)
+	q.releasedAt = at
+	q.releaseCtxErr = ctx.Err()
+	return nil
 }
 
 func (q *fakeQueue) SetCityWikidataID(_ context.Context, _ uuid.UUID, qid string) error {
@@ -54,13 +69,15 @@ func (q *fakeQueue) SetCityWikidataID(_ context.Context, _ uuid.UUID, qid string
 }
 
 type fakeFinder struct {
-	cand    *Candidate
-	findErr error
-	dlErr   error
-	onDl    func()
+	cand      *Candidate
+	findErr   error
+	dlErr     error
+	onDl      func()
+	findCalls int
 }
 
 func (f *fakeFinder) Find(context.Context, int64, string) (*Candidate, error) {
+	f.findCalls++
 	return f.cand, f.findErr
 }
 
@@ -279,7 +296,11 @@ func TestRunBatchInvalidQIDIsNeverStored(t *testing.T) {
 	}
 }
 
-func TestRunBatchCancelledCityIsLeftAloneEvenOnLastAttempt(t *testing.T) {
+// M3 (superseding T16-2's "the lease returns it"): a cancel never parks or
+// fails a city, and the interrupted city and every one after it are released
+// at once, with the claim's attempt given back, by a context the cancel does
+// not reach.
+func TestRunBatchCancelReleasesTheUnworkedCities(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}, {CityID: uuid.New(), Attempts: 5}, {CityID: uuid.New(), Attempts: 1}}}
@@ -300,6 +321,53 @@ func TestRunBatchCancelledCityIsLeftAloneEvenOnLastAttempt(t *testing.T) {
 	if stats != (BatchStats{Claimed: 3, Ready: 1}) || len(q.none) != 0 || len(q.ready) != 1 {
 		t.Fatalf("stats %+v none %d ready %d", stats, len(q.none), len(q.ready))
 	}
+	if want := []uuid.UUID{q.due[1].CityID, q.due[2].CityID}; !slices.Equal(q.released, want) {
+		t.Errorf("released %v, want the interrupted city and the one after it %v", q.released, want)
+	}
+	if q.releaseCalls != 1 || q.releaseCtxErr != nil || !q.releasedAt.Equal(pipelineNow) {
+		t.Errorf("release calls %d, ctx err %v, at %v; want one call, live context, at now", q.releaseCalls, q.releaseCtxErr, q.releasedAt)
+	}
+}
+
+// A batch whose context is already done when a city comes up releases that
+// city and the rest without starting on them.
+func TestRunBatchDoneBeforeACityReleasesTheRest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	q := &fakeQueue{due: []Due{{CityID: uuid.New(), Attempts: 1}, {CityID: uuid.New(), Attempts: 2}}}
+	f := &fakeFinder{cand: lisbon()}
+	stats, err := newTestPipeline(q, f, &fakePutter{}, "https://m.example.test").RunBatch(ctx, 2)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if stats != (BatchStats{Claimed: 2}) || f.findCalls != 0 {
+		t.Fatalf("stats %+v, finds %d", stats, f.findCalls)
+	}
+	if want := []uuid.UUID{q.due[0].CityID, q.due[1].CityID}; !slices.Equal(q.released, want) || q.releaseCtxErr != nil {
+		t.Errorf("released %v (ctx err %v), want %v", q.released, q.releaseCtxErr, want)
+	}
+}
+
+// M3: a claim past maxAttempts means the last try never reached a verdict:
+// the job died on this city. It is parked before any work, so a city that
+// kills the job every time cannot loop forever.
+func TestRunBatchParksACityPastItsAttemptsBeforeWork(t *testing.T) {
+	looping := uuid.New()
+	q := &fakeQueue{due: []Due{{CityID: looping, Attempts: maxAttempts + 1}, {CityID: uuid.New(), Attempts: maxAttempts}}}
+	f := &fakeFinder{cand: lisbon()}
+	stats, err := newTestPipeline(q, f, &fakePutter{}, "https://m.example.test").RunBatch(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats != (BatchStats{Claimed: 2, Ready: 1, None: 1}) {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if f.findCalls != 1 {
+		t.Errorf("finds = %d, want 1: only the city on its last real attempt is worked", f.findCalls)
+	}
+	if len(q.noneIDs) != 1 || q.noneIDs[0] != looping || !q.none[0].Equal(pipelineNow.Add(30*24*time.Hour)) {
+		t.Errorf("parked %v at %v, want %v for 30 days", q.noneIDs, q.none, looping)
+	}
 }
 
 func TestRunBatchRequestTimeoutIsTransientNotAnAbort(t *testing.T) {
@@ -319,5 +387,13 @@ func TestRunBatchRequestTimeoutIsTransientNotAnAbort(t *testing.T) {
 	}
 	if stats != (BatchStats{Claimed: 2, Ready: 1, None: 1}) || len(q.none) != 1 {
 		t.Fatalf("stats %+v none %d", stats, len(q.none))
+	}
+}
+
+// M1: a batch that outlived its lease would work rows another run has
+// re-claimed, so the job's deadline sits inside the lease.
+func TestBatchTimeoutIsShorterThanTheLease(t *testing.T) {
+	if BatchTimeout <= 0 || BatchTimeout >= claimLease {
+		t.Fatalf("BatchTimeout = %v, want positive and under claimLease %v", BatchTimeout, claimLease)
 	}
 }

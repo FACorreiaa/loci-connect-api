@@ -7,8 +7,10 @@ package commons
 import (
 	"encoding/json"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Endpoint is the Wikimedia Commons API. Commons rather than a language
@@ -103,16 +105,34 @@ func CreditFor(info ImageInfo) (Credit, bool) {
 // named nobody. Anchored, so a real name containing "unknown" still passes.
 var placeholderAuthorRE = regexp.MustCompile(`(?i)^(own work( by the original uploader)?|self-published work|unknown( author)?)\.?$`)
 
+// maxNamedAuthorRunes bounds a prominently shown author. A real name or
+// handle fits easily; a longer Artist is usually a pasted description or
+// licence text, which would swamp the credit line.
+const maxNamedAuthorRunes = 120
+
 // NamedCreditFor is CreditFor for surfaces that show the credit prominently:
 // it also rejects a placeholder author such as "Own work". Commons fills Credit
 // with these phrases when the uploader gave none, and under CC BY or BY-SA a
 // credit that names nobody does not satisfy the attribution the licence demands.
+// The author must also fit in maxNamedAuthorRunes, and the source link must be
+// an https page on commons.wikimedia.org, since surfaces render it as a link.
 func NamedCreditFor(info ImageInfo) (Credit, bool) {
 	c, ok := CreditFor(info)
 	if !ok || placeholderAuthorRE.MatchString(strings.TrimSpace(c.Author)) {
 		return Credit{}, false
 	}
+	if utf8.RuneCountInString(c.Author) > maxNamedAuthorRunes || !isCommonsPage(c.SourceURL) {
+		return Credit{}, false
+	}
 	return c, true
+}
+
+// isCommonsPage reports whether raw is an https URL on commons.wikimedia.org
+// itself. The host is compared exactly after parsing, so a look-alike such as
+// commons.wikimedia.org.example or a userinfo trick does not pass.
+func isCommonsPage(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.User == nil && u.Host == "commons.wikimedia.org"
 }
 
 // blurredAllowed is anchored and exact, so "CC BY-NC 4.0", "CC BY-ND 4.0" and

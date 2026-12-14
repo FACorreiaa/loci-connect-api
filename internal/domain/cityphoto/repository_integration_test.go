@@ -279,3 +279,102 @@ func TestSetCityWikidataIDNeverOverwrites(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT wikidata_id FROM cities WHERE id = $1`, city).Scan(&qid))
 	require.Equal(t, "Q1", qid)
 }
+
+// readOnlyPool opens a second pool on the test database whose transactions are
+// all read-only, so any write a repository call attempts fails.
+func readOnlyPool(t *testing.T, dsn string) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// M7: every brief calls ReadyOrQueue, so a city that already has a row,
+// pending or ready, must be answered by a read alone, with no INSERT attempt.
+func TestReadyOrQueueOnAnExistingRowOnlyReads(t *testing.T) {
+	pool, dsn := testsupport.StartPostgres(t)
+	ctx := context.Background()
+	repo := NewRepository(pool)
+	pending := seedCity(t, pool, 5001, "")
+	ready := seedCity(t, pool, 5002, "")
+	for _, c := range []uuid.UUID{pending, ready} {
+		_, err := repo.ReadyOrQueue(ctx, c)
+		require.NoError(t, err)
+	}
+	want := goodPhoto()
+	require.NoError(t, repo.MarkReady(ctx, ready, want, "k", "", ""))
+
+	ro := NewRepository(readOnlyPool(t, dsn))
+	got, err := ro.ReadyOrQueue(ctx, pending)
+	require.NoError(t, err, "a pending row must be read, not re-inserted")
+	require.Nil(t, got)
+	got, err = ro.ReadyOrQueue(ctx, ready)
+	require.NoError(t, err, "a ready row must be read, not re-inserted")
+	require.NotNil(t, got)
+	require.Equal(t, want, *got)
+
+	// The read-only pool does refuse writes, so the two calls above prove
+	// that no write was attempted.
+	_, err = ro.ReadyOrQueue(ctx, seedCity(t, pool, 5003, ""))
+	require.Error(t, err)
+}
+
+// M1: a row that became ready (another run finished it) is never parked over.
+func TestMarkNoneLeavesAReadyRowReady(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	city := seedCity(t, pool, 5101, "")
+	_, err := repo.ReadyOrQueue(ctx, city)
+	require.NoError(t, err)
+	require.NoError(t, repo.MarkReady(ctx, city, goodPhoto(), "k", "", ""))
+
+	require.NoError(t, repo.MarkNone(ctx, city, time.Now().Add(30*24*time.Hour)))
+	_, status := countRows(t, pool, city)
+	require.Equal(t, "ready", status)
+	got, err := repo.ReadyOrQueue(ctx, city)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	require.Error(t, repo.MarkNone(ctx, uuid.New(), time.Now()), "a city with no row is still an error")
+}
+
+// M3: Release puts claimed rows back at once and gives back the claim's
+// attempt; a ready row is left alone.
+func TestReleaseReturnsRowsAndTheirAttempt(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	clearQueue(t, pool)
+	city := seedCity(t, pool, 5201, "")
+	ready := seedCity(t, pool, 5202, "")
+	for _, c := range []uuid.UUID{city, ready} {
+		_, err := repo.ReadyOrQueue(ctx, c)
+		require.NoError(t, err)
+	}
+	require.NoError(t, repo.MarkReady(ctx, ready, goodPhoto(), "k", "", ""))
+
+	now := time.Now().Add(time.Minute)
+	got, err := repo.ClaimDue(ctx, now, 10, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, 1, got[0].Attempts)
+
+	require.NoError(t, repo.Release(ctx, []uuid.UUID{city, ready}, now))
+	got, err = repo.ClaimDue(ctx, now, 10, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "a released row is due again at once, not after the lease")
+	require.Equal(t, 1, got[0].Attempts, "the interrupted claim's attempt was given back")
+
+	var attempts int
+	var status string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT attempts, status FROM city_photos WHERE city_id = $1`, ready).Scan(&attempts, &status))
+	require.Equal(t, "ready", status)
+	require.Zero(t, attempts)
+
+	require.NoError(t, repo.Release(ctx, nil, now), "nothing to release is not an error")
+}

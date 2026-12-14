@@ -224,6 +224,23 @@ func TestSourceFindNeedsNamedAuthor(t *testing.T) {
 	}
 }
 
+// M5: an over-long author or a source page off Commons is no usable photo.
+func TestSourceFindBoundsTheCredit(t *testing.T) {
+	st := newStub(t)
+	st.artist = strings.Repeat("J", 121)
+	if _, err := st.source().Find(context.Background(), 1, ""); !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("121-rune author: %v", err)
+	}
+
+	st = newStub(t)
+	body := strings.NewReplacer("__UPLOAD__", st.URL, "__LICENCE__", st.licence, "__ARTIST__", "Jane Doe", "__CREDIT__", "",
+		"https://commons.wikimedia.org/wiki/", "https://evil.example.test/wiki/").Replace(fixture(t, "commons_imageinfo.json"))
+	st.commonsOverride = body
+	if _, err := st.source().Find(context.Background(), 1, ""); !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("source off Commons: %v", err)
+	}
+}
+
 func TestSourceFindAPIErrorIsTransient(t *testing.T) {
 	st := newStub(t)
 	st.wikidataBody = `{"error":{"code":"ratelimited","info":"slow down"}}`

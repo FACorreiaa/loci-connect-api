@@ -145,6 +145,8 @@ func (s *Source) Find(ctx context.Context, geonamesID int64, knownQID string) (*
 	}
 	thumb := info.ThumbURL
 	if thumb == "" {
+		// No thumbnail: the original stands in. The download's byte cap and
+		// Decode's 24 MP area cap bound what it can cost.
 		thumb = info.URL
 	}
 	if thumb == "" {

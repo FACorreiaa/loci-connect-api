@@ -18,6 +18,13 @@ const (
 	// claimLease is how long a claimed row stays out of the queue. It is also
 	// the delay before a transient failure is retried.
 	claimLease = time.Hour
+	// BatchTimeout bounds a whole batch run. It is shorter than claimLease so
+	// a slow run stops, and releases what it has not worked, before its
+	// leases run out and another run re-claims the same rows.
+	BatchTimeout = 50 * time.Minute
+	// releaseTimeout bounds handing unworked rows back after an abort. It
+	// runs on a context the abort does not reach.
+	releaseTimeout = 10 * time.Second
 	// noneRetry is how long a city with no usable photo is left alone.
 	noneRetry = 30 * 24 * time.Hour
 	// maxAttempts bounds the retries of a transient failure; Due.Attempts
@@ -32,6 +39,7 @@ type queue interface {
 	MarkReady(ctx context.Context, cityID uuid.UUID, p Photo, objectKey, wikidataID, commonsFile string) error
 	MarkNone(ctx context.Context, cityID uuid.UUID, retryAfter time.Time) error
 	SetCityWikidataID(ctx context.Context, cityID uuid.UUID, qid string) error
+	Release(ctx context.Context, cityIDs []uuid.UUID, at time.Time) error
 }
 
 type finder interface {
@@ -61,20 +69,34 @@ type BatchStats struct{ Claimed, Ready, None, Failed int }
 
 // RunBatch claims up to limit due cities and works them one after another, so
 // the Commons limiter alone sets the pace. One city's failure never stops the
-// rest; only a failed claim or a cancelled context ends the batch early.
+// rest; only a failed claim or a cancelled context ends the batch early. On a
+// cancel the interrupted city and every city after it are released: due again
+// at once, with the claim's attempt given back, so a shutdown neither spends
+// a city's attempts nor leaves it waiting out the lease.
 func (p *Pipeline) RunBatch(ctx context.Context, limit int) (BatchStats, error) {
 	due, err := p.q.ClaimDue(ctx, p.now(), limit, claimLease)
 	if err != nil {
 		return BatchStats{}, fmt.Errorf("claim due city photos: %w", err)
 	}
 	stats := BatchStats{Claimed: len(due)}
-	for _, d := range due {
+	for i, d := range due {
 		if err := ctx.Err(); err != nil {
+			p.release(ctx, due[i:])
 			return stats, err
 		}
-		switch p.process(ctx, d) {
+		var o outcome
+		if d.Attempts > maxAttempts {
+			// Every failure up to maxAttempts ends in a verdict, so a claim
+			// past it means the last try never finished: the job died on this
+			// city. Parked before any work, a city that kills the job every
+			// time cannot loop forever.
+			o = p.park(ctx, d, p.logger.With("city_id", d.CityID), "city photo attempts exhausted without a verdict", nil)
+		} else {
+			o = p.process(ctx, d)
+		}
+		switch o {
 		case outcomeAborted:
-			// The city keeps its claim and its attempt; the lease returns it.
+			p.release(ctx, due[i:])
 			if err := ctx.Err(); err != nil {
 				return stats, err
 			}
@@ -119,6 +141,21 @@ func (p *Pipeline) process(ctx context.Context, d Due) outcome {
 	default:
 		log.Warn("city photo failed, will retry", "attempts", d.Attempts, "error", err)
 		return outcomeFailed
+	}
+}
+
+// release hands the unworked rows back to the queue. The batch's context is
+// done by now, so the write runs detached under its own short timeout. A
+// failure is only logged: the lease returns the rows anyway, later.
+func (p *Pipeline) release(ctx context.Context, rest []Due) {
+	ids := make([]uuid.UUID, 0, len(rest))
+	for _, d := range rest {
+		ids = append(ids, d.CityID)
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	if err := p.q.Release(rctx, ids, p.now()); err != nil {
+		p.logger.Warn("release unworked city photos failed; the lease returns them", "cities", len(ids), "error", err)
 	}
 }
 
