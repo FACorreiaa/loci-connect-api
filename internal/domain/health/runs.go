@@ -27,6 +27,7 @@ const (
 	RunCityEmbeddings RunKind = "city_embeddings"
 	RunPreferenceRank RunKind = "preference_rerank"
 	RunPOIImages      RunKind = "poi_images"
+	RunCityPhotos     RunKind = "city_photos"
 )
 
 // Recorder writes run records. A job that cannot record must still run: losing
