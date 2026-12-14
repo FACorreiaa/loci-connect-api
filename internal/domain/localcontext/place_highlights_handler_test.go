@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	lcv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/localcontext"
@@ -100,6 +101,27 @@ func TestGetPlaceHighlightsDeviceResolvesTheCityFirst(t *testing.T) {
 	}
 	if src.gotID != lisbonID || src.gotN != 8 {
 		t.Errorf("source saw (%v, %d)", src.gotID, src.gotN)
+	}
+}
+
+// T8-M2: a hung city lookup answers the empty strip at the lookup's own cap,
+// not at the brief's ten seconds.
+func TestGetPlaceHighlightsDeviceLookupHasItsOwnCap(t *testing.T) {
+	old := placeCityTimeout
+	placeCityTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { placeCityTimeout = old })
+
+	src := &fakeHighlights{out: []poi.Highlight{{Name: "must not appear"}}}
+	h := highlightsHandler(src, &fakePlaceCities{block: true}, quietLogger())
+	started := time.Now()
+	resp, err := h.GetPlaceHighlights(context.Background(), connect.NewRequest(&lcv1.GetPlaceHighlightsRequest{
+		Where: &lcv1.GetPlaceHighlightsRequest_Device{Device: &lcv1.PlaceCoordinates{Latitude: 38.723, Longitude: -9.139}},
+	}))
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Errorf("a hanging city lookup held the highlights for %v; its cap is %v", elapsed, placeCityTimeout)
+	}
+	if err != nil || len(resp.Msg.GetHighlights()) != 0 || src.calls != 0 {
+		t.Fatalf("err %v, resp %+v, source calls %d", err, resp, src.calls)
 	}
 }
 

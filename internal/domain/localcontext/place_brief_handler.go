@@ -17,13 +17,19 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/cityphoto"
 )
 
-// placeBriefTimeout bounds the whole brief. The city lookup behind a device
-// (geocoder search, Resolve, a possible SaveCity) has no deadline of its own,
-// and the interceptor's default is 30 s, far longer than a home screen waits.
-// Ten seconds leaves room for WeatherKit's 6 s client timeout and then a
-// fallback forecast; whatever is still running when it fires is dropped and
-// the brief answers with what it has.
+// placeBriefTimeout bounds the whole brief; the interceptor's default is 30 s,
+// far longer than a home screen waits. Ten seconds leaves room for
+// WeatherKit's 6 s fetch timeout and then a fallback forecast; whatever is
+// still running when it fires is dropped and the brief answers with what it
+// has.
 var placeBriefTimeout = 10 * time.Second
+
+// placeCityTimeout caps the city lookup behind a device (geocoder search,
+// Resolve, a possible SaveCity) inside the brief's budget, as GetHereBrief
+// caps its geocoder at 2 s. Without it a hung lookup would hold a forecast
+// that is already in until the brief's own deadline. Four seconds covers a
+// search and a Resolve. A variable only so tests can lower it.
+var placeCityTimeout = 4 * time.Second
 
 // CityPhotoSource returns a city's ready hero photo, or nil when there is none
 // yet. A city with no row is queued for the batch to fill, in the same call.
@@ -127,9 +133,7 @@ func (h *Handler) deviceBrief(ctx context.Context, d *lcv1.PlaceCoordinates, dev
 	wg.Go(func() {
 		place = h.lookupPlace(ctx, lat2, lon2)
 		// A failure is logged by the resolver; the brief goes on without a city.
-		if c, err := h.hero.Cities.FromDevice(ctx, lat2, lon2, place); err == nil {
-			city = c
-		}
+		city = h.cityFromDevice(ctx, lat2, lon2, place)
 	})
 	wg.Wait()
 
@@ -148,6 +152,18 @@ func (h *Handler) deviceBrief(ctx context.Context, d *lcv1.PlaceCoordinates, dev
 	h.setWeather(out, cur, days, attr)
 	h.setPhoto(ctx, out, city)
 	return out
+}
+
+// cityFromDevice is the device's city, or nil when there is none or the lookup
+// failed or ran past placeCityTimeout.
+func (h *Handler) cityFromDevice(ctx context.Context, lat2, lon2 float64, place Place) *ResolvedPlaceCity {
+	ctx, cancel := context.WithTimeout(ctx, placeCityTimeout)
+	defer cancel()
+	c, err := h.hero.Cities.FromDevice(ctx, lat2, lon2, place)
+	if err != nil {
+		return nil
+	}
+	return c
 }
 
 // cityBrief serves a trip or home city. Weather needs the city's centre, so a
@@ -170,11 +186,12 @@ func (h *Handler) cityBrief(ctx context.Context, city *ResolvedPlaceCity) *lcv1.
 }
 
 // setPhoto attaches the city's ready photo, and queues the city when it has
-// none. A transient city has no row to queue against, so it gets nothing. A
-// failing store leaves the brief without a photo; the error is logged by city
-// id only, through redactErr.
+// none. A transient city has no row to queue against, so it gets nothing. Nor
+// does a brief whose deadline has already passed: the query could only fail,
+// and its Warn would be noise. A failing store leaves the brief without a
+// photo; the error is logged by city id only, through redactErr.
 func (h *Handler) setPhoto(ctx context.Context, out *lcv1.PlaceBrief, city *ResolvedPlaceCity) {
-	if h.hero.Photos == nil || city == nil || city.ID == uuid.Nil {
+	if h.hero.Photos == nil || city == nil || city.ID == uuid.Nil || ctx.Err() != nil {
 		return
 	}
 	p, err := h.hero.Photos.ReadyOrQueue(ctx, city.ID)
@@ -210,24 +227,39 @@ func (h *Handler) placeWeather(ctx context.Context, lat2, lon2 float64) (cur *Cu
 		if err != nil {
 			h.logger.WarnContext(ctx, "place brief: weatherkit failed; using the fallback forecast", slog.String("error", redactErr(err)))
 		}
-		if err == nil && c != nil {
+		if err == nil && c != nil && (c.Current != nil || len(c.Daily) > 0) {
 			if c.Current != nil {
 				now := *c.Current
 				cur = &now
 			}
-			return cur, slices.Clone(c.Daily[:min(len(c.Daily), placeBriefMaxDays)]), c.Attribution
+			if len(c.Daily) > 0 {
+				return cur, slices.Clone(c.Daily[:min(len(c.Daily), placeBriefMaxDays)]), c.Attribution
+			}
+			// Current conditions without days (T8-M3): the days come from the
+			// fallback, and the hero stays credited to WeatherKit, whose
+			// conditions lead it.
+			fbDays, _ := h.fallbackDays(ctx, lat2, lon2)
+			return cur, fbDays, c.Attribution
 		}
 	}
 
+	days, attr = h.fallbackDays(ctx, lat2, lon2)
+	return nil, days, attr
+}
+
+// fallbackDays asks the handler's forecast adapter for up to ten days. A
+// failure is logged and answers no days and no credit.
+func (h *Handler) fallbackDays(ctx context.Context, lat2, lon2 float64) ([]ForecastDay, Attribution) {
 	fc, err := h.weather.Forecast(ctx, lat2, lon2, placeBriefMaxDays)
 	if err != nil {
 		h.logger.WarnContext(ctx, "place brief: forecast failed", slog.String("error", redactErr(err)))
-		return nil, nil, Attribution{}
+		return nil, Attribution{}
 	}
+	var attr Attribution
 	if a, ok := h.weather.(attributed); ok {
 		attr = a.Attribution()
 	}
-	return nil, forecastDaysFrom(fc[:min(len(fc), placeBriefMaxDays)]), attr
+	return forecastDaysFrom(fc[:min(len(fc), placeBriefMaxDays)]), attr
 }
 
 // setWeather writes the conditions into the brief. Estimated describes the

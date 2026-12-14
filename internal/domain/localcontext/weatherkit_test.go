@@ -1,6 +1,7 @@
 package localcontext
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -69,6 +71,8 @@ type wkStub struct {
 	currentTTL, dailyTTL time.Duration
 	extraDays            int
 	failAfter            int    // > 0: weather answers 500 once it has served this many
+	failStatus           int    // != 0: weather answers this status once it has served failAfter
+	drop                 string // "currentWeather" or "forecastDaily": leave that dataset out; "days": empty days
 	attrStatus           int    // 0 = 200
 	legalURL             string // non-empty: replaces currentWeather.metadata.attributionURL
 	arrived              chan struct{}
@@ -131,7 +135,7 @@ func (s *wkStub) serveWeather(t *testing.T, w http.ResponseWriter, r *http.Reque
 	s.auths = append(s.auths, r.Header.Get("Authorization"))
 	s.paths = append(s.paths, r.URL.Path)
 	s.rawQueries = append(s.rawQueries, r.URL.RawQuery)
-	failAfter, extraDays, legalURL := s.failAfter, s.extraDays, s.legalURL
+	failAfter, failStatus, drop, extraDays, legalURL := s.failAfter, s.failStatus, s.drop, s.extraDays, s.legalURL
 	currentTTL, dailyTTL := s.currentTTL, s.dailyTTL
 	arrived, release := s.arrived, s.release
 	s.mu.Unlock()
@@ -142,8 +146,11 @@ func (s *wkStub) serveWeather(t *testing.T, w http.ResponseWriter, r *http.Reque
 		}
 		<-release
 	}
-	if failAfter > 0 && hits > failAfter {
-		w.WriteHeader(http.StatusInternalServerError)
+	if (failAfter > 0 || failStatus != 0) && hits > failAfter {
+		if failStatus == 0 {
+			failStatus = http.StatusInternalServerError
+		}
+		w.WriteHeader(failStatus)
 		return
 	}
 
@@ -165,12 +172,23 @@ func (s *wkStub) serveWeather(t *testing.T, w http.ResponseWriter, r *http.Reque
 		days = append(days, days[len(days)-1])
 	}
 	daily["days"] = days
+	switch drop {
+	case "currentWeather", "forecastDaily":
+		delete(doc, drop)
+	case "days":
+		daily["days"] = []any{}
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(doc)
 }
 
 func (s *wkStub) client(t *testing.T, budget int) *WeatherKit {
+	t.Helper()
+	return s.clientLogging(t, budget, slog.New(slog.NewTextHandler(discard{}, nil)))
+}
+
+func (s *wkStub) clientLogging(t *testing.T, budget int, logger *slog.Logger) *WeatherKit {
 	t.Helper()
 	w, err := NewWeatherKit(WeatherKitOptions{
 		TeamID:        wkTestTeamID,
@@ -181,7 +199,7 @@ func (s *wkStub) client(t *testing.T, budget int) *WeatherKit {
 		BaseURL:       s.srv.URL,
 		HTTPClient:    s.srv.Client(),
 		Now:           s.clock.Now,
-	}, newSignalCache(newTestStore(t), nil), slog.New(slog.NewTextHandler(discard{}, nil)))
+	}, newSignalCache(newTestStore(t), nil), logger)
 	if err != nil {
 		t.Fatalf("NewWeatherKit: %v", err)
 	}
@@ -387,6 +405,31 @@ func TestWeatherKitCachesUntilExpireWithFloor(t *testing.T) {
 	}
 }
 
+// T8-M3: an answer missing a dataset is held for the floor only, so the
+// missing half is asked for again soon, not when the other half expires.
+func TestWeatherKitPartialAnswerHeldForTheFloorOnly(t *testing.T) {
+	for _, drop := range []string{"currentWeather", "forecastDaily", "days"} {
+		t.Run(drop, func(t *testing.T) {
+			s := newWKStub(t)
+			s.currentTTL, s.dailyTTL = time.Hour, time.Hour
+			s.drop = drop
+			w := s.client(t, 100)
+
+			mustConditions(t, w, 38.72, -9.14)
+			s.advance(14 * time.Minute)
+			mustConditions(t, w, 38.72, -9.14)
+			if n, _ := s.counts(); n != 1 {
+				t.Fatalf("at +14m: %d upstream requests, want 1", n)
+			}
+			s.advance(2 * time.Minute)
+			mustConditions(t, w, 38.72, -9.14)
+			if n, _ := s.counts(); n != 2 {
+				t.Fatalf("at +16m: %d upstream requests, want 2 (a partial answer is fresh for 15 m only)", n)
+			}
+		})
+	}
+}
+
 func TestWeatherKitSingleflight(t *testing.T) {
 	s := newWKStub(t)
 	s.arrived = make(chan struct{}, 8)
@@ -520,6 +563,178 @@ func TestWeatherKitUpstreamErrorServesStale(t *testing.T) {
 	if !strings.Contains(err.Error(), "500") {
 		t.Errorf("error %q should carry the status", err)
 	}
+}
+
+// I3: after a failed refetch the stale copy is served for a two-minute
+// cool-off without asking Apple again, so an outage costs one upstream call
+// per place every two minutes rather than one per request.
+func TestWeatherKitFailureCoolsOffWithStale(t *testing.T) {
+	s := newWKStub(t)
+	s.failAfter, s.failStatus = 1, http.StatusUnauthorized
+	w := s.client(t, 100)
+	t0 := s.clock.Now()
+
+	first := mustConditions(t, w, 38.72, -9.14)
+
+	s.clock.Set(t0.Add(20 * time.Minute))
+	for _, at := range []time.Duration{20 * time.Minute, 20*time.Minute + 30*time.Second, 21*time.Minute + 59*time.Second} {
+		s.clock.Set(t0.Add(at))
+		got := mustConditions(t, w, 38.72, -9.14)
+		if !reflect.DeepEqual(got, first) {
+			t.Errorf("+%v: got %+v, want the stale %+v", at, got, first)
+		}
+	}
+	if n, _ := s.counts(); n != 2 {
+		t.Fatalf("within the cool-off: %d upstream requests, want 2 (one success, one 401)", n)
+	}
+
+	s.clock.Set(t0.Add(22*time.Minute + time.Second))
+	mustConditions(t, w, 38.72, -9.14)
+	if n, _ := s.counts(); n != 3 {
+		t.Fatalf("after the cool-off: %d upstream requests, want 3", n)
+	}
+
+	// The cool-off does not stretch the stale window: it still ends three
+	// hours after the first answer's freshness did.
+	s.clock.Set(t0.Add(15*time.Minute + 3*time.Hour + time.Second))
+	if c, err := w.Conditions(context.Background(), 38.72, -9.14); err == nil || c != nil {
+		t.Fatalf("past the stale window: got (%v, %v), want an error", c, err)
+	}
+}
+
+// I3: a failure with nothing stale to serve leaves a short negative entry.
+// Until it runs out the place answers (nil, nil), which sends the handler
+// straight to the fallback, without an upstream call or a budget unit.
+func TestWeatherKitFailureWithoutStaleCoolsOff(t *testing.T) {
+	s := newWKStub(t)
+	s.failStatus = http.StatusUnauthorized
+	w := s.client(t, 100)
+	t0 := s.clock.Now()
+
+	if c, err := w.Conditions(context.Background(), 38.72, -9.14); err == nil || c != nil {
+		t.Fatalf("first failure: got (%v, %v), want an error", c, err)
+	}
+	for _, at := range []time.Duration{time.Second, time.Minute, 2*time.Minute - time.Second} {
+		s.clock.Set(t0.Add(at))
+		c, err := w.Conditions(context.Background(), 38.72, -9.14)
+		if err != nil || c != nil {
+			t.Fatalf("+%v in the cool-off: got (%v, %v), want (nil, nil)", at, c, err)
+		}
+	}
+	if n, _ := s.counts(); n != 1 {
+		t.Fatalf("within the cool-off: %d upstream requests, want 1", n)
+	}
+	if used := w.budget.used; used != 1 {
+		t.Errorf("budget used = %d, want 1 (the cool-off spends none)", used)
+	}
+
+	// Another place is not cooled off by this one.
+	if _, err := w.Conditions(context.Background(), 41.15, -8.61); err == nil {
+		t.Error("another place: want its own upstream call and its own failure")
+	}
+	if n, _ := s.counts(); n != 2 {
+		t.Fatalf("another place: %d upstream requests, want 2", n)
+	}
+
+	s.clock.Set(t0.Add(2*time.Minute + time.Second))
+	if _, err := w.Conditions(context.Background(), 38.72, -9.14); err == nil {
+		t.Error("after the cool-off: want a fresh attempt and its error")
+	}
+	if n, _ := s.counts(); n != 3 {
+		t.Fatalf("after the cool-off: %d upstream requests, want 3", n)
+	}
+}
+
+// M2: the flight runs detached from the caller that started it, so that
+// caller hanging up does not fail everyone else waiting on the same place.
+func TestWeatherKitCancelledCallerDoesNotFailOtherWaiters(t *testing.T) {
+	s := newWKStub(t)
+	s.arrived = make(chan struct{}, 2)
+	s.release = make(chan struct{})
+	w := s.client(t, 100)
+
+	first, cancelFirst := context.WithCancel(context.Background())
+	defer cancelFirst()
+	var wg sync.WaitGroup
+	wg.Go(func() { _, _ = w.Conditions(first, 38.72, -9.14) })
+	select {
+	case <-s.arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no upstream request arrived")
+	}
+
+	var got *Conditions
+	var gotErr error
+	wg.Go(func() { got, gotErr = w.Conditions(context.Background(), 38.72, -9.14) })
+	time.Sleep(50 * time.Millisecond) // let the second caller join the flight
+	cancelFirst()
+	time.Sleep(50 * time.Millisecond) // let a cancel that reached the request fail it
+	close(s.release)
+	wg.Wait()
+
+	if gotErr != nil || got == nil {
+		t.Fatalf("second waiter: got (%v, %v), want the answer", got, gotErr)
+	}
+	if n, _ := s.counts(); n != 1 {
+		t.Errorf("%d upstream requests, want 1", n)
+	}
+}
+
+// I3: a spent budget is logged once per UTC day, at Warn, without a position.
+func TestWeatherKitBudgetExhaustedLogsOncePerDay(t *testing.T) {
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	logger := slog.New(slog.NewTextHandler(lockedWriter{&mu, &buf}, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	}))
+	s := newWKStub(t)
+	w := s.clientLogging(t, 1, logger)
+
+	mustConditions(t, w, 38.72, -9.14)
+	for _, lat := range []float64{41.15, 40.42, 37.01} {
+		if c, err := w.Conditions(context.Background(), lat, -8.61); c != nil || err != nil {
+			t.Fatalf("over budget: got (%v, %v), want (nil, nil)", c, err)
+		}
+	}
+	s.clock.Set(time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC))
+	mustConditions(t, w, 38.72, -9.14)
+	for _, lat := range []float64{41.15, 40.42} {
+		if c, err := w.Conditions(context.Background(), lat, -8.61); c != nil || err != nil {
+			t.Fatalf("over budget, day 2: got (%v, %v), want (nil, nil)", c, err)
+		}
+	}
+
+	mu.Lock()
+	out := buf.String()
+	mu.Unlock()
+	if n := strings.Count(out, "daily budget"); n != 2 {
+		t.Errorf("budget logged %d times over two days, want 2:\n%s", n, out)
+	}
+	if !strings.Contains(out, "level=WARN") {
+		t.Errorf("budget log is not a Warn:\n%s", out)
+	}
+	for _, leak := range []string{"38.72", "41.15", "40.42", "37.01", "-8.61", "-9.14"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q leaked into logs:\n%s", leak, out)
+		}
+	}
+}
+
+// lockedWriter serialises writes from the stub's and the test's goroutines.
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 func TestWeatherKitErrorsCarryNoCoordinates(t *testing.T) {

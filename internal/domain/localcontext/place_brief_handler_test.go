@@ -40,16 +40,22 @@ func TestPlaceHeroRPCsAreUnimplementedWhenOff(t *testing.T) {
 }
 
 // fakeConditions stands in for WeatherKit. It records the position it saw.
+// block makes it wait for its context, like an upstream that never answers.
 type fakeConditions struct {
 	c              *Conditions
 	err            error
+	block          bool
 	calls          int
 	gotLat, gotLon float64
 }
 
-func (f *fakeConditions) Conditions(_ context.Context, lat2, lon2 float64) (*Conditions, error) {
+func (f *fakeConditions) Conditions(ctx context.Context, lat2, lon2 float64) (*Conditions, error) {
 	f.calls++
 	f.gotLat, f.gotLon = lat2, lon2
+	if f.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return f.c, f.err
 }
 
@@ -501,8 +507,8 @@ func TestGetPlaceBriefRuralDevice(t *testing.T) {
 	}
 }
 
-// FromDevice's geocoder search, Resolve and SaveCity have no timeout of their
-// own, so the brief's deadline must bound them and still answer the weather.
+// Whatever the city lookup's own cap, the brief's deadline bounds the whole
+// call and still answers the weather.
 func TestGetPlaceBriefDeadlineBoundsTheCityLookup(t *testing.T) {
 	old := placeBriefTimeout
 	placeBriefTimeout = 100 * time.Millisecond
@@ -518,6 +524,86 @@ func TestGetPlaceBriefDeadlineBoundsTheCityLookup(t *testing.T) {
 	if len(m.GetDaily()) != 10 || m.GetCity().GetId() != "" {
 		t.Errorf("brief = %+v", m)
 	}
+}
+
+// T8-M2: the city lookup has its own cap inside the brief's ten seconds, so a
+// hung geocoder or Resolve cannot hold back a forecast that is already in.
+// The brief's deadline stays at its default here; only the lookup's cap is
+// lowered.
+func TestGetPlaceBriefCityLookupHasItsOwnCap(t *testing.T) {
+	old := placeCityTimeout
+	placeCityTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { placeCityTimeout = old })
+
+	cities := &fakePlaceCities{block: true}
+	h := NewHandler(&countingWeather{}, false, quietLogger()).WithPlaces(&fakePlaces{p: lisbonPlace}).
+		WithPlaceHero(PlaceHero{Cities: cities, Conditions: &fakeConditions{c: wkConditions(10)}})
+	started := time.Now()
+	m := placeBrief(t, h, deviceReq(38.72, -9.14))
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Errorf("a hanging city lookup held the brief for %v; its cap is %v", elapsed, placeCityTimeout)
+	}
+	if cities.fromDeviceCalls != 1 {
+		t.Errorf("FromDevice calls = %d, want 1", cities.fromDeviceCalls)
+	}
+	if len(m.GetDaily()) != 10 || m.GetCurrent() == nil {
+		t.Errorf("the forecast was dropped: daily = %d, current = %v", len(m.GetDaily()), m.GetCurrent())
+	}
+	if c := m.GetCity(); c.GetId() != "" || c.GetName() != "" {
+		t.Errorf("city = %+v, want none", c)
+	}
+	if m.GetPlace().GetLocality() != "Lisbon" {
+		t.Errorf("place = %+v, want the reverse geocode", m.GetPlace())
+	}
+}
+
+// T8-M3: WeatherKit answered the current conditions but no days. The days come
+// from the fallback; the current conditions and the credit stay WeatherKit's,
+// and the estimated flag follows F6 (WeatherKit credited, so not estimated).
+func TestGetPlaceBriefCurrentOnlyTakesDaysFromTheFallback(t *testing.T) {
+	t.Run("fallback answers", func(t *testing.T) {
+		w := &countingWeather{days: fallbackDays(5)}
+		fb := attributedWeather{countingWeather: w, attr: Attribution{Provider: "openmeteo", ServiceName: "Open-Meteo"}}
+		cond := &fakeConditions{c: wkConditions(0)}
+		h := NewHandler(fb, true, quietLogger()).
+			WithPlaceHero(PlaceHero{Cities: &fakePlaceCities{device: lisbonCity}, Conditions: cond})
+
+		m := placeBrief(t, h, deviceReq(38.72, -9.14))
+
+		if w.n != 10 {
+			t.Errorf("fallback asked for %d days, want 10", w.n)
+		}
+		if cur := m.GetCurrent(); cur.GetTempC() != 18.4 || cur.GetConditionCode() != "PartlyCloudy" {
+			t.Errorf("current = %+v, want WeatherKit's", cur)
+		}
+		if len(m.GetDaily()) != 5 || m.GetDaily()[0].GetCondition() != "Rain" {
+			t.Errorf("daily = %+v, want the fallback's five days", m.GetDaily())
+		}
+		if m.GetAttribution().GetProvider() != "weatherkit" {
+			t.Errorf("attribution = %+v, want weatherkit", m.GetAttribution())
+		}
+		if m.GetWeatherIsEstimated() {
+			t.Error("estimated must follow F6: WeatherKit is credited, so false")
+		}
+		if cond.c.Daily != nil {
+			t.Errorf("the shared conditions were written: %d days", len(cond.c.Daily))
+		}
+	})
+
+	t.Run("fallback fails", func(t *testing.T) {
+		w := &countingWeather{err: errors.New("open-meteo down")}
+		h := NewHandler(w, false, quietLogger()).
+			WithPlaceHero(PlaceHero{Cities: &fakePlaceCities{device: lisbonCity}, Conditions: &fakeConditions{c: wkConditions(0)}})
+
+		m := placeBrief(t, h, deviceReq(38.72, -9.14))
+
+		if m.GetCurrent().GetTempC() != 18.4 || len(m.GetDaily()) != 0 {
+			t.Errorf("current = %+v, daily = %d; want WeatherKit's current and no days", m.GetCurrent(), len(m.GetDaily()))
+		}
+		if m.GetAttribution().GetProvider() != "weatherkit" {
+			t.Errorf("attribution = %+v", m.GetAttribution())
+		}
+	})
 }
 
 type fakePhotos struct {
@@ -576,6 +662,31 @@ func TestGetPlaceBriefCityPhoto(t *testing.T) {
 		}
 		if len(photos.got) != 0 {
 			t.Errorf("a transient city was looked up: %v", photos.got)
+		}
+	})
+
+	// M7: once the brief's deadline has passed the photo is skipped outright:
+	// no lookup that can only fail, and no Warn for it.
+	t.Run("deadline passed skips the lookup", func(t *testing.T) {
+		old := placeBriefTimeout
+		placeBriefTimeout = 50 * time.Millisecond
+		t.Cleanup(func() { placeBriefTimeout = old })
+
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		photos := &fakePhotos{err: context.DeadlineExceeded}
+		cond := &fakeConditions{block: true}
+		h := NewHandler(&countingWeather{days: fallbackDays(3)}, false, logger).
+			WithPlaceHero(PlaceHero{Cities: cities, Conditions: cond, Photos: photos})
+		m := placeBrief(t, h, byID)
+		if len(photos.got) != 0 {
+			t.Errorf("the photo was looked up after the deadline: %v", photos.got)
+		}
+		if strings.Contains(buf.String(), "city photo failed") {
+			t.Errorf("a skipped photo was logged as a failure:\n%s", buf.String())
+		}
+		if m.Photo != nil || m.GetCity().GetId() != lisbonID.String() {
+			t.Errorf("brief = %+v", m)
 		}
 	})
 

@@ -89,16 +89,14 @@ func (h *Handler) GetPlaceHighlights(
 }
 
 // highlightCityFromDevice is the id of the stored city the device is in, or
-// uuid.Nil when there is none, a transient one, or the lookup failed (the
-// resolver logs its own failure). The position is rounded here, as for the
-// brief, and goes no further than the resolver.
+// uuid.Nil when there is none, a transient one, or the lookup failed or ran
+// past placeCityTimeout (the resolver logs its own failure). The position is
+// rounded here, as for the brief, and goes no further than the resolver.
 func (h *Handler) highlightCityFromDevice(ctx context.Context, d *lcv1.PlaceCoordinates) uuid.UUID {
-	ctx, cancel := context.WithTimeout(ctx, placeBriefTimeout)
-	defer cancel()
 	lat2, lon2 := roundCoord(d.GetLatitude()), roundCoord(d.GetLongitude())
 	place := h.lookupPlace(ctx, lat2, lon2)
-	city, err := h.hero.Cities.FromDevice(ctx, lat2, lon2, place)
-	if err != nil || city == nil {
+	city := h.cityFromDevice(ctx, lat2, lon2, place)
+	if city == nil {
 		return uuid.Nil
 	}
 	return city.ID

@@ -480,8 +480,12 @@ type WeatherKitConfig struct {
 	TeamID, ServiceID, KeyID string
 	// PrivateKey is the .p8 (PKCS#8 PEM). WEATHERKIT_PRIVATE_KEY carries it
 	// inline as PEM or base64, read with apnsKeyFromEnv like APNS_KEY_P8.
-	PrivateKey  []byte
-	DailyBudget int // WEATHERKIT_DAILY_BUDGET, default 12000
+	PrivateKey []byte
+	// DailyBudget is WEATHERKIT_DAILY_BUDGET, default 12000: billed weather
+	// calls per UTC day. Zero or less allows none, so every hero falls back
+	// to the forecast provider; unlike the routing budgets, zero is not "no
+	// limit".
+	DailyBudget int
 }
 
 // Enabled says whether all four credentials are present.
