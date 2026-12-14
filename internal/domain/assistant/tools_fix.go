@@ -102,11 +102,12 @@ func (s Sources) fixDay(ctx context.Context, userID uuid.UUID, input json.RawMes
 		return nil, modelError("the day was already fixed in this message.")
 	}
 
-	// No position, time zone or day: the service reads today in the city's own
-	// zone, and the model never chooses the day. No RequestID either:
-	// AskAssistantRequest carries no request or turn id to replay on.
+	// No position or day: the service reads today in the city's own zone,
+	// else the ask's (ClientContext.timezone), and the model never chooses
+	// the day. No RequestID either: AskAssistantRequest carries no request or
+	// turn id to replay on.
 	res, err := s.Fixes.FixTurn(ctx, trip.DayFixRequest{
-		UserID: userID, TripID: tripID, Reason: reason, Message: ask.text,
+		UserID: userID, TripID: tripID, Reason: reason, Message: ask.text, Timezone: ask.zone,
 	})
 	var limit *tripaction.LimitError
 	if errors.As(err, &limit) {

@@ -36,10 +36,18 @@ type Handler struct {
 	plans     PlanChecker
 	lists     ListCounter
 	favorites FavoritesCounter
+	fixMyDay  bool
 }
 
 func NewHandler(plans PlanChecker, lists ListCounter, favorites FavoritesCounter) *Handler {
 	return &Handler{plans: plans, lists: lists, favorites: favorites}
+}
+
+// WithFixMyDay sets what fix_my_day reports: the switch that gates FixDay,
+// the same for every plan.
+func (h *Handler) WithFixMyDay(on bool) *Handler {
+	h.fixMyDay = on
+	return h
 }
 
 func (h *Handler) GetEntitlements(
@@ -100,6 +108,7 @@ func (h *Handler) GetEntitlements(
 		PlacesLimit:     int32(subscription.PlaceLimitForPlan(plan)),
 		AdvancedFilters: isPro,
 		ExportFull:      isPro,
+		FixMyDay:        h.fixMyDay,
 	}
 	return connect.NewResponse(out), nil
 }

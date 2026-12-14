@@ -275,6 +275,10 @@ type ChatContext struct {
 	// RequestID is ChatRequest.request_id, the client's idempotency key for
 	// replaying an edit turn.
 	RequestID string
+	// Timezone is ChatRequest.timezone, the device's IANA zone, "" when none.
+	// Only a routed turn reads it, for "today" on a trip whose city has no
+	// zone stored. Never stored or logged.
+	Timezone string
 	// FollowUpTripID is the session's trip this generation should refresh: a
 	// session follow-up the edit path found nothing to change in. Set only by
 	// the handler, from TripTurn.SessionTripID.

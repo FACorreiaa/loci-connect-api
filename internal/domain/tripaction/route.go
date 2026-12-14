@@ -34,6 +34,9 @@ type RouteInput struct {
 	UserID, TripID, SessionID uuid.UUID
 	Message                   string
 	SessionFollowUps          bool
+	// Timezone is the request's IANA zone, "" when none. A fix reads it
+	// only for a city with no stored zone; it is never stored.
+	Timezone string
 }
 
 type Route struct {

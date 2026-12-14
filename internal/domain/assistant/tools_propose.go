@@ -34,7 +34,7 @@ type (
 	// a card here gets the same vetting and the same rules on who may do what.
 	TripProposer interface {
 		ProposeActions(ctx context.Context, userID, tripID, sessionID uuid.UUID, actions []tripaction.Action) ([]tripaction.Proposal, error)
-		ApplyCurrent(ctx context.Context, userID, proposalID uuid.UUID, option *int) (*trip.Trip, *locitypes.ConversationMessage, error)
+		ApplyCurrentInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, zone string) (*trip.Trip, *locitypes.ConversationMessage, error)
 		Applicable(ctx context.Context, userID, proposalID uuid.UUID) (*tripaction.Proposal, error)
 		Dismiss(ctx context.Context, userID, proposalID uuid.UUID) error
 	}

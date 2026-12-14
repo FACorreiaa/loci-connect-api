@@ -34,6 +34,12 @@ func fixConfig(logger *slog.Logger) tripaction.FixConfig {
 	}
 }
 
+// fixMyDayOn is the switch that gates FixDay, and what GetEntitlements reports
+// as fix_my_day: the flag, and a fixer to answer it.
+func fixMyDayOn(fix tripaction.FixConfig, fixer *tripaction.Service) bool {
+	return fix.Enabled && fixer != nil
+}
+
 // rainThreshold holds a percentage to 1..100, warning when it had to.
 func rainThreshold(v int, logger *slog.Logger) int {
 	clamped := min(max(v, 1), 100)

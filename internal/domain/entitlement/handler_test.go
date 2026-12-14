@@ -59,6 +59,38 @@ func TestGetEntitlements_FreeUnifiedSaves(t *testing.T) {
 	}
 }
 
+func TestGetEntitlements_FixMyDay(t *testing.T) {
+	withGating(t, true)
+	ctx := context.WithValue(context.Background(), interceptors.UserIDKey, uuid.New().String())
+	for _, tc := range []struct {
+		name string
+		plan string
+		on   *bool
+		want bool
+	}{
+		{"free, on", subscription.PlanFree, ptrBool(true), true},
+		{"pro, on", subscription.PlanPremiumMonthly, ptrBool(true), true},
+		{"free, unset", subscription.PlanFree, nil, false},
+		{"pro, off", subscription.PlanPremiumMonthly, ptrBool(false), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(stubPlans{plan: tc.plan}, stubLists{}, stubFavs{})
+			if tc.on != nil {
+				h = h.WithFixMyDay(*tc.on)
+			}
+			res, err := h.GetEntitlements(ctx, connect.NewRequest(&entitlementv1.GetEntitlementsRequest{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Msg.FixMyDay != tc.want {
+				t.Fatalf("FixMyDay = %v, want %v", res.Msg.FixMyDay, tc.want)
+			}
+		})
+	}
+}
+
+func ptrBool(b bool) *bool { return &b }
+
 func TestGetEntitlements_ProUnlimited(t *testing.T) {
 	withGating(t, true)
 	uid := uuid.New()

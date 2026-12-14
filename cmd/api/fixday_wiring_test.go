@@ -108,3 +108,23 @@ func TestRainThresholdIsAPercentage(t *testing.T) {
 	t.Setenv("FIX_DAY_RAIN_THRESHOLD", "")
 	require.Equal(t, 60, fixConfig(nil).RainThreshold, "the default")
 }
+
+// fix_my_day is reported from the value that gates FixDay: the flag, and a
+// fixer to answer it.
+func TestFixMyDayOnIsTheFixersSwitch(t *testing.T) {
+	built := tripaction.NewService(tripaction.Deps{})
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		fixer   *tripaction.Service
+		want    bool
+	}{
+		{"enabled and built", true, built, true},
+		{"enabled, no fixer", true, nil, false},
+		{"disabled, built", false, built, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, fixMyDayOn(tripaction.FixConfig{Enabled: tc.enabled}, tc.fixer))
+		})
+	}
+}

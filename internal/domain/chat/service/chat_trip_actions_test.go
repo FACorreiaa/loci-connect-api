@@ -389,7 +389,7 @@ func TestRoutedFixTurnAlwaysAnswersAsAnEdit(t *testing.T) {
 		require.Equal(t, trip.FixRaining, fx.got.Reason)
 		require.Equal(t, cc.Message, fx.got.Message)
 		require.Equal(t, "req-1", fx.got.RequestID)
-		require.Empty(t, fx.got.Timezone, "ChatRequest has no time zone")
+		require.Empty(t, fx.got.Timezone, "the turn sent no zone")
 		require.Equal(t, uuid.Nil, fx.got.DayID)
 		// R-F1: chat's position is read once at page load, or is a default
 		// city centre: a fix typed in chat runs with none.
@@ -477,6 +477,42 @@ func TestRoutedEditCarriesNoPosition(t *testing.T) {
 	located := edit(&locitypes.UserLocation{UserLat: 38.7, UserLon: -9.1})
 	require.Equal(t, edit(nil), located)
 	require.NotContains(t, fmt.Sprintf("%+v", located), "38.7")
+}
+
+// A routed turn hands the request's zone (ChatRequest.timezone) to the
+// router, the fixer and the edit alike, and "" when none was sent.
+func TestRoutedTurnCarriesTheRequestZone(t *testing.T) {
+	target := uuid.New()
+	type got struct{ route, fix, edit string }
+	run := func(t *testing.T, zone string) got {
+		t.Helper()
+		var out got
+
+		fixRoute := &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteFix, TripID: target, Reason: trip.FixRaining}}
+		fx := &fakeFixer{res: &tripaction.EditResult{TripID: target, Fix: true, NothingToDo: true}}
+		l := routedService(t, &fakeEditor{}, fixRoute, TripEditConfig{Routing: true, AutoApply: true})
+		l.SetTripFixer(fx)
+		cc := capableTurn("it's pouring")
+		cc.Timezone = zone
+		_, err := l.RouteTripTurn(cc)
+		require.NoError(t, err)
+		require.Equal(t, 1, fx.callCount())
+		out.route, out.fix = fixRoute.got.Timezone, fx.got.Timezone
+
+		ed := &fakeEditor{res: written(target, "Added Belém Tower.")}
+		l = routedService(t, ed, &fakeTripRouter{route: tripaction.Route{Kind: tripaction.RouteEdit, TripID: target}},
+			TripEditConfig{Routing: true, AutoApply: true})
+		cc = capableTurn("add Belém Tower")
+		cc.Timezone = zone
+		_, err = l.RouteTripTurn(cc)
+		require.NoError(t, err)
+		require.Equal(t, 1, ed.callCount())
+		out.edit = ed.got.Timezone
+		return out
+	}
+
+	require.Equal(t, got{"Europe/Lisbon", "Europe/Lisbon", "Europe/Lisbon"}, run(t, "Europe/Lisbon"))
+	require.Equal(t, got{}, run(t, ""), "no zone sent: none passed on")
 }
 
 // todayStore is a tripaction.FixStore with one owned trip dated today.

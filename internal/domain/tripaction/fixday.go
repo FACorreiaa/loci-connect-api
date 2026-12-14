@@ -64,6 +64,10 @@ const (
 	// nothingNowNote answers a fix whose every change the save undid (a tick
 	// beat its only skip) when the plan has no sentence of its own.
 	nothingNowNote = "Nothing to change now."
+	// notTodayNote answers a fix_day card confirmed where its day is no
+	// longer today (ruling R2a): the line web and iOS show for the FixDay
+	// RPC's "fixes are for today only".
+	notTodayNote = "Fix my day only works on today's plan."
 	// fixInFlightMessage is chat's inFlightMessage: a re-send whose first
 	// attempt is still running. chat/service imports this package, so the
 	// sentence is repeated here rather than shared.
@@ -123,8 +127,12 @@ func (s *Service) FixDay(ctx context.Context, req trip.DayFixRequest) (*trip.Day
 
 	res, err := s.fixDay(ctx, req)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "fix failed")
+		// Not today is an answer, not a failure: the RPC's InvalidArgument,
+		// and a card's confirm closes with notTodayNote (applyFix).
+		if !errors.Is(err, errNotToday) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "fix failed")
+		}
 		return nil, err
 	}
 	span.SetAttributes(
@@ -292,11 +300,13 @@ func namedToday(d *trip.TripDay, message string) uuid.UUID {
 //
 // A co-planner's fix is the fix_day card FixTurn makes (suggestFix): it
 // spends nothing, and Edit's claim records the card so a re-send replays it.
-// Its day is judged again as a fix judges it (dayToday reads stored zones
-// only), so the card is for the city's today.
+// Its day is judged again as a fix judges it (dayToday asks for no
+// forecast), so the card is for the city's today: in its zone, else in the
+// request's (req.Timezone), else none (R-F2). Both runs carry the request's
+// zone; neither stores it.
 func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, owner bool, a Action, today int) (*EditResult, error) {
 	if !owner {
-		r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID})
+		r := s.newFixRun(trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, Timezone: req.Timezone})
 		today, _, _, err := r.today(ctx, t)
 		if note, ok := zoneNote(err); ok {
 			return fixNothing(t, note), nil
@@ -315,7 +325,9 @@ func (s *Service) editFix(ctx context.Context, req EditRequest, t *trip.Trip, ow
 		}
 		return s.suggestFix(ctx, r, t, fixReasons[a.Reason], today, stop)
 	}
-	fr := trip.DayFixRequest{UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message}
+	fr := trip.DayFixRequest{
+		UserID: req.UserID, TripID: t.ID, Reason: fixReasons[a.Reason], Message: req.Message, Timezone: req.Timezone,
+	}
 	if fr.Reason == trip.FixClosed && a.StopName != "" {
 		if today >= 0 {
 			day := &t.Days[today]
@@ -348,18 +360,24 @@ func dayHolds(d *trip.TripDay, stopID uuid.UUID) bool {
 }
 
 // dayToday is the index of t's day dated today in its city's stored zone,
-// -1 when there is none. It reads only stored zones: unlike a fix, it never
-// asks for a forecast to fill a city's, and a day whose city has no stored
-// zone is never today here (R-F2: no guess from the home zone or UTC), so
-// the extractor is not offered fix_day for it. The fix itself decides
-// again (fixRun.today).
-func (s *Service) dayToday(ctx context.Context, t *trip.Trip) int {
+// else in zone, the request's (fixZone); -1 when there is none. Unlike a
+// fix, it never asks for a forecast to fill a city's, and a day with
+// neither zone is never today here (R-F2: no guess from the home zone or
+// UTC), so the extractor is not offered fix_day for it. zone is never
+// stored. The fix itself decides again (fixRun.today).
+func (s *Service) dayToday(ctx context.Context, t *trip.Trip, zone string) int {
 	if s.d.FixStore == nil {
 		return -1
 	}
 	now := s.d.Now()
 	utc := todayIn(now, time.UTC)
-	zones := map[uuid.UUID]string{}
+	// A city whose zone could not be read is absent here (unread), so the
+	// request's zone never stands in for one that may be stored.
+	type cityZone struct {
+		name   string
+		unread bool
+	}
+	zones := map[uuid.UUID]cityZone{}
 	for i, d := range t.Days {
 		if d.Date == nil {
 			continue
@@ -377,13 +395,17 @@ func (s *Service) dayToday(ctx context.Context, t *trip.Trip) int {
 		}
 		z, ok := zones[*id]
 		if !ok {
-			var err error
-			if z, _, _, err = s.d.FixStore.CityZone(ctx, *id); err != nil {
+			name, _, _, err := s.d.FixStore.CityZone(ctx, *id)
+			if err != nil {
 				s.d.Logger.WarnContext(ctx, "trip edit: city zone unknown", slog.Any("error", err))
 			}
+			z = cityZone{name: name, unread: err != nil}
 			zones[*id] = z
 		}
-		if loc, ok := fixZone(z, ""); ok && date.Equal(todayIn(now, loc)) {
+		if z.unread {
+			continue
+		}
+		if loc, ok := fixZone(z.name, zone); ok && date.Equal(todayIn(now, loc)) {
 			return i
 		}
 	}
@@ -477,6 +499,9 @@ type fixCity struct {
 	lat, lon *float64
 	forecast *localcontext.HourlyForecast // nil: not asked, or unknown
 	asked    bool
+	// unread: reading the city's stored zone failed. Its zone is unknown,
+	// not empty, so the request's zone never stands in for it.
+	unread bool
 }
 
 // fixPlace is what a stop's stored place adds: its category and position.
@@ -597,9 +622,14 @@ func cityNameOf(t *trip.Trip, d trip.TripDay) string {
 // dayZone is the zone d is judged in and its city: the city's zone (filled
 // from the forecast when not stored, see city), else the request's. ok is
 // false when neither is known: never the user's home zone, never UTC
-// (R-F2). A fix and a fix_day card both judge "today" here.
+// (R-F2). A city whose zone could not be read has no zone at all: the
+// request's does not stand in for one that may be stored. A fix and a
+// fix_day card both judge "today" here.
 func (r *fixRun) dayZone(ctx context.Context, t *trip.Trip, d trip.TripDay) (loc *time.Location, c *fixCity, ok bool) {
 	c = r.city(ctx, t, d)
+	if c.unread {
+		return nil, c, false
+	}
 	loc, ok = fixZone(c.zone, r.req.Timezone)
 	return loc, c, ok
 }
@@ -629,6 +659,7 @@ func (r *fixRun) city(ctx context.Context, t *trip.Trip, d trip.TripDay) *fixCit
 	zone, lat, lon, err := store.CityZone(ctx, *id)
 	if err != nil {
 		r.s.d.Logger.WarnContext(ctx, "fix day: city zone unknown", slog.Any("error", err))
+		c.unread = true
 		return c
 	}
 	c.zone, c.lat, c.lon = zone, lat, lon

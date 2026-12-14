@@ -383,3 +383,52 @@ func TestFixFlagsOffIsToday(t *testing.T) {
 		require.Zero(t, p.edits(t), "an empty extraction refunds its unit")
 	})
 }
+
+// A typed fix on a trip whose city has no stored zone, and no forecast to fill
+// one (the harness has no Hourly), takes the request's: without it, or with
+// one that is no zone at all, the message is a search as today; with a real
+// one it is a fix. The request's zone is never written to the city.
+func TestChatFixTakesTheRequestZoneWhenTheCityHasNone(t *testing.T) {
+	p := newFixParity(t, tripaction.FixConfig{Enabled: true})
+	ctx := context.Background()
+	_, err := p.pool.Exec(ctx, `UPDATE cities SET timezone = NULL`)
+	require.NoError(t, err)
+	prior := p.version(t)
+
+	cityZone := func(t *testing.T) *string {
+		t.Helper()
+		var zone *string
+		require.NoError(t, p.pool.QueryRow(ctx,
+			`SELECT timezone FROM cities WHERE id = $1`, *p.trip.CityID).Scan(&zone))
+		return zone
+	}
+
+	t.Run("no zone is a search, as today", func(t *testing.T) {
+		evs := p.stream(t, capableRequest(fixMessage))
+		require.Equal(t, searchEvents, eventTypes(evs))
+		require.Equal(t, prior, p.version(t), "today untouched")
+		require.Zero(t, p.edits(t))
+	})
+
+	t.Run("a zone that is none is the same, with no error", func(t *testing.T) {
+		req := capableRequest(fixMessage)
+		req.Timezone = "Mars/Olympus"
+		evs := p.stream(t, req)
+		require.Equal(t, searchEvents, eventTypes(evs))
+		require.Equal(t, prior, p.version(t), "today untouched")
+		require.Zero(t, p.edits(t))
+	})
+
+	t.Run("the request's zone fixes the day", func(t *testing.T) {
+		req := capableRequest(fixMessage)
+		req.Timezone = "UTC"
+		evs := p.stream(t, req)
+		require.Equal(t, tripEditEvents, eventTypes(evs))
+		edit := evs[0].GetTripEdit()
+		require.Equal(t, prior, edit.GetPriorVersion())
+		require.Equal(t, prior+1, edit.GetAppliedVersion())
+		require.Equal(t, prior+1, p.version(t))
+		require.Equal(t, 1, p.edits(t), "one edit unit")
+		require.Nil(t, cityZone(t), "the request's zone is not stored on the city")
+	})
+}

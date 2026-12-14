@@ -20,10 +20,17 @@ import (
 // which usually happens because the request's own context has ended.
 const giveBackTimeout = 5 * time.Second
 
-// Confirm carries out a proposal the caller has said yes to. This is the only
-// way anything the assistant suggested gets written. Confirming twice writes
-// once, and the second answer says the same thing as the first.
+// Confirm is ConfirmInZone with no zone.
 func (s *Service) Confirm(ctx context.Context, userID, proposalID uuid.UUID, option *int) (*assistantv1.ConfirmActionResponse, error) {
+	return s.ConfirmInZone(ctx, userID, proposalID, option, "")
+}
+
+// ConfirmInZone carries out a proposal the caller has said yes to. This is the
+// only way anything the assistant suggested gets written. Confirming twice
+// writes once, and the second answer says the same thing as the first. zone
+// is the device's (ConfirmActionRequest.timezone), "" when none: a fix card
+// reads "today" in it when the trip's city has none stored.
+func (s *Service) ConfirmInZone(ctx context.Context, userID, proposalID uuid.UUID, option *int, zone string) (*assistantv1.ConfirmActionResponse, error) {
 	place, err := s.d.Store.GetPlaceAction(ctx, proposalID, userID)
 	switch {
 	case err == nil:
@@ -34,11 +41,11 @@ func (s *Service) Confirm(ctx context.Context, userID, proposalID uuid.UUID, opt
 	if s.d.Sources.Proposals == nil {
 		return nil, tripaction.ErrNotFound
 	}
-	return s.confirmTrip(ctx, userID, proposalID, option)
+	return s.confirmTrip(ctx, userID, proposalID, option, zone)
 }
 
-func (s *Service) confirmTrip(ctx context.Context, userID, proposalID uuid.UUID, option *int) (*assistantv1.ConfirmActionResponse, error) {
-	t, msg, err := s.d.Sources.Proposals.ApplyCurrent(ctx, userID, proposalID, option)
+func (s *Service) confirmTrip(ctx context.Context, userID, proposalID uuid.UUID, option *int, zone string) (*assistantv1.ConfirmActionResponse, error) {
+	t, msg, err := s.d.Sources.Proposals.ApplyCurrentInZone(ctx, userID, proposalID, option, zone)
 	if errors.Is(err, tripaction.ErrNotPending) {
 		return s.confirmedAlready(ctx, userID, proposalID, err)
 	}

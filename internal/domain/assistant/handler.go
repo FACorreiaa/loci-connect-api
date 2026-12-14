@@ -74,7 +74,7 @@ func (h *Handler) ConfirmAction(
 		v := int(req.Msg.GetOptionIndex())
 		option = &v
 	}
-	res, err := h.svc.Confirm(ctx, userID, id, option)
+	res, err := h.svc.ConfirmInZone(ctx, userID, id, option, req.Msg.GetTimezone())
 	if err != nil {
 		return nil, h.actionError(ctx, err)
 	}

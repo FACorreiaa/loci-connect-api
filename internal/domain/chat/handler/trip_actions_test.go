@@ -34,9 +34,13 @@ func TestMapEventToProto_ActionProposal(t *testing.T) {
 type fakeTripActions struct {
 	err   error
 	owner uuid.UUID // uuid.Nil: the caller owns the trip
+	zone  *string   // when set, records the zone Apply was given
 }
 
-func (f fakeTripActions) Apply(_ context.Context, userID, _ uuid.UUID, _ *int, _ int64) (*trip.Trip, *locitypes.ConversationMessage, error) {
+func (f fakeTripActions) ApplyInZone(_ context.Context, userID, _ uuid.UUID, _ *int, _ int64, zone string) (*trip.Trip, *locitypes.ConversationMessage, error) {
+	if f.zone != nil {
+		*f.zone = zone
+	}
 	if f.err != nil {
 		return nil, nil, f.err
 	}
@@ -66,6 +70,21 @@ func TestApplyTripAction(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, res.Msg.GetTrip())
 	require.Equal(t, "Dates set", res.Msg.GetConfirmation().GetContent())
+}
+
+// The card confirm carries the request's zone (ApplyTripActionRequest.timezone).
+func TestApplyTripActionPassesTheZone(t *testing.T) {
+	zone := "unset"
+	h := (&ChatHandler{}).WithTripActions(fakeTripActions{zone: &zone})
+	_, err := h.ApplyTripAction(signedIn(), connect.NewRequest(&chatv1.ApplyTripActionRequest{
+		ProposalId: uuid.NewString(), BaseVersion: 3, Timezone: "Asia/Tokyo",
+	}))
+	require.NoError(t, err)
+	require.Equal(t, "Asia/Tokyo", zone)
+
+	_, err = h.ApplyTripAction(signedIn(), connect.NewRequest(&chatv1.ApplyTripActionRequest{ProposalId: uuid.NewString(), BaseVersion: 3}))
+	require.NoError(t, err)
+	require.Empty(t, zone)
 }
 
 func TestTripActionErrorCodes(t *testing.T) {

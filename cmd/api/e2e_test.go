@@ -21,6 +21,8 @@ import (
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/auth/authconnect"
 	chatv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
+	entitlementv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/entitlement/v1"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/entitlement/v1/entitlementv1connect"
 	recommendationpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation/recommendationconnect"
 	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
@@ -433,6 +435,17 @@ func geminiStub(t *testing.T) *atomic.Int32 {
 	return &calls
 }
 
+// fixMyDayEntitlement is what GetEntitlements answers for the logged-in user.
+func fixMyDayEntitlement(t *testing.T, baseURL, accessToken string) bool {
+	t.Helper()
+	client := entitlementv1connect.NewEntitlementServiceClient(&http.Client{Timeout: 30 * time.Second}, baseURL)
+	req := connect.NewRequest(&entitlementv1.GetEntitlementsRequest{})
+	req.Header().Set("Authorization", "Bearer "+accessToken)
+	res, err := client.GetEntitlements(context.Background(), req)
+	require.NoError(t, err)
+	return res.Msg.GetFixMyDay()
+}
+
 // TestEditEngineIsWired proves the trip edit engine's meters are attached in
 // the fully built server. A missed meter is already loud (ErrNoMeter), but
 // only when something asks; this asks. The harness has no model (geminiStub
@@ -460,6 +473,8 @@ func TestEditEngineIsWired(t *testing.T) {
 	require.NoError(t, err)
 	userID, err := uuid.Parse(login.Msg.GetUserId())
 	require.NoError(t, err)
+
+	assert.False(t, fixMyDayEntitlement(t, baseURL, login.Msg.GetAccessToken()), "FIX_MY_DAY_ENABLED is unset")
 
 	t.Run("an unbound StreamChat costs one search", func(t *testing.T) {
 		// The handler spends the unit through ChargeSearch once it knows the
@@ -547,6 +562,8 @@ func TestFixMyDayIsWired(t *testing.T) {
 	require.NoError(t, err)
 	userID, err := uuid.Parse(login.Msg.GetUserId())
 	require.NoError(t, err)
+
+	assert.True(t, fixMyDayEntitlement(t, baseURL, login.Msg.GetAccessToken()), "fix_my_day follows the switch that gates FixDay")
 
 	cityID := uuid.New()
 	_, err = deps.DB.Pool.Exec(ctx,

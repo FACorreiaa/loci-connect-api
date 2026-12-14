@@ -71,7 +71,15 @@ func (s *Service) onTrip(ctx context.Context, userID, tripID uuid.UUID) (*trip.T
 // the editor and tells the owner. baseVersion is the trip version they were
 // looking at; it is kept for the record, not enforced. A fix_day ("Fix my
 // day" for today) is suggested the same way, with the flag on (proposeFix).
+// It reads no request zone: see ProposeEditInZone.
 func (s *Service) ProposeEdit(ctx context.Context, userID, tripID uuid.UUID, a Action, baseVersion int64) (*View, error) {
+	return s.ProposeEditInZone(ctx, userID, tripID, a, baseVersion, "")
+}
+
+// ProposeEditInZone is ProposeEdit with the request's IANA zone ("" when
+// none). Only a fix_day reads it, to judge its day when the city has no
+// stored zone; it is never stored.
+func (s *Service) ProposeEditInZone(ctx context.Context, userID, tripID uuid.UUID, a Action, baseVersion int64, zone string) (*View, error) {
 	fix := a.Kind == KindFixDay
 	if !a.Kind.IsStopEdit() && !fix {
 		return nil, bad("%q cannot be suggested from the editor", a.Kind)
@@ -87,7 +95,7 @@ func (s *Service) ProposeEdit(ctx context.Context, userID, tripID uuid.UUID, a A
 		return nil, ErrForbidden
 	}
 	if fix {
-		p, err := s.proposeFix(ctx, userID, t, a, SourceEditor, baseVersion)
+		p, err := s.proposeFix(ctx, userID, t, a, SourceEditor, baseVersion, zone)
 		if err != nil {
 			return nil, err
 		}
@@ -141,16 +149,16 @@ const (
 // proposeFix stores a fix_day card on t for userID and tells the owner.
 //
 // The card holds the reason, the day and, for closed, the stop, and nothing
-// else: a position never reaches a card. The day must be on t, not a travel
-// day, and dated today in its city's zone, judged as a fix judges it
-// (fixRun.dayZone: the stored zone, else the forecast's, which is then
-// stored). With neither it stores no card and refuses with the
-// can't-tell-the-local-time sentence. A closed stop must
-// be one of that day's. The card expires at the end of that local day.
-// Nothing is spent here: the owner's confirm runs the fix (apply) and pays
-// for it. The caller has checked userID may edit t.
-func (s *Service) proposeFix(ctx context.Context, userID uuid.UUID, t *trip.Trip, a Action, source Source, baseVersion int64) (*Proposal, error) {
-	return s.proposeFixIn(ctx, s.newFixRun(trip.DayFixRequest{UserID: userID, TripID: t.ID}), t, a, source, baseVersion)
+// else: neither a position nor the request's zone reaches a card. The day
+// must be on t, not a travel day, and dated today in the zone a fix judges
+// it in (fixRun.dayZone): the city's stored zone, else the forecast's
+// (which is then stored), else zone, the request's (R-F2). With none it
+// stores no card and refuses with the can't-tell-the-local-time sentence.
+// A closed stop must be one of that day's. The card expires at the end of
+// that local day. Nothing is spent here: the owner's confirm runs the fix
+// (apply) and pays for it. The caller has checked userID may edit t.
+func (s *Service) proposeFix(ctx context.Context, userID uuid.UUID, t *trip.Trip, a Action, source Source, baseVersion int64, zone string) (*Proposal, error) {
+	return s.proposeFixIn(ctx, s.newFixRun(trip.DayFixRequest{UserID: userID, TripID: t.ID, Timezone: zone}), t, a, source, baseVersion)
 }
 
 // proposeFixIn is proposeFix with the run that already looked up t's cities,

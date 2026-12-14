@@ -100,6 +100,18 @@ func TestStreamChatReadsEditFields(t *testing.T) {
 	})
 }
 
+// ChatRequest.timezone reaches the service as ChatContext.Timezone, and is
+// "" when the client sent none.
+func TestChatRequestCarriesTheTimezone(t *testing.T) {
+	cc := streamAndCapture(t, &chatv1.ChatRequest{
+		Message: "hello", CityName: proto.String("Porto"), Timezone: "Europe/Lisbon",
+	})
+	require.Equal(t, "Europe/Lisbon", cc.Timezone)
+
+	cc = streamAndCapture(t, &chatv1.ChatRequest{Message: "hello", CityName: proto.String("Porto")})
+	require.Empty(t, cc.Timezone)
+}
+
 // A session follow-up the edit path found nothing to change in reaches the
 // pipeline naming the session's trip, so the generation refreshes it; any
 // other search names none.
