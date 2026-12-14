@@ -99,8 +99,11 @@ Each `timezone` gets the same comment:
   grep -q 'func (x \*ProposeTripChangeRequest) GetTimezone' gen/go/loci/chat/chat.pb.go && \
   grep -q 'func (x \*ApplyTripActionRequest) GetTimezone' gen/go/loci/chat/chat.pb.go && \
   grep -q 'fixMyDay' gen/ts/loci/entitlement/v1/entitlement_pb.d.ts && \
-  grep -q 'fixMyDay' gen/swift/loci/entitlement/v1/entitlement.pb.swift && echo ok
+  grep -q 'fixMyDay' gen/swift/loci/entitlement/v1/entitlement.pb.swift && \
+  [ "$(grep -c 'timezone: string' gen/ts/loci/chat/chat_pb.d.ts)" = 4 ] && \
+  [ "$(grep -c 'public var timezone: String' gen/swift/loci/chat/chat.pb.swift)" = 4 ] && echo ok
   ```
+  The two counts are 1 at v5.61.0, from `ProposeWatchRequest`.
   Expected now: no `ok`.
 - [ ] **Edit the two proto files** exactly as the table above says.
 - [ ] **Lint and prove the change is additive:** `buf lint && buf breaking --against 'https://github.com/FACorreiaa/loci-connect-proto.git#tag=v5.61.0'`. Expected: no output.
@@ -154,6 +157,7 @@ Tripaction only, and no proto is needed.
     - `apply` and `applyFix` gain a trailing `zone string`, and `applyFix` sets `req.Timezone = zone`.
 - Comments that state the old rule must be updated: `routeFix`, `tripsToday`, `dayToday`, `editFix`, and `proposeFix`'s "judged as a fix judges it". The new rule is: stored city zone, else the request's, else none (R-F2).
 - Ask Loci's `edit_trip` sends only add actions (`Actions` is set), so `vetActions` never keeps a `fix_day` there. It gets no zone.
+- **Where the "I can't tell the local time" sentence comes from.** Only `FixTurn`, the proposal and the confirm can say it. In chat, a turn with no usable zone is never routed to a fix and is never offered `fix_day`, so it stays a search or an ordinary edit, as today. The "neither" cases below assert that, not the sentence.
 
 **Steps:**
 
@@ -243,7 +247,7 @@ Tripaction only, and no proto is needed.
 - [ ] **Run:** `go test ./internal/domain/entitlement/ ./cmd/api/ -run 'FixMyDay' -count=1`. Expected: FAIL, because `FixMyDay` is not generated yet.
 - [ ] **Bump and regenerate.** Use the `go get` line from Global Constraints, then `make generate`. Afterwards, `git status` shows only `go.mod`, `go.sum` and `gen/`.
 - [ ] **Implement** the Interfaces block.
-- [ ] **Prove there is one read.** Run `grep -n 'FIX_MY_DAY_ENABLED' cmd/api/*.go | grep -v _test.go`. Expected: only `fixday_wiring.go` (its comment and the `envFlag` line). Nothing in `dependencies.go`.
+- [ ] **Prove there is one read.** Run `grep -n 'envFlag("FIX_MY_DAY_ENABLED"' cmd/api/*.go`. Expected: exactly one hit, in `fixday_wiring.go`. The comments in `dependencies.go` that name the flag stay.
 - [ ] **Run:**
   - `go build ./... && go test ./internal/domain/entitlement/ ./cmd/api/ -count=1`
   - `go test -tags=e2e -p 1 -count=1 ./cmd/api/... -run 'TestFixMyDayIsWired|TestEditEngineIsWired'`
