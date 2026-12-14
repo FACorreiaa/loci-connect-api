@@ -1589,6 +1589,35 @@ func (d *Dependencies) initHandlers() error {
 		WithNewsTicker(newsTicker).
 		WithPlaces(signals.PlaceResolver())
 
+	// The place hero (GetPlaceBrief), behind PLACE_HERO_ENABLED (default off).
+	// Off, WithPlaceHero is never called and the RPC answers Unimplemented.
+	// WeatherKit is asked first when its credentials are set; the forecast
+	// adapter above is the fallback either way.
+	if envFlag("PLACE_HERO_ENABLED", false) {
+		// An untyped nil when WeatherKit is off, as the journal's signer is: a
+		// nil *WeatherKit inside the interface would read as "on".
+		var conditions localcontext.ConditionsProvider
+		if wk := d.Config.WeatherKit; wk.Enabled() {
+			k, err := localcontext.NewWeatherKit(localcontext.WeatherKitOptions{
+				TeamID:        wk.TeamID,
+				ServiceID:     wk.ServiceID,
+				KeyID:         wk.KeyID,
+				PrivateKeyPEM: wk.PrivateKey,
+				DailyBudget:   wk.DailyBudget,
+			}, signalCache, d.Logger)
+			if err != nil {
+				d.Logger.Error("weatherkit unavailable; the place hero uses the fallback forecast", slog.String("error", err.Error()))
+			} else {
+				conditions = k
+			}
+		} else {
+			d.Logger.Info("weatherkit not configured; the place hero uses the fallback forecast")
+		}
+		cities := localcontext.NewPlaceCityResolver(cityrepo.NewCityRepository(d.DB.Pool, d.Logger),
+			newForwardGeocoder(d.AppCache), d.CityResolver, d.Logger)
+		d.LocalContextHandler = d.LocalContextHandler.WithPlaceHero(localcontext.PlaceHero{Cities: cities, Conditions: conditions})
+	}
+
 	// Give the trip handler the same forecast source, so a packing list can be
 	// derived from the trip's actual weather rather than generic advice.
 	if d.TripHandler != nil {

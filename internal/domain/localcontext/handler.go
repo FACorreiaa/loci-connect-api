@@ -45,6 +45,10 @@ type Handler struct {
 
 	// Optional, attached via WithPlaces. Nil leaves the here brief unnamed.
 	places PlaceResolver
+
+	// Optional, attached via WithPlaceHero. Nil answers GetPlaceBrief with
+	// Unimplemented: PLACE_HERO_ENABLED is off.
+	hero *PlaceHero
 }
 
 // WithSignals attaches the live alert sources (holidays, and later hazards and

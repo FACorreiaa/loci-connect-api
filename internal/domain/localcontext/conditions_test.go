@@ -111,14 +111,6 @@ func TestForecastDaysFrom(t *testing.T) {
 	}
 }
 
-// The brief builder (a later task) trims forecasts to this; until it exists the
-// test is the only reader, which keeps the constant from being flagged unused.
-func TestPlaceBriefMaxDays(t *testing.T) {
-	if placeBriefMaxDays != 10 {
-		t.Errorf("placeBriefMaxDays = %d, want 10", placeBriefMaxDays)
-	}
-}
-
 func TestEveryDocumentedWeatherKitCodeHasAWord(t *testing.T) {
 	documented := []string{
 		"Clear", "MostlyClear", "PartlyCloudy", "MostlyCloudy", "Cloudy", "Foggy", "Haze", "Smoky", "Breezy", "Windy",
