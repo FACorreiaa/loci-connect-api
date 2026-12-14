@@ -151,7 +151,7 @@ func TestGetCityGastronomyGeneratesThenServesFromCache(t *testing.T) {
 		Return(gastronomyResponse(validGastronomy), nil).Once()
 	l.aiClient = ai
 
-	g, cached, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "Porto")
+	g, cached, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "Porto", false)
 	if err != nil || cached {
 		t.Fatalf("first call: cached=%v err=%v", cached, err)
 	}
@@ -163,15 +163,47 @@ func TestGetCityGastronomyGeneratesThenServesFromCache(t *testing.T) {
 	}
 
 	// Second call: memory hit, no model call (Once above would fail it).
-	if _, cached, err = l.GetCityGastronomy(context.Background(), uuid.Nil, "porto "); err != nil || !cached {
+	if _, cached, err = l.GetCityGastronomy(context.Background(), uuid.Nil, "porto ", false); err != nil || !cached {
 		t.Fatalf("second call: cached=%v err=%v", cached, err)
 	}
 
 	// A cold pod: memory is gone, the durable row answers.
 	l2 := newPlanService(t, store)
 	l2.aiClient = ai
-	if _, cached, err = l2.GetCityGastronomy(context.Background(), uuid.Nil, "Porto"); err != nil || !cached {
+	if _, cached, err = l2.GetCityGastronomy(context.Background(), uuid.Nil, "Porto", false); err != nil || !cached {
 		t.Fatalf("durable hit: cached=%v err=%v", cached, err)
+	}
+	ai.AssertExpectations(t)
+}
+
+// cached_only is a promise that the model is never called: a miss answers
+// ErrGastronomyNotCached. MockAIClient has no Generate expectation here, so
+// any model call fails the test.
+func TestGetCityGastronomyCachedOnlyNeverGenerates(t *testing.T) {
+	store := newFakeGenerationStore()
+	l := newPlanService(t, store)
+	ai := new(MockAIClient)
+	ai.On("Model").Return("").Maybe()
+	l.aiClient = ai
+
+	_, cached, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "Porto", true)
+	if !errors.Is(err, ErrGastronomyNotCached) || cached {
+		t.Fatalf("miss: cached=%v err=%v, want ErrGastronomyNotCached", cached, err)
+	}
+	if len(store.puts) != 0 {
+		t.Fatalf("durable writes = %+v, want none", store.puts)
+	}
+	ai.AssertNotCalled(t, "Generate", mock.Anything, mock.Anything, mock.Anything)
+
+	// Generate once, then a cached_only call is served from the cache.
+	ai.On("Generate", mock.Anything, mock.Anything, mock.Anything).
+		Return(gastronomyResponse(validGastronomy), nil).Once()
+	if _, cached, err = l.GetCityGastronomy(context.Background(), uuid.Nil, "Porto", false); err != nil || cached {
+		t.Fatalf("generate: cached=%v err=%v", cached, err)
+	}
+	g, cached, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "Porto", true)
+	if err != nil || !cached || g.CityName != "Porto" {
+		t.Fatalf("cached_only hit: g=%+v cached=%v err=%v", g, cached, err)
 	}
 	ai.AssertExpectations(t)
 }
@@ -185,7 +217,7 @@ func TestGetCityGastronomyRejectsUnusableOutput(t *testing.T) {
 		Return(gastronomyResponse(`{"gastronomy": {"overview": "", "dishes": []}}`), nil)
 	l.aiClient = ai
 
-	_, _, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "Xyzzy")
+	_, _, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "Xyzzy", false)
 	if !errors.Is(err, ErrGastronomyUnavailable) {
 		t.Fatalf("err = %v, want ErrGastronomyUnavailable", err)
 	}
@@ -196,11 +228,11 @@ func TestGetCityGastronomyRejectsUnusableOutput(t *testing.T) {
 
 func TestGetCityGastronomyNeedsACity(t *testing.T) {
 	l := newPlanService(t, nil)
-	if _, _, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "  "); !errors.Is(err, ErrGastronomyCityNotFound) {
+	if _, _, err := l.GetCityGastronomy(context.Background(), uuid.Nil, "  ", false); !errors.Is(err, ErrGastronomyCityNotFound) {
 		t.Fatalf("err = %v, want ErrGastronomyCityNotFound", err)
 	}
 	// An id with no city repository cannot be resolved.
-	if _, _, err := l.GetCityGastronomy(context.Background(), uuid.New(), ""); !errors.Is(err, ErrGastronomyCityNotFound) {
+	if _, _, err := l.GetCityGastronomy(context.Background(), uuid.New(), "", false); !errors.Is(err, ErrGastronomyCityNotFound) {
 		t.Fatalf("err = %v, want ErrGastronomyCityNotFound", err)
 	}
 }

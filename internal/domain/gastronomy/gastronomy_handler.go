@@ -23,7 +23,7 @@ import (
 // Generator produces a city's gastronomy. chatservice.ServiceImpl satisfies
 // it. cached reports whether the answer was served from cache.
 type Generator interface {
-	GetCityGastronomy(ctx context.Context, cityID uuid.UUID, cityName string) (g *locitypes.CityGastronomy, cached bool, err error)
+	GetCityGastronomy(ctx context.Context, cityID uuid.UUID, cityName string, cachedOnly bool) (g *locitypes.CityGastronomy, cached bool, err error)
 }
 
 // Handler implements the GastronomyService RPCs.
@@ -52,10 +52,12 @@ func (h *Handler) GetCityGastronomy(
 		cityID = id
 	}
 
-	g, cached, err := h.gen.GetCityGastronomy(ctx, cityID, req.Msg.GetCityName())
+	g, cached, err := h.gen.GetCityGastronomy(ctx, cityID, req.Msg.GetCityName(), req.Msg.GetCachedOnly())
 	switch {
 	case errors.Is(err, chatservice.ErrGastronomyCityNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, err)
+	case errors.Is(err, chatservice.ErrGastronomyNotCached):
+		return nil, connect.NewError(connect.CodeNotFound, chatservice.ErrGastronomyNotCached)
 	case errors.Is(err, chatservice.ErrGastronomyUnavailable):
 		return nil, connect.NewError(connect.CodeNotFound, err)
 	case err != nil:

@@ -21,10 +21,12 @@ type fakeGenerator struct {
 	err     error
 	gotID   uuid.UUID
 	gotName string
+
+	gotCachedOnly bool
 }
 
-func (f *fakeGenerator) GetCityGastronomy(_ context.Context, cityID uuid.UUID, cityName string) (*locitypes.CityGastronomy, bool, error) {
-	f.gotID, f.gotName = cityID, cityName
+func (f *fakeGenerator) GetCityGastronomy(_ context.Context, cityID uuid.UUID, cityName string, cachedOnly bool) (*locitypes.CityGastronomy, bool, error) {
+	f.gotID, f.gotName, f.gotCachedOnly = cityID, cityName, cachedOnly
 	return f.g, f.cached, f.err
 }
 
@@ -56,6 +58,22 @@ func TestGetCityGastronomy(t *testing.T) {
 	}
 }
 
+func TestGetCityGastronomyPassesCachedOnly(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		gen := &fakeGenerator{g: &locitypes.CityGastronomy{CityName: "Porto"}}
+		h := NewHandler(gen, slog.Default())
+		if _, err := h.GetCityGastronomy(context.Background(), connect.NewRequest(&gastronomyv1.GetCityGastronomyRequest{
+			City:       &gastronomyv1.GetCityGastronomyRequest_CityName{CityName: "Porto"},
+			CachedOnly: want,
+		})); err != nil {
+			t.Fatalf("cached_only=%v: %v", want, err)
+		}
+		if gen.gotCachedOnly != want {
+			t.Errorf("generator cachedOnly = %v, want %v", gen.gotCachedOnly, want)
+		}
+	}
+}
+
 func TestGetCityGastronomyErrorCodes(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -63,6 +81,7 @@ func TestGetCityGastronomyErrorCodes(t *testing.T) {
 	}{
 		{chatservice.ErrGastronomyCityNotFound, connect.CodeNotFound},
 		{chatservice.ErrGastronomyUnavailable, connect.CodeNotFound},
+		{chatservice.ErrGastronomyNotCached, connect.CodeNotFound},
 		{errors.New("provider down"), connect.CodeUnavailable},
 	} {
 		h := NewHandler(&fakeGenerator{err: tc.err}, slog.Default())

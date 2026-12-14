@@ -23,6 +23,10 @@ var ErrGastronomyCityNotFound = errors.New("city not found")
 // for the city — usually because the name is not a real place.
 var ErrGastronomyUnavailable = errors.New("no gastronomy available for this city")
 
+// ErrGastronomyNotCached is returned for a cached_only lookup of a city whose
+// gastronomy is not cached; the model is never called for it.
+var ErrGastronomyNotCached = errors.New("gastronomy not cached for this city")
+
 // GetCityGastronomy returns a city's typical gastronomy for the standalone
 // lookup. It lives on the chat service because it is the same generation as
 // the chat pipeline's gastronomy part: the same prompt, the same parser, the
@@ -32,7 +36,10 @@ var ErrGastronomyUnavailable = errors.New("no gastronomy available for this city
 // Exactly one of cityID and cityName is expected. A name that is not in the
 // cities table is still answered, keyed by its normalised name, the way the
 // chat pipeline answers a city it has not seen before.
-func (l *ServiceImpl) GetCityGastronomy(ctx context.Context, cityID uuid.UUID, cityName string) (*locitypes.CityGastronomy, bool, error) {
+//
+// With cachedOnly set, a cache miss returns ErrGastronomyNotCached before any
+// LLM slot is taken or model call is made.
+func (l *ServiceImpl) GetCityGastronomy(ctx context.Context, cityID uuid.UUID, cityName string, cachedOnly bool) (*locitypes.CityGastronomy, bool, error) {
 	cityName = strings.TrimSpace(cityName)
 	switch {
 	case cityID != uuid.Nil:
@@ -59,6 +66,9 @@ func (l *ServiceImpl) GetCityGastronomy(ctx context.Context, cityID uuid.UUID, c
 
 	if g, ok := l.cachedGastronomy(ctx, key); ok {
 		return g, true, nil
+	}
+	if cachedOnly {
+		return nil, false, ErrGastronomyNotCached
 	}
 
 	release, err := l.acquireLLMSlot(ctx)
