@@ -21,8 +21,7 @@ var conditionWordTable = map[string]string{
 	"StrongStorms": "Thunderstorm", "TropicalStorm": "Thunderstorm", "Hurricane": "Thunderstorm",
 	"Snow": "Snow", "HeavySnow": "Snow", "Flurries": "Snow", "SunFlurries": "Snow", "Sleet": "Snow",
 	"WintryMix": "Snow", "Blizzard": "Snow", "BlowingSnow": "Snow",
-	// MixedRainAndSleet is in Apple's documented set but not in the word table.
-	"MixedRainAndSleet": "",
+	"MixedRainAndSleet": "Snow",
 	// Unknown codes map to an empty word and must not panic.
 	"SomethingNew": "", "": "",
 }
@@ -117,5 +116,24 @@ func TestForecastDaysFrom(t *testing.T) {
 func TestPlaceBriefMaxDays(t *testing.T) {
 	if placeBriefMaxDays != 10 {
 		t.Errorf("placeBriefMaxDays = %d, want 10", placeBriefMaxDays)
+	}
+}
+
+func TestEveryDocumentedWeatherKitCodeHasAWord(t *testing.T) {
+	documented := []string{
+		"Clear", "MostlyClear", "PartlyCloudy", "MostlyCloudy", "Cloudy", "Foggy", "Haze", "Smoky", "Breezy", "Windy",
+		"Drizzle", "Rain", "HeavyRain", "IsolatedThunderstorms", "ScatteredThunderstorms", "StrongStorms", "Thunderstorms",
+		"Snow", "HeavySnow", "Flurries", "Sleet", "FreezingRain", "FreezingDrizzle", "Hail", "Blizzard", "BlowingSnow",
+		"Hot", "Frigid", "TropicalStorm", "Hurricane", "SunShowers", "SunFlurries", "WintryMix", "BlowingDust", "MixedRainAndSleet",
+	}
+	for _, code := range documented {
+		if conditionWord(code) == "" {
+			t.Errorf("documented code %q has no word", code)
+		}
+	}
+	for _, code := range []string{"SomethingNew", ""} {
+		if w := conditionWord(code); w != "" {
+			t.Errorf("conditionWord(%q) = %q, want empty", code, w)
+		}
 	}
 }

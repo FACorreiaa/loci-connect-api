@@ -65,9 +65,9 @@ func (a *OpenMeteoAdapter) Attribution() Attribution {
 
 // conditionWord maps a WeatherKit conditionCode onto the WeatherDay
 // vocabulary that isWet and the web conditionIcon read. Thunder maps to
-// "Thunderstorm" because it contains both "thunder" and "storm". A code outside
-// Apple's documented set (or ""), and MixedRainAndSleet, which has no
-// assigned word, give "" so the caller can tell it is unknown and not guess.
+// "Thunderstorm" because it contains both "thunder" and "storm". Every code in
+// Apple's documented set gets a word; a code outside it (or "") gives "" so the
+// caller can tell it is unknown and not guess.
 func conditionWord(weatherKitCode string) string {
 	switch weatherKitCode {
 	case "Clear", "MostlyClear", "Hot", "Frigid":
@@ -84,7 +84,7 @@ func conditionWord(weatherKitCode string) string {
 		return "Rain"
 	case "IsolatedThunderstorms", "ScatteredThunderstorms", "Thunderstorms", "StrongStorms", "TropicalStorm", "Hurricane":
 		return "Thunderstorm"
-	case "Snow", "HeavySnow", "Flurries", "SunFlurries", "Sleet", "WintryMix", "Blizzard", "BlowingSnow":
+	case "Snow", "HeavySnow", "Flurries", "SunFlurries", "Sleet", "WintryMix", "Blizzard", "BlowingSnow", "MixedRainAndSleet":
 		return "Snow"
 	default:
 		return ""
