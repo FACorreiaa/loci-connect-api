@@ -435,12 +435,6 @@ func geminiStub(t *testing.T) *atomic.Int32 {
 	return &calls
 }
 
-// TestEditEngineIsWired proves the trip edit engine's meters are attached in
-// the fully built server. A missed meter is already loud (ErrNoMeter), but
-// only when something asks; this asks. The harness has no model (geminiStub
-// refuses every call, and keepLocal fails the test if anything leaves the
-// machine), so the bound half runs against the built tripaction.Service with
-// the actions already decided.
 // fixMyDayEntitlement is what GetEntitlements answers for the logged-in user.
 func fixMyDayEntitlement(t *testing.T, baseURL, accessToken string) bool {
 	t.Helper()
@@ -452,6 +446,12 @@ func fixMyDayEntitlement(t *testing.T, baseURL, accessToken string) bool {
 	return res.Msg.GetFixMyDay()
 }
 
+// TestEditEngineIsWired proves the trip edit engine's meters are attached in
+// the fully built server. A missed meter is already loud (ErrNoMeter), but
+// only when something asks; this asks. The harness has no model (geminiStub
+// refuses every call, and keepLocal fails the test if anything leaves the
+// machine), so the bound half runs against the built tripaction.Service with
+// the actions already decided.
 func TestEditEngineIsWired(t *testing.T) {
 	keepLocal(t)
 	modelCalls := geminiStub(t)

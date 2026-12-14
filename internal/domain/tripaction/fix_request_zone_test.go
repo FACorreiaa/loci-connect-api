@@ -2,6 +2,7 @@ package tripaction
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -282,4 +283,66 @@ func TestFixCardConfirmedInAnotherZone(t *testing.T) {
 			require.Empty(t, g.store.sets)
 		})
 	}
+}
+
+// zoneReadFails is a FixStore whose CityZone read fails.
+type zoneReadFails struct{ *fakeFixStore }
+
+func (zoneReadFails) CityZone(context.Context, uuid.UUID) (string, *float64, *float64, error) {
+	return "", nil, nil, errors.New("database down")
+}
+
+// A failed read of the city's zone is an unknown zone, never an empty one:
+// the request's zone does not stand in for a zone that may be stored, so
+// no path runs on the device's clock.
+func TestCityZoneReadErrorDoesNotFallBackToTheRequestZone(t *testing.T) {
+	const (
+		sentence = "I can't tell the local time in Lisbon yet."
+		zone     = "Europe/Lisbon"
+	)
+	setup := func(t *testing.T) *fixTogether {
+		t.Helper()
+		g := newFixTogether(t, threeStops())
+		g.svc.d.Hourly = nil
+		g.svc.d.FixStore = zoneReadFails{g.store}
+		g.svc.d.Meter = failMeter{t}
+		return g
+	}
+	untouched := func(t *testing.T, g *fixTogether) {
+		t.Helper()
+		require.Empty(t, g.plans.edits, "nothing written")
+		require.Empty(t, g.board.byID, "no card")
+		require.Empty(t, g.notify.sent, "no push")
+		require.Empty(t, g.store.sets, "no zone stored")
+	}
+
+	t.Run("the edit offers no fix_day", func(t *testing.T) {
+		g := setup(t)
+		gen := &scripted{replies: []string{`{"actions":[{"kind":"fix_day","reason":"cut_one"}]}`}}
+		g.svc.d.LLM = gen
+		_, err := g.svc.Edit(context.Background(), EditRequest{
+			UserID: g.uid, TripID: g.tid, Message: "too much today", RequestID: "e1",
+			EditMode: true, AutoApply: true, Timezone: zone,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, gen.prompts[0], `"kind":"fix_day"`)
+		untouched(t, g)
+	})
+	t.Run("the fix", func(t *testing.T) {
+		g := setup(t)
+		res, err := g.svc.FixTurn(context.Background(), trip.DayFixRequest{
+			UserID: g.uid, TripID: g.tid, Reason: trip.FixCutOne, Message: "drop one", Timezone: zone,
+		})
+		require.NoError(t, err)
+		require.True(t, res.NothingToDo)
+		require.Equal(t, sentence, res.Summary)
+		untouched(t, g)
+	})
+	t.Run("the card", func(t *testing.T) {
+		g := setup(t)
+		_, err := g.svc.ProposeEditInZone(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3, zone)
+		require.ErrorIs(t, err, ErrInvalid)
+		require.ErrorContains(t, err, sentence)
+		untouched(t, g)
+	})
 }

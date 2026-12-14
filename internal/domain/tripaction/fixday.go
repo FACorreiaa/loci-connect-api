@@ -127,8 +127,12 @@ func (s *Service) FixDay(ctx context.Context, req trip.DayFixRequest) (*trip.Day
 
 	res, err := s.fixDay(ctx, req)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "fix failed")
+		// Not today is an answer, not a failure: the RPC's InvalidArgument,
+		// and a card's confirm closes with notTodayNote (applyFix).
+		if !errors.Is(err, errNotToday) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "fix failed")
+		}
 		return nil, err
 	}
 	span.SetAttributes(
@@ -367,7 +371,13 @@ func (s *Service) dayToday(ctx context.Context, t *trip.Trip, zone string) int {
 	}
 	now := s.d.Now()
 	utc := todayIn(now, time.UTC)
-	zones := map[uuid.UUID]string{}
+	// A city whose zone could not be read is absent here (unread), so the
+	// request's zone never stands in for one that may be stored.
+	type cityZone struct {
+		name   string
+		unread bool
+	}
+	zones := map[uuid.UUID]cityZone{}
 	for i, d := range t.Days {
 		if d.Date == nil {
 			continue
@@ -385,13 +395,17 @@ func (s *Service) dayToday(ctx context.Context, t *trip.Trip, zone string) int {
 		}
 		z, ok := zones[*id]
 		if !ok {
-			var err error
-			if z, _, _, err = s.d.FixStore.CityZone(ctx, *id); err != nil {
+			name, _, _, err := s.d.FixStore.CityZone(ctx, *id)
+			if err != nil {
 				s.d.Logger.WarnContext(ctx, "trip edit: city zone unknown", slog.Any("error", err))
 			}
+			z = cityZone{name: name, unread: err != nil}
 			zones[*id] = z
 		}
-		if loc, ok := fixZone(z, zone); ok && date.Equal(todayIn(now, loc)) {
+		if z.unread {
+			continue
+		}
+		if loc, ok := fixZone(z.name, zone); ok && date.Equal(todayIn(now, loc)) {
 			return i
 		}
 	}
@@ -485,6 +499,9 @@ type fixCity struct {
 	lat, lon *float64
 	forecast *localcontext.HourlyForecast // nil: not asked, or unknown
 	asked    bool
+	// unread: reading the city's stored zone failed. Its zone is unknown,
+	// not empty, so the request's zone never stands in for it.
+	unread bool
 }
 
 // fixPlace is what a stop's stored place adds: its category and position.
@@ -605,9 +622,14 @@ func cityNameOf(t *trip.Trip, d trip.TripDay) string {
 // dayZone is the zone d is judged in and its city: the city's zone (filled
 // from the forecast when not stored, see city), else the request's. ok is
 // false when neither is known: never the user's home zone, never UTC
-// (R-F2). A fix and a fix_day card both judge "today" here.
+// (R-F2). A city whose zone could not be read has no zone at all: the
+// request's does not stand in for one that may be stored. A fix and a
+// fix_day card both judge "today" here.
 func (r *fixRun) dayZone(ctx context.Context, t *trip.Trip, d trip.TripDay) (loc *time.Location, c *fixCity, ok bool) {
 	c = r.city(ctx, t, d)
+	if c.unread {
+		return nil, c, false
+	}
 	loc, ok = fixZone(c.zone, r.req.Timezone)
 	return loc, c, ok
 }
@@ -637,6 +659,7 @@ func (r *fixRun) city(ctx context.Context, t *trip.Trip, d trip.TripDay) *fixCit
 	zone, lat, lon, err := store.CityZone(ctx, *id)
 	if err != nil {
 		r.s.d.Logger.WarnContext(ctx, "fix day: city zone unknown", slog.Any("error", err))
+		c.unread = true
 		return c
 	}
 	c.zone, c.lat, c.lon = zone, lat, lon
