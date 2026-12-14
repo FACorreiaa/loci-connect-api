@@ -4,29 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/FACorreiaa/loci-connect-api/pkg/commons"
 	"github.com/google/uuid"
 	"go.uber.org/ratelimit"
 )
-
-// commonsEndpoint is the Wikimedia Commons API. Commons rather than a language
-// Wikipedia: it is the media repository, its files carry structured licence and
-// author metadata, and it is the same corpus every Wikipedia draws from.
-const commonsEndpoint = "https://commons.wikimedia.org/w/api.php"
-
-// commonsUserAgent identifies this client to Wikimedia.
-//
-// Required, not polite: Wikimedia blocks requests with a generic or absent
-// User-Agent, and their policy asks for a contact address so they can reach an
-// operator whose client misbehaves rather than silently banning it.
-const commonsUserAgent = "LociBot/1.0 (https://lociai.fyi; contact via https://lociai.fyi) Go-http-client"
 
 // commonsMinInterval paces requests to Commons.
 //
@@ -51,7 +38,7 @@ func NewImageFetcher(client *http.Client) *ImageFetcher {
 	}
 	return &ImageFetcher{
 		httpClient: client,
-		endpoint:   commonsEndpoint,
+		endpoint:   commons.Endpoint,
 		limiter:    ratelimit.New(1, ratelimit.Per(commonsMinInterval), ratelimit.WithoutSlack),
 	}
 }
@@ -62,33 +49,6 @@ func NewImageFetcher(client *http.Client) *ImageFetcher {
 func (f *ImageFetcher) WithEndpoint(endpoint string) *ImageFetcher {
 	f.endpoint = endpoint
 	return f
-}
-
-// commonsResponse is the slice of the API's reply this needs.
-type commonsResponse struct {
-	Query struct {
-		Pages map[string]struct {
-			Title      string             `json:"title"`
-			ImageInfo  []commonsImageInfo `json:"imageinfo"`
-			MissingKey *struct{}          `json:"missing,omitempty"`
-		} `json:"pages"`
-	} `json:"query"`
-}
-
-type commonsImageInfo struct {
-	URL            string `json:"url"`
-	DescriptionURL string `json:"descriptionurl"`
-	ExtMetadata    struct {
-		LicenseShortName struct {
-			Value string `json:"value"`
-		} `json:"LicenseShortName"`
-		Artist struct {
-			Value string `json:"value"`
-		} `json:"Artist"`
-		Credit struct {
-			Value string `json:"value"`
-		} `json:"Credit"`
-	} `json:"extmetadata"`
 }
 
 // FetchForPOI returns pictures for one place, or nothing.
@@ -130,7 +90,7 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 	if err != nil {
 		return nil, fmt.Errorf("build commons request: %w", err)
 	}
-	req.Header.Set("User-Agent", commonsUserAgent)
+	req.Header.Set("User-Agent", commons.UserAgent)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := f.httpClient.Do(req)
@@ -150,7 +110,7 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 		return nil, fmt.Errorf("read commons response: %w", err)
 	}
 
-	var parsed commonsResponse
+	var parsed commons.Response
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("decode commons response: %w", err)
 	}
@@ -163,16 +123,9 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 		}
 		info := page.ImageInfo[0]
 
-		licence := strings.TrimSpace(info.ExtMetadata.LicenseShortName.Value)
-		attribution := cleanHTML(info.ExtMetadata.Artist.Value)
-		if attribution == "" {
-			attribution = cleanHTML(info.ExtMetadata.Credit.Value)
-		}
-
-		// No credit, no image. The licence requires naming the author, so an
-		// image we cannot attribute is one we are not allowed to display —
-		// storing it would only move the breach downstream.
-		if licence == "" || attribution == "" || info.URL == "" {
+		// No credit, no image: see commons.CreditFor.
+		credit, ok := commons.CreditFor(info)
+		if !ok || info.URL == "" {
 			continue
 		}
 
@@ -180,9 +133,9 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 			POIID:         poiID,
 			URL:           info.URL,
 			Source:        "wikimedia",
-			Licence:       licence,
-			Attribution:   attribution,
-			SourcePageURL: info.DescriptionURL,
+			Licence:       credit.Licence,
+			Attribution:   credit.Author,
+			SourcePageURL: credit.SourceURL,
 			Position:      position,
 		})
 		position++
@@ -192,17 +145,4 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 	}
 
 	return out, nil
-}
-
-var htmlTagRE = regexp.MustCompile(`<[^>]*>`)
-
-// cleanHTML turns Commons' markup-bearing metadata into a credit line.
-//
-// Artist and Credit arrive as HTML — usually a link to the author's user page.
-// The text is what a credit line needs; the markup would be rendered literally
-// by every surface that shows it.
-func cleanHTML(value string) string {
-	stripped := htmlTagRE.ReplaceAllString(value, " ")
-	stripped = html.UnescapeString(stripped)
-	return strings.Join(strings.Fields(stripped), " ")
 }

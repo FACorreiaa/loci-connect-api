@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/FACorreiaa/loci-connect-api/pkg/commons"
 	"github.com/google/uuid"
 )
 
@@ -141,7 +142,7 @@ func TestFetchForPOIIdentifiesItselfToWikimedia(t *testing.T) {
 		t.Fatalf("expected one request, got %d", len(*seen))
 	}
 	req := (*seen)[0]
-	if ua := req.Header.Get("User-Agent"); ua != commonsUserAgent {
+	if ua := req.Header.Get("User-Agent"); ua != commons.UserAgent {
 		t.Errorf("User-Agent: %q", ua)
 	}
 	if q := req.URL.Query().Get("gsrsearch"); q != "filetype:bitmap Cabo Girão Madeira" {

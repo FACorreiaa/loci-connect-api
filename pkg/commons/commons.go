@@ -1,0 +1,114 @@
+// Package commons holds what every Wikimedia Commons consumer shares: the
+// API's reply shape, markup cleaning, and the credit and licence rules. It
+// lives outside any domain because poi imports city, so city-photo code could
+// not otherwise reach the types poi parses with.
+package commons
+
+import (
+	"html"
+	"regexp"
+	"strings"
+)
+
+// Endpoint is the Wikimedia Commons API. Commons rather than a language
+// Wikipedia: it is the media repository, its files carry structured licence and
+// author metadata, and it is the same corpus every Wikipedia draws from.
+const Endpoint = "https://commons.wikimedia.org/w/api.php"
+
+// UserAgent identifies this client to Wikimedia.
+//
+// Required, not polite: Wikimedia blocks requests with a generic or absent
+// User-Agent, and their policy asks for a contact address so they can reach an
+// operator whose client misbehaves rather than silently banning it.
+const UserAgent = "LociBot/1.0 (https://lociai.fyi; contact via https://lociai.fyi) Go-http-client"
+
+// ImageInfo is one file's imageinfo entry, with the fields consumers need.
+type ImageInfo struct {
+	URL            string `json:"url"`
+	ThumbURL       string `json:"thumburl"`
+	ThumbWidth     int    `json:"thumbwidth"`
+	ThumbHeight    int    `json:"thumbheight"`
+	DescriptionURL string `json:"descriptionurl"`
+	ExtMetadata    struct {
+		LicenseShortName struct {
+			Value string `json:"value"`
+		} `json:"LicenseShortName"`
+		Artist struct {
+			Value string `json:"value"`
+		} `json:"Artist"`
+		Credit struct {
+			Value string `json:"value"`
+		} `json:"Credit"`
+	} `json:"extmetadata"`
+}
+
+// Response is the slice of the API's reply (formatversion=1) consumers need.
+type Response struct {
+	Query struct {
+		Pages map[string]struct {
+			Title      string      `json:"title"`
+			ImageInfo  []ImageInfo `json:"imageinfo"`
+			MissingKey *struct{}   `json:"missing,omitempty"`
+		} `json:"pages"`
+	} `json:"query"`
+}
+
+var htmlTagRE = regexp.MustCompile(`<[^>]*>`)
+
+// CleanHTML turns Commons' markup-bearing metadata into a credit line.
+//
+// Artist and Credit arrive as HTML, usually a link to the author's user page.
+// The text is what a credit line needs; the markup would be rendered literally
+// by every surface that shows it.
+func CleanHTML(s string) string {
+	stripped := htmlTagRE.ReplaceAllString(s, " ")
+	stripped = html.UnescapeString(stripped)
+	return strings.Join(strings.Fields(stripped), " ")
+}
+
+// Credit is what a surface must show beside a Commons image.
+type Credit struct {
+	Author    string
+	Licence   string
+	SourceURL string
+}
+
+// CreditFor applies "no credit, no image": the licence requires naming the
+// author, so an image without both a licence and an author is one we are not
+// allowed to display. The Credit field stands in when Artist is empty.
+func CreditFor(info ImageInfo) (Credit, bool) {
+	licence := strings.TrimSpace(info.ExtMetadata.LicenseShortName.Value)
+	author := CleanHTML(info.ExtMetadata.Artist.Value)
+	if author == "" {
+		author = CleanHTML(info.ExtMetadata.Credit.Value)
+	}
+	if licence == "" || author == "" {
+		return Credit{}, false
+	}
+	return Credit{Author: author, Licence: licence, SourceURL: info.DescriptionURL}, true
+}
+
+// NamedCreditFor is CreditFor for surfaces that show the credit prominently:
+// it also rejects an author that is only "Own work". Commons fills Credit with
+// that phrase when the uploader gave none, and under CC BY or BY-SA a credit
+// that names nobody does not satisfy the attribution the licence demands.
+func NamedCreditFor(info ImageInfo) (Credit, bool) {
+	c, ok := CreditFor(info)
+	if !ok || strings.EqualFold(c.Author, "Own work") {
+		return Credit{}, false
+	}
+	return c, true
+}
+
+// blurredAllowed is anchored and exact, so "CC BY-NC 4.0", "CC BY-ND 4.0" and
+// "CC BY-SA 4.0 NC" never pass on a shared prefix. Ported variants such as
+// "CC BY-SA 3.0 de" are rejected too, which is a safe miss. The CC0 and public
+// domain spellings were checked against live Commons responses: CC0 files
+// report "CC0", public domain files report "Public domain".
+var blurredAllowed = regexp.MustCompile(`^(CC0( 1\.0)?|Public domain|CC BY(-SA)? (1\.0|2\.0|2\.5|3\.0|4\.0))$`)
+
+// AllowsBlurredDerivative reports whether the licence permits showing an
+// altered (blurred) copy: CC0, CC BY, CC BY-SA and public domain only.
+func AllowsBlurredDerivative(licence string) bool {
+	return blurredAllowed.MatchString(licence)
+}
