@@ -218,3 +218,68 @@ func TestRequestZoneReachesEveryFixPath(t *testing.T) {
 		notStored(t, g)
 	})
 }
+
+// Ruling R2a: a still-valid card confirmed in a request zone where its day
+// is already over closes as applied with the shared today line, free; one
+// confirmed where the day is still today runs the fix. The city has no
+// stored zone, so the confirm's zone is the one the day is judged in.
+func TestFixCardConfirmedInAnotherZone(t *testing.T) {
+	const notToday = "Fix my day only works on today's plan."
+	setup := func(t *testing.T) (*fixTogether, *View) {
+		t.Helper()
+		g := newFixTogether(t, threeStops())
+		delete(g.store.zones, g.city)
+		g.svc.d.Hourly = nil
+		// Proposed at 10:00 on 10 December in Lisbon; the card lasts until
+		// Lisbon's midnight.
+		v, err := g.svc.ProposeEditInZone(context.Background(), g.co, g.tid, g.fixCard(0, "cut_one", uuid.Nil), 3, "Europe/Lisbon")
+		require.NoError(t, err)
+		// 16:00 in Lisbon: 01:00 on 11 December in Tokyo, 11:00 on 10
+		// December in New York.
+		g.now = time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+		return g, v
+	}
+	type confirmFn func(g *fixTogether, id uuid.UUID, zone string) (*trip.Trip, string, error)
+	confirms := map[string]confirmFn{
+		"ApplyInZone": func(g *fixTogether, id uuid.UUID, zone string) (*trip.Trip, string, error) {
+			tr, msg, err := g.svc.ApplyInZone(context.Background(), g.uid, id, nil, 3, zone)
+			if msg == nil {
+				return tr, "", err
+			}
+			return tr, msg.Content, err
+		},
+		"ApplyCurrentInZone": func(g *fixTogether, id uuid.UUID, zone string) (*trip.Trip, string, error) {
+			tr, msg, err := g.svc.ApplyCurrentInZone(context.Background(), g.uid, id, nil, zone)
+			if msg == nil {
+				return tr, "", err
+			}
+			return tr, msg.Content, err
+		},
+	}
+	for name, confirm := range confirms {
+		t.Run("not today, "+name, func(t *testing.T) {
+			g, v := setup(t)
+			tr, said, err := confirm(g, v.ID, "Asia/Tokyo")
+			require.NoError(t, err)
+			require.NotNil(t, tr)
+			require.Equal(t, int64(3), tr.Version, "the trip unchanged")
+			require.Equal(t, notToday, said)
+			require.Empty(t, g.plans.edits)
+			require.Zero(t, g.meter.spends[UnitEdit]-g.meter.refunds[UnitEdit], "net spend 0")
+			require.Equal(t, StatusApplied, g.board.byID[v.ID].Status, "the card is closed, not left to fail again")
+			require.Empty(t, g.store.sets)
+		})
+		t.Run("still today, "+name, func(t *testing.T) {
+			g, v := setup(t)
+			tr, said, err := confirm(g, v.ID, "America/New_York")
+			require.NoError(t, err)
+			require.Equal(t, int64(4), tr.Version)
+			require.Len(t, g.plans.edits, 1)
+			require.Equal(t, trip.FixSource, g.plans.edits[0].meta.Source)
+			require.Equal(t, "Skipped C.", said)
+			require.Equal(t, 1, g.meter.spends[UnitEdit]-g.meter.refunds[UnitEdit], "net spend 1")
+			require.Equal(t, StatusApplied, g.board.byID[v.ID].Status)
+			require.Empty(t, g.store.sets)
+		})
+	}
+}

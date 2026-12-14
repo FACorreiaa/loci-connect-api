@@ -64,6 +64,10 @@ const (
 	// nothingNowNote answers a fix whose every change the save undid (a tick
 	// beat its only skip) when the plan has no sentence of its own.
 	nothingNowNote = "Nothing to change now."
+	// notTodayNote answers a fix_day card confirmed where its day is no
+	// longer today (ruling R2a): the line web and iOS show for the FixDay
+	// RPC's "fixes are for today only".
+	notTodayNote = "Fix my day only works on today's plan."
 	// fixInFlightMessage is chat's inFlightMessage: a re-send whose first
 	// attempt is still running. chat/service imports this package, so the
 	// sentence is repeated here rather than shared.

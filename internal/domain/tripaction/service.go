@@ -2,6 +2,7 @@ package tripaction
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -670,7 +671,10 @@ func (s *Service) apply(ctx context.Context, userID uuid.UUID, p *Proposal, opt 
 // request id.
 // FixDay spends the owner's one edit unit and refunds it when the fix writes
 // nothing or fails. Nothing to do is not a failure: it returns the unchanged
-// trip, and the card closes as applied.
+// trip, and the card closes as applied. Nor is a day that is no longer today
+// in the zone it is judged in (ruling R2a): a still-valid card confirmed
+// where its day is over closes the same way, free, with notTodayNote, so it
+// is not left pending to fail again on every retry.
 func (s *Service) applyFix(ctx context.Context, userID uuid.UUID, p *Proposal, base int64, zone string) (*trip.Trip, string, error) {
 	a := p.Action
 	reason, ok := fixReasons[a.Reason]
@@ -689,6 +693,14 @@ func (s *Service) applyFix(ctx context.Context, userID uuid.UUID, p *Proposal, b
 		}
 	}
 	res, err := s.FixDay(ctx, req)
+	if errors.Is(err, errNotToday) {
+		// FixDay refunded anything it spent; the trip is unchanged.
+		t, err := s.d.Trips.GetTrip(ctx, p.TripID, userID)
+		if err != nil {
+			return nil, "", err
+		}
+		return t, notTodayNote, nil
+	}
 	if err != nil {
 		return nil, "", err
 	}
