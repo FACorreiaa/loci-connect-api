@@ -5,6 +5,7 @@
 package commons
 
 import (
+	"encoding/json"
 	"html"
 	"regexp"
 	"strings"
@@ -46,9 +47,11 @@ type ImageInfo struct {
 type Response struct {
 	Query struct {
 		Pages map[string]struct {
-			Title      string      `json:"title"`
-			ImageInfo  []ImageInfo `json:"imageinfo"`
-			MissingKey *struct{}   `json:"missing,omitempty"`
+			Title     string      `json:"title"`
+			ImageInfo []ImageInfo `json:"imageinfo"`
+			// Missing is present (as an empty string under formatversion=1)
+			// when the file does not exist; test len(Missing) > 0.
+			Missing json.RawMessage `json:"missing,omitempty"`
 		} `json:"pages"`
 	} `json:"query"`
 }

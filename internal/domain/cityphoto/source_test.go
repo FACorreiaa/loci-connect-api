@@ -34,6 +34,10 @@ type stub struct {
 	imageStatus        int
 	imageBody          []byte
 	imageCalls         atomic.Int32
+	artist, credit     string
+	commonsOverride    string
+	wikidataBody       string
+	redirectTo         string
 }
 
 func newStub(t *testing.T) *stub {
@@ -41,6 +45,7 @@ func newStub(t *testing.T) *stub {
 	st := &stub{
 		search: fixture(t, "wikidata_search.json"), claims: fixture(t, "wikidata_claims.json"),
 		licence: "CC BY-SA 4.0", imageStatus: 200,
+		artist: `<a href=\"//commons.wikimedia.org/wiki/User:Jane\">Jane Doe</a>`, credit: "Own work",
 	}
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
@@ -54,14 +59,25 @@ func newStub(t *testing.T) *stub {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/thumb/"):
 			st.imageCalls.Add(1)
+			if st.redirectTo != "" {
+				http.Redirect(w, r, st.redirectTo, http.StatusFound)
+				return
+			}
 			w.WriteHeader(st.imageStatus)
 			_, _ = w.Write(st.imageBody)
 		case r.URL.Path == "/commons":
-			body := strings.NewReplacer("__UPLOAD__", st.URL, "__LICENCE__", st.licence).Replace(fixture(t, "commons_imageinfo.json"))
+			body := strings.NewReplacer("__UPLOAD__", st.URL, "__LICENCE__", st.licence, "__ARTIST__", st.artist, "__CREDIT__", st.credit).Replace(fixture(t, "commons_imageinfo.json"))
+			if st.commonsOverride != "" {
+				body = st.commonsOverride
+			}
 			_, _ = w.Write([]byte(body))
 		case r.URL.Path == "/wikidata":
 			if st.wikidataStatus != 0 {
 				w.WriteHeader(st.wikidataStatus)
+				return
+			}
+			if st.wikidataBody != "" {
+				_, _ = w.Write([]byte(st.wikidataBody))
 				return
 			}
 			if r.URL.Query().Get("list") == "search" {
@@ -181,12 +197,73 @@ func TestSourceDownload(t *testing.T) {
 	}
 
 	st.imageStatus = 200
-	st.imageBody = bytes.Repeat([]byte{0}, 9<<20)
-	if _, err := s.Download(context.Background(), st.URL+"/thumb/a.png"); !errors.Is(err, ErrNoPhoto) {
-		t.Fatalf("9 MB: %v", err)
-	}
 	st.imageBody = []byte("not an image")
 	if _, err := s.Download(context.Background(), st.URL+"/thumb/a.png"); !errors.Is(err, ErrNoPhoto) {
 		t.Fatalf("garbage: %v", err)
+	}
+}
+
+func TestSourceFindMissingCommonsFile(t *testing.T) {
+	st := newStub(t)
+	st.commonsOverride = `{"query":{"pages":{"-1":{"title":"File:X","missing":""}}}}`
+	if _, err := st.source().Find(context.Background(), 1, ""); !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSourceFindNeedsNamedAuthor(t *testing.T) {
+	for _, artist := range []string{"", "Own work"} {
+		st := newStub(t)
+		st.artist = artist
+		st.credit = "Own work"
+		if _, err := st.source().Find(context.Background(), 1, ""); !errors.Is(err, ErrNoPhoto) {
+			t.Fatalf("artist %q: %v", artist, err)
+		}
+	}
+}
+
+func TestSourceFindAPIErrorIsTransient(t *testing.T) {
+	st := newStub(t)
+	st.wikidataBody = `{"error":{"code":"ratelimited","info":"slow down"}}`
+	_, err := st.source().Find(context.Background(), 1, "")
+	if err == nil || errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("want transient error, got %v", err)
+	}
+}
+
+func TestSourceDownloadSizeCap(t *testing.T) {
+	st := newStub(t)
+	s := st.source()
+	s.maxBytes = int64(len(st.imageBody))
+	if _, err := s.Download(context.Background(), st.URL+"/thumb/a.png"); err != nil {
+		t.Fatalf("a valid image exactly at the cap must decode: %v", err)
+	}
+	s.maxBytes--
+	if _, err := s.Download(context.Background(), st.URL+"/thumb/a.png"); !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("a valid image one byte over the cap: %v", err)
+	}
+}
+
+func TestSourceDownloadRefusesRedirectOffHost(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer other.Close()
+	st := newStub(t)
+	st.redirectTo = other.URL + "/internal"
+	s := NewSource(nil).WithEndpoints(st.URL+"/wikidata", st.URL+"/commons", strings.TrimPrefix(st.URL, "http://"))
+	if _, err := s.Download(context.Background(), st.URL+"/thumb/a.png"); !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Error("the redirect target was contacted")
+	}
+}
+
+func TestSourceDownloadRequiresHTTPS(t *testing.T) {
+	s := NewSource(nil)
+	if _, err := s.Download(context.Background(), "http://"+defaultUploadHost+"/thumb/a.png"); !errors.Is(err, ErrNoPhoto) {
+		t.Fatalf("got %v", err)
 	}
 }

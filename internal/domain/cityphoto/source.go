@@ -46,21 +46,60 @@ type Source struct {
 	commons    string
 	uploadHost string
 	limiter    ratelimit.Limiter
+	// maxBytes caps the source image; a field so a test can lower it.
+	maxBytes int64
+	// allowHTTP is the test seam's relaxation of the https requirement.
+	allowHTTP bool
 }
 
-// NewSource builds a Source. A nil client gets a timeout: this runs in a batch
-// job where a hung connection would stall the sweep.
+// maxRedirects bounds how many hops any request may follow.
+const maxRedirects = 3
+
+// NewSource builds a Source. A nil client gets a timeout, because this runs in
+// a batch job where a hung connection would stall the sweep, and a
+// CheckRedirect that keeps every hop on one of the three configured hosts over
+// https. A caller-supplied client must enforce the same: the host allowlist in
+// Download only covers the first URL, and a redirect would otherwise leave it.
 func NewSource(client *http.Client) *Source {
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	return &Source{
-		http:       client,
+	s := &Source{
 		wikidata:   wikidataEndpoint,
 		commons:    commons.Endpoint,
 		uploadHost: defaultUploadHost,
 		limiter:    ratelimit.New(1, ratelimit.Per(sourceMinInterval), ratelimit.WithoutSlack),
+		maxBytes:   maxSourceBytes,
 	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: s.checkRedirect}
+	}
+	s.http = client
+	return s
+}
+
+func (s *Source) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxRedirects {
+		return fmt.Errorf("%w: too many redirects", ErrNoPhoto)
+	}
+	if !s.hostAllowed(req.URL) {
+		return fmt.Errorf("%w: redirect leaves the allowed hosts", ErrNoPhoto)
+	}
+	return nil
+}
+
+// hostAllowed is an exact host match on one of the three endpoints, with the
+// scheme check.
+func (s *Source) hostAllowed(u *url.URL) bool {
+	if u.Scheme != "https" && (!s.allowHTTP || u.Scheme != "http") {
+		return false
+	}
+	if u.Host == s.uploadHost {
+		return true
+	}
+	for _, base := range []string{s.wikidata, s.commons} {
+		if b, err := url.Parse(base); err == nil && b.Host == u.Host {
+			return true
+		}
+	}
+	return false
 }
 
 // WithEndpoints points the Source at stub servers. It also removes the pacing,
@@ -68,6 +107,7 @@ func NewSource(client *http.Client) *Source {
 func (s *Source) WithEndpoints(wikidata, commonsURL, uploadHost string) *Source {
 	s.wikidata, s.commons, s.uploadHost = wikidata, commonsURL, uploadHost
 	s.limiter = ratelimit.NewUnlimited()
+	s.allowHTTP = true
 	return s
 }
 
@@ -195,7 +235,7 @@ func (s *Source) imageInfo(ctx context.Context, file string) (commons.ImageInfo,
 		return commons.ImageInfo{}, err
 	}
 	for _, p := range out.Query.Pages {
-		if p.MissingKey == nil && len(p.ImageInfo) > 0 {
+		if len(p.Missing) == 0 && len(p.ImageInfo) > 0 {
 			return p.ImageInfo[0], nil
 		}
 	}
@@ -208,7 +248,7 @@ func (s *Source) imageInfo(ctx context.Context, file string) (commons.ImageInfo,
 // are transient.
 func (s *Source) Download(ctx context.Context, thumbURL string) (image.Image, error) {
 	u, err := url.Parse(thumbURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host != s.uploadHost {
+	if err != nil || u.Host != s.uploadHost || !s.hostAllowed(u) {
 		return nil, fmt.Errorf("%w: image url is not on the upload host", ErrNoPhoto)
 	}
 	s.limiter.Take()
@@ -228,12 +268,12 @@ func (s *Source) Download(ctx context.Context, thumbURL string) (image.Image, er
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download city photo: status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, s.maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read city photo: %w", err)
 	}
-	if len(body) > maxSourceBytes {
-		return nil, fmt.Errorf("%w: image over %d bytes", ErrNoPhoto, maxSourceBytes)
+	if int64(len(body)) > s.maxBytes {
+		return nil, fmt.Errorf("%w: image over %d bytes", ErrNoPhoto, s.maxBytes)
 	}
 	img, err := Decode(body)
 	if err != nil {
@@ -258,7 +298,22 @@ func (s *Source) getJSON(ctx context.Context, base string, params url.Values, ou
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s returned %d", req.URL.Host, resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(out); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
+	if err != nil {
+		return fmt.Errorf("read %s reply: %w", req.URL.Host, err)
+	}
+	// MediaWiki reports ratelimited, readonly and similar errors with HTTP 200
+	// and an "error" member. Without this they decode to empty structs and
+	// would be filed as "no photo", parking the city for a month.
+	var apiErr struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != nil {
+		return fmt.Errorf("%s api error %q", req.URL.Host, apiErr.Error.Code)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("decode %s reply: %w", req.URL.Host, err)
 	}
 	return nil
