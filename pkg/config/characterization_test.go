@@ -1,7 +1,12 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -237,6 +242,10 @@ func variables() []variable {
 		trim("APNS_TEAM_ID", "Push.APNSTeamID", "", "TEAMID1234"),
 		trim("APNS_TOPIC_PROD", "Push.APNSTopics[0]", "", "com.example.app"),
 		trim("APNS_TOPIC_BETA", "Push.APNSTopics[1]", "", "com.example.app.beta"),
+		trim("WEATHERKIT_TEAM_ID", "WeatherKit.TeamID", "", "TEAM123456"),
+		trim("WEATHERKIT_SERVICE_ID", "WeatherKit.ServiceID", "", "fyi.example.weatherkit"),
+		trim("WEATHERKIT_KEY_ID", "WeatherKit.KeyID", "", "KEY1234567"),
+		num("WEATHERKIT_DAILY_BUDGET", "WeatherKit.DailyBudget", 12000, 500),
 
 		txt("REDIS_URL", "Cache.RedisURL", "", "redis://cache.internal:6379/0"),
 		txt("CACHE_KEY_PREFIX", "Cache.KeyPrefix", "loci:", "other:"),
@@ -312,15 +321,17 @@ const apnsKeyBytes = "characterization push key"
 // environment sets it to.
 func special() map[string]string {
 	return map[string]string{
-		"APP_ENV":             "staging",
-		"APNS_KEY_P8":         base64.StdEncoding.EncodeToString([]byte(apnsKeyBytes)),
-		"APNS_KEY_PATH":       "/nonexistent/characterization.p8",
-		"ROUTING_PROVIDER":    "openrouteservice",
-		"ORS_API_KEY":         "ors-key",
-		"WEATHER_PROVIDER":    "openweather",
-		"OPENWEATHER_API_KEY": "openweather-key",
-		"OPENMETEO_API_KEY":   "openmeteo-key",
-		"AIR_QUALITY_ENABLED": "false",
+		"APP_ENV":       "staging",
+		"APNS_KEY_P8":   base64.StdEncoding.EncodeToString([]byte(apnsKeyBytes)),
+		"APNS_KEY_PATH": "/nonexistent/characterization.p8",
+		// A placeholder: APP_ENV above is staging, so the production key check never runs.
+		"WEATHERKIT_PRIVATE_KEY": base64.StdEncoding.EncodeToString([]byte(apnsKeyBytes)),
+		"ROUTING_PROVIDER":       "openrouteservice",
+		"ORS_API_KEY":            "ors-key",
+		"WEATHER_PROVIDER":       "openweather",
+		"OPENWEATHER_API_KEY":    "openweather-key",
+		"OPENMETEO_API_KEY":      "openmeteo-key",
+		"AIR_QUALITY_ENABLED":    "false",
 	}
 }
 
@@ -461,6 +472,7 @@ func TestEveryVariableReachesItsField(t *testing.T) {
 		}
 	}
 	want.Push.APNSKey = []byte(apnsKeyBytes)
+	want.WeatherKit.PrivateKey = []byte(apnsKeyBytes)
 
 	assertConfig(t, mustLoad(t), want)
 }
@@ -746,6 +758,21 @@ func productionEnvironment() map[string]string {
 	}
 }
 
+// weatherKitKeyPEM builds a PKCS#8 PEM on the given curve, generated here so no
+// test ever holds a real Apple key.
+func weatherKitKeyPEM(t *testing.T, curve elliptic.Curve) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
 // APP_ENV is matched whole and without regard to case; it is not trimmed.
 func TestAppEnv(t *testing.T) {
 	cases := map[string]bool{
@@ -779,6 +806,16 @@ func TestProductionOnlyVariables(t *testing.T) {
 	const stripeErr = "STRIPE_WEBHOOK_SECRET must be set in production when STRIPE_API_KEY is set"
 	const refreshErr = "JWT_REFRESH_SECRET must be set and must differ from JWT_SECRET in production"
 	noMeteo := []string{"OPENMETEO_API_KEY"}
+	p256 := weatherKitKeyPEM(t, elliptic.P256())
+	p384 := weatherKitKeyPEM(t, elliptic.P384())
+	three := map[string]string{"WEATHERKIT_TEAM_ID": "T", "WEATHERKIT_SERVICE_ID": "S", "WEATHERKIT_KEY_ID": "K"}
+	withKey := func(key string) map[string]string {
+		env := map[string]string{"WEATHERKIT_PRIVATE_KEY": key}
+		for k, v := range three {
+			env[k] = v
+		}
+		return env
+	}
 
 	cases := []struct {
 		name  string
@@ -786,6 +823,17 @@ func TestProductionOnlyVariables(t *testing.T) {
 		env   map[string]string
 		want  string // "" for success
 	}{
+		{"weatherkit none", nil, nil, ""},
+		{"weatherkit all four, P-256", nil, withKey(p256), ""},
+		{"weatherkit all four, base64 PEM", nil, withKey(base64.StdEncoding.EncodeToString([]byte(p256))), ""},
+		{"weatherkit team only", nil, map[string]string{"WEATHERKIT_TEAM_ID": "T"}, weatherKitPartialErr},
+		{"weatherkit no key", nil, three, weatherKitPartialErr},
+		{"weatherkit blank key", nil, withKey(blank), weatherKitPartialErr},
+		{"weatherkit key not PEM", nil, withKey("not a key"), weatherKitKeyErr},
+		{"weatherkit P-384 key", nil, withKey(p384), weatherKitKeyErr},
+		{"weatherkit partial beside paid open-meteo", nil, map[string]string{"OPENMETEO_API_KEY": "openmeteo-key", "WEATHERKIT_TEAM_ID": "T"}, weatherKitPartialErr},
+		{"provider weatherkit", noMeteo, map[string]string{"WEATHER_PROVIDER": "weatherkit"}, weatherKitProviderErr},
+
 		{"as it stands", nil, nil, ""},
 		{"upper case is production too", noMeteo, map[string]string{"APP_ENV": "PRODUCTION"}, openMeteoLicenceErr},
 		{"padded is not production", noMeteo, map[string]string{"APP_ENV": " production "}, ""},
@@ -855,7 +903,8 @@ func TestProductionOnlyVariables(t *testing.T) {
 func TestProductionOnlyVariablesAreIgnoredElsewhere(t *testing.T) {
 	onlyEnv(t, baseEnvironment(), map[string]string{
 		"ROUTING_PROVIDER": "valhalla", "WEATHER_PROVIDER": "stub", "STRIPE_API_KEY": "sk",
-		"OPENROUTER_MODEL": "vendor/model:free",
+		"OPENROUTER_MODEL":   "vendor/model:free",
+		"WEATHERKIT_TEAM_ID": "T",
 	})
 	mustLoad(t)
 }

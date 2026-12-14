@@ -102,6 +102,11 @@ type rawEnv struct {
 	APNSKeyPath                     string `env:"APNS_KEY_PATH"`
 	APNSTopicProd                   string `env:"APNS_TOPIC_PROD"`
 	APNSTopicBeta                   string `env:"APNS_TOPIC_BETA"`
+	WeatherKitTeamID                string `env:"WEATHERKIT_TEAM_ID"`
+	WeatherKitServiceID             string `env:"WEATHERKIT_SERVICE_ID"`
+	WeatherKitKeyID                 string `env:"WEATHERKIT_KEY_ID"`
+	WeatherKitPrivateKey            string `env:"WEATHERKIT_PRIVATE_KEY"`
+	WeatherKitDailyBudget           string `env:"WEATHERKIT_DAILY_BUDGET"`
 	RedisURL                        string `env:"REDIS_URL"`
 	CacheKeyPrefix                  string `env:"CACHE_KEY_PREFIX"`
 	CacheLLMTTLSec                  string `env:"CACHE_LLM_TTL_SEC"`

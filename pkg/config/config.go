@@ -1,7 +1,11 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -32,6 +36,7 @@ type Config struct {
 	Voice         VoiceConfig
 	Assistant     AssistantConfig
 	Push          PushConfig
+	WeatherKit    WeatherKitConfig
 	Social        SocialConfig
 	// Storage is the bucket for trip journal photos; unset turns photos off.
 	Storage storage.Config
@@ -458,6 +463,22 @@ type PushConfig struct {
 	APNSTopics []string
 }
 
+// WeatherKitConfig holds the Apple WeatherKit credentials the place hero signs
+// its requests with. WeatherKit feeds the hero only; it is not a
+// WEATHER_PROVIDER value.
+type WeatherKitConfig struct {
+	TeamID, ServiceID, KeyID string
+	// PrivateKey is the .p8 (PKCS#8 PEM). WEATHERKIT_PRIVATE_KEY carries it
+	// inline as PEM or base64, read with apnsKeyFromEnv like APNS_KEY_P8.
+	PrivateKey  []byte
+	DailyBudget int // WEATHERKIT_DAILY_BUDGET, default 12000
+}
+
+// Enabled says whether all four credentials are present.
+func (c WeatherKitConfig) Enabled() bool {
+	return c.TeamID != "" && c.ServiceID != "" && c.KeyID != "" && len(c.PrivateKey) > 0
+}
+
 // WebPushEnabled says whether browsers can be sent to.
 func (c PushConfig) WebPushEnabled() bool {
 	return c.VAPIDPublicKey != "" && c.VAPIDPrivateKey != "" && c.VAPIDSubject != ""
@@ -634,6 +655,13 @@ func Load() (*Config, error) {
 			CityPackPriceCents: asInt(raw.CityPackPriceCents, 499),
 			CityPackCurrency:   orDefault(raw.CityPackCurrency, "usd"),
 		},
+		WeatherKit: WeatherKitConfig{
+			TeamID:      strings.TrimSpace(orDefault(raw.WeatherKitTeamID, "")),
+			ServiceID:   strings.TrimSpace(orDefault(raw.WeatherKitServiceID, "")),
+			KeyID:       strings.TrimSpace(orDefault(raw.WeatherKitKeyID, "")),
+			PrivateKey:  apnsKeyFromEnv(orDefault(raw.WeatherKitPrivateKey, "")),
+			DailyBudget: asInt(raw.WeatherKitDailyBudget, 12000),
+		},
 		Push: PushConfig{
 			VAPIDPublicKey:  strings.TrimSpace(orDefault(raw.VAPIDPublicKey, "")),
 			VAPIDPrivateKey: strings.TrimSpace(orDefault(raw.VAPIDPrivateKey, "")),
@@ -762,6 +790,12 @@ func Load() (*Config, error) {
 		// grants a commercial licence), or use WEATHER_PROVIDER=openweather
 		// with OPENWEATHER_API_KEY, which serves air quality too. See
 		// deploy/OPS.md.
+		// WeatherKit feeds the place hero only, so this runs first: a paid
+		// OPENMETEO_API_KEY makes checkWeatherLicence return early and must not
+		// hide a half-set WeatherKit.
+		if err := checkWeatherKit(raw); err != nil {
+			return nil, err
+		}
 		if err := checkWeatherLicence(raw); err != nil {
 			return nil, err
 		}
@@ -1042,9 +1076,56 @@ func checkWeatherLicence(raw *rawEnv) error {
 		}
 		return nil
 
+	case "weatherkit":
+		return errors.New(weatherKitProviderErr)
+
 	default:
 		return errors.New(openMeteoLicenceErr)
 	}
+}
+
+const (
+	weatherKitPartialErr  = "WEATHERKIT_TEAM_ID, WEATHERKIT_SERVICE_ID, WEATHERKIT_KEY_ID and WEATHERKIT_PRIVATE_KEY must be set together in production"
+	weatherKitKeyErr      = "WEATHERKIT_PRIVATE_KEY must be the ES256 .p8 key (PKCS#8 PEM, P-256) from the Apple Developer portal"
+	weatherKitProviderErr = "WEATHER_PROVIDER=weatherkit is not a forecast provider: WeatherKit serves the place hero only; use openweather or a paid openmeteo"
+)
+
+// checkWeatherKit refuses a production boot where WeatherKit is half set up or
+// its key cannot sign. None set is fine: the hero falls back to the existing
+// weather adapter. A partial set would do the same without saying so.
+func checkWeatherKit(raw *rawEnv) error {
+	team := strings.TrimSpace(raw.WeatherKitTeamID)
+	service := strings.TrimSpace(raw.WeatherKitServiceID)
+	keyID := strings.TrimSpace(raw.WeatherKitKeyID)
+	key := apnsKeyFromEnv(raw.WeatherKitPrivateKey)
+
+	set := 0
+	for _, present := range []bool{team != "", service != "", keyID != "", len(key) > 0} {
+		if present {
+			set++
+		}
+	}
+	switch set {
+	case 0:
+		return nil
+	case 4:
+	default:
+		return errors.New(weatherKitPartialErr)
+	}
+
+	block, _ := pem.Decode(key)
+	if block == nil {
+		return errors.New(weatherKitKeyErr)
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return errors.New(weatherKitKeyErr)
+	}
+	ec, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok || ec.Curve != elliptic.P256() {
+		return errors.New(weatherKitKeyErr)
+	}
+	return nil
 }
 
 const (
