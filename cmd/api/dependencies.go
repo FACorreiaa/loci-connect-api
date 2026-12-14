@@ -37,6 +37,7 @@ import (
 	chatservice "github.com/FACorreiaa/loci-connect-api/internal/domain/chat/service"
 	cityrepo "github.com/FACorreiaa/loci-connect-api/internal/domain/city"
 	cityhandler "github.com/FACorreiaa/loci-connect-api/internal/domain/city/handler"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/cityphoto"
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/compare"
 	customauthhandler "github.com/FACorreiaa/loci-connect-api/internal/domain/custom_auth/handler"
 	customauthservice "github.com/FACorreiaa/loci-connect-api/internal/domain/custom_auth/service"
@@ -1615,7 +1616,13 @@ func (d *Dependencies) initHandlers() error {
 		}
 		cities := localcontext.NewPlaceCityResolver(cityrepo.NewCityRepository(d.DB.Pool, d.Logger),
 			newForwardGeocoder(d.AppCache), d.CityResolver, d.Logger)
-		d.LocalContextHandler = d.LocalContextHandler.WithPlaceHero(localcontext.PlaceHero{Cities: cities, Conditions: conditions})
+		// Photos are on only when the public base URL is set. An untyped nil
+		// otherwise, for the same reason as conditions above.
+		var photos localcontext.CityPhotoSource
+		if d.Config.CityPhoto.PublicBaseURL != "" {
+			photos = cityphoto.NewRepository(d.DB.Pool)
+		}
+		d.LocalContextHandler = d.LocalContextHandler.WithPlaceHero(localcontext.PlaceHero{Cities: cities, Conditions: conditions, Photos: photos})
 	}
 
 	// Give the trip handler the same forecast source, so a packing list can be

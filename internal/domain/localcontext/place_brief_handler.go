@@ -13,6 +13,8 @@ import (
 	lcv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/localcontext"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/cityphoto"
 )
 
 // placeBriefTimeout bounds the whole brief. The city lookup behind a device
@@ -23,11 +25,18 @@ import (
 // the brief answers with what it has.
 var placeBriefTimeout = 10 * time.Second
 
+// CityPhotoSource returns a city's ready hero photo, or nil when there is none
+// yet. A city with no row is queued for the batch to fill, in the same call.
+type CityPhotoSource interface {
+	ReadyOrQueue(ctx context.Context, cityID uuid.UUID) (*cityphoto.Photo, error)
+}
+
 // PlaceHero is what GetPlaceBrief needs beyond the handler's own weather
 // adapter. Attached only when PLACE_HERO_ENABLED is on.
 type PlaceHero struct {
 	Cities     PlaceCities
 	Conditions ConditionsProvider // nil: fallback adapter only
+	Photos     CityPhotoSource    // nil: no photos
 }
 
 // WithPlaceHero turns GetPlaceBrief on. Without it the RPC answers
@@ -136,6 +145,7 @@ func (h *Handler) deviceBrief(ctx context.Context, d *lcv1.PlaceCoordinates, dev
 		out.City.TimeZone = deviceZone
 	}
 	h.setWeather(out, cur, days, attr)
+	h.setPhoto(ctx, out, city)
 	return out
 }
 
@@ -154,7 +164,37 @@ func (h *Handler) cityBrief(ctx context.Context, city *ResolvedPlaceCity) *lcv1.
 		cur, days, attr := h.placeWeather(ctx, roundCoord(city.Lat), roundCoord(city.Lon))
 		h.setWeather(out, cur, days, attr)
 	}
+	h.setPhoto(ctx, out, city)
 	return out
+}
+
+// setPhoto attaches the city's ready photo, and queues the city when it has
+// none. A transient city has no row to queue against, so it gets nothing. A
+// failing store leaves the brief without a photo; the error is logged by city
+// id only, through redactErr.
+func (h *Handler) setPhoto(ctx context.Context, out *lcv1.PlaceBrief, city *ResolvedPlaceCity) {
+	if h.hero.Photos == nil || city == nil || city.ID == uuid.Nil {
+		return
+	}
+	p, err := h.hero.Photos.ReadyOrQueue(ctx, city.ID)
+	if err != nil {
+		h.logger.WarnContext(ctx, "place brief: city photo failed",
+			slog.String("city_id", city.ID.String()), slog.String("error", redactErr(err)))
+		return
+	}
+	if p == nil {
+		return
+	}
+	out.Photo = &lcv1.CityPhoto{
+		BlurredUrl:    p.URL,
+		DominantColor: p.DominantColor,
+		Width:         int32(p.Width),  //nolint:gosec // bounded by the pipeline's image size cap
+		Height:        int32(p.Height), //nolint:gosec // as above
+		Author:        p.Author,
+		Licence:       p.Licence,
+		SourceUrl:     p.SourceURL,
+		Modified:      true,
+	}
 }
 
 // placeWeather asks WeatherKit first and falls back to the handler's forecast

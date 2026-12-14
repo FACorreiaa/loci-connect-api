@@ -14,6 +14,8 @@ import (
 	"connectrpc.com/connect"
 	lcv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/localcontext"
 	"github.com/google/uuid"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/cityphoto"
 )
 
 // The place hero is behind PLACE_HERO_ENABLED. A handler built without
@@ -516,4 +518,86 @@ func TestGetPlaceBriefDeadlineBoundsTheCityLookup(t *testing.T) {
 	if len(m.GetDaily()) != 10 || m.GetCity().GetId() != "" {
 		t.Errorf("brief = %+v", m)
 	}
+}
+
+type fakePhotos struct {
+	photo *cityphoto.Photo
+	err   error
+	got   []uuid.UUID
+}
+
+func (f *fakePhotos) ReadyOrQueue(_ context.Context, id uuid.UUID) (*cityphoto.Photo, error) {
+	f.got = append(f.got, id)
+	return f.photo, f.err
+}
+
+func TestGetPlaceBriefCityPhoto(t *testing.T) {
+	lisbon := &ResolvedPlaceCity{ID: lisbonID, Name: "Lisbon", CountryCode: "PT", Lat: 38.7223, Lon: -9.1393, HasCentre: true}
+	transient := &ResolvedPlaceCity{Name: "Sintra", CountryCode: "PT", Lat: 38.8, Lon: -9.38, HasCentre: true}
+	byID := &lcv1.GetPlaceBriefRequest{Where: &lcv1.GetPlaceBriefRequest_CityId{CityId: lisbonID.String()}}
+	cities := &fakePlaceCities{byID: map[uuid.UUID]*ResolvedPlaceCity{lisbonID: lisbon}}
+
+	t.Run("ready photo", func(t *testing.T) {
+		photos := &fakePhotos{photo: &cityphoto.Photo{
+			URL: "https://media.example.test/loci-media/public/city-hero/ab.jpg", DominantColor: "#A1B2C3",
+			Width: 640, Height: 480, Author: "Jane Doe", Licence: "CC BY-SA 4.0", SourceURL: "https://commons.example.test/File:Lisbon.jpg",
+		}}
+		h := NewHandler(&countingWeather{}, false, quietLogger()).WithPlaceHero(PlaceHero{Cities: cities, Photos: photos})
+		p := placeBrief(t, h, byID).GetPhoto()
+		if p.GetBlurredUrl() != "https://media.example.test/loci-media/public/city-hero/ab.jpg" || !p.GetModified() {
+			t.Errorf("photo = %+v", p)
+		}
+		if p.GetDominantColor() != "#A1B2C3" || p.GetWidth() != 640 || p.GetHeight() != 480 ||
+			p.GetAuthor() != "Jane Doe" || p.GetLicence() != "CC BY-SA 4.0" ||
+			p.GetSourceUrl() != "https://commons.example.test/File:Lisbon.jpg" {
+			t.Errorf("credit not copied: %+v", p)
+		}
+	})
+
+	t.Run("missing photo is queued", func(t *testing.T) {
+		photos := &fakePhotos{}
+		h := NewHandler(&countingWeather{}, false, quietLogger()).WithPlaceHero(PlaceHero{Cities: cities, Photos: photos})
+		m := placeBrief(t, h, byID)
+		if m.Photo != nil {
+			t.Errorf("photo = %+v, want unset", m.Photo)
+		}
+		if len(photos.got) != 1 || photos.got[0] != lisbonID {
+			t.Errorf("queued %v, want [%s]", photos.got, lisbonID)
+		}
+	})
+
+	t.Run("transient city", func(t *testing.T) {
+		photos := &fakePhotos{}
+		h := NewHandler(&countingWeather{}, false, quietLogger()).
+			WithPlaceHero(PlaceHero{Cities: &fakePlaceCities{byName: transient}, Photos: photos})
+		req := &lcv1.GetPlaceBriefRequest{Where: &lcv1.GetPlaceBriefRequest_CityName{CityName: "Sintra"}}
+		if m := placeBrief(t, h, req); m.Photo != nil {
+			t.Errorf("photo = %+v", m.Photo)
+		}
+		if len(photos.got) != 0 {
+			t.Errorf("a transient city was looked up: %v", photos.got)
+		}
+	})
+
+	t.Run("store failure keeps the brief and logs no coordinates", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		photos := &fakePhotos{err: fmt.Errorf("read city photo: %w",
+			&url.Error{Op: "Get", URL: "https://db.example.test/q?lat=38.72&lon=-9.14", Err: errors.New("i/o timeout")})}
+		cond := &fakeConditions{c: wkConditions(10)}
+		h := NewHandler(&countingWeather{}, false, logger).WithPlaceHero(PlaceHero{Cities: cities, Conditions: cond, Photos: photos})
+		m := placeBrief(t, h, byID)
+		if m.Photo != nil || len(m.GetDaily()) != 10 {
+			t.Errorf("brief = %+v", m)
+		}
+		out := buf.String()
+		for _, leak := range []string{"38.72", "-9.14", "lat="} {
+			if strings.Contains(out, leak) {
+				t.Errorf("%q leaked into logs:\n%s", leak, out)
+			}
+		}
+		if !strings.Contains(out, "i/o timeout") || !strings.Contains(out, lisbonID.String()) {
+			t.Errorf("failure and city_id should be logged:\n%s", out)
+		}
+	})
 }
