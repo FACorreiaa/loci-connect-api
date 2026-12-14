@@ -1,6 +1,9 @@
 package commons
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func info(licence, artist, credit string) ImageInfo {
 	var i ImageInfo
@@ -17,7 +20,7 @@ func TestAllowsBlurredDerivative(t *testing.T) {
 			t.Errorf("%q should be allowed", l)
 		}
 	}
-	for _, l := range []string{"CC BY-NC 4.0", "CC BY-NC-SA 4.0", "CC BY-ND 4.0", "CC BY-SA 4.0 NC", "GFDL", "", "cc by-sa 4.0", "CC BY-SA 3.0 de", " CC BY 4.0"} {
+	for _, l := range []string{"CC BY-NC 4.0", "CC BY-NC-SA 4.0", "CC BY-ND 4.0", "CC BY-SA 4.0 NC", "GFDL", "", "cc by-sa 4.0", "CC BY-SA 3.0 de", " CC BY 4.0", "CC-BY-NC", "Attribution-NonCommercial", "CC BY 4.0\n"} {
 		if AllowsBlurredDerivative(l) {
 			t.Errorf("%q should be rejected", l)
 		}
@@ -53,6 +56,17 @@ func TestNamedCreditFor(t *testing.T) {
 		{"own work in markup", `<span> OWN  Work </span>`, "", false},
 		{"own work artist", "Own work", "", false},
 		{"empty", "", "", false},
+		{"original uploader", "", "Own work by the original uploader", false},
+		{"original uploader dot", "", "Own work by the original uploader.", false},
+		{"self published", "", "Self-published work", false},
+		{"unknown", "", "Unknown", false},
+		{"unknown dot", "Unknown.", "", false},
+		{"unknown author", "", "unknown author", false},
+		{"name containing unknown", "Unknown Pleasures Studio", "", true},
+		{"entity script only", "&lt;script&gt;alert(1)&lt;/script&gt;", "", true},
+		{"entity then plain", "Jane &lt;b&gt;Doe", "", true},
+		{"unterminated tag", "<img src=x onerror=alert(1)", "", false},
+		{"unterminated after name", "Jane <img src=x", "", false},
 		{"own work artist but named credit", "Own work", "Photo by Jane", false},
 	}
 	for _, tc := range cases {
@@ -63,5 +77,26 @@ func TestNamedCreditFor(t *testing.T) {
 	}
 	if _, ok := NamedCreditFor(info("", "Jane", "")); ok {
 		t.Error("no licence must fail")
+	}
+}
+
+func TestCleanHTML(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"link", `<a href="//x">Jane Doe</a>`, "Jane Doe"},
+		{"entity text", "Jane &amp; John", "Jane & John"},
+		{"entity script", "&lt;script&gt;alert(1)&lt;/script&gt;", "alert(1)"},
+		{"entity bold", "Jane &lt;b&gt;Doe", "Jane Doe"},
+		{"unterminated", "<img src=x onerror=alert(1)", ""},
+		{"stray close", "a > b", ""},
+		{"double encoded unterminated", "&lt;img src=x", ""},
+	}
+	for _, tc := range cases {
+		got := CleanHTML(tc.in)
+		if got != tc.want {
+			t.Errorf("%s: CleanHTML(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+		if strings.ContainsAny(got, "<>") {
+			t.Errorf("%s: result %q still holds markup", tc.name, got)
+		}
 	}
 }

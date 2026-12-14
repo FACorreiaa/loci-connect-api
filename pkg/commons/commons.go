@@ -55,14 +55,22 @@ type Response struct {
 
 var htmlTagRE = regexp.MustCompile(`<[^>]*>`)
 
-// CleanHTML turns Commons' markup-bearing metadata into a credit line.
+// CleanHTML turns Commons' markup-bearing metadata into a credit line that is
+// safe to render as text.
 //
 // Artist and Credit arrive as HTML, usually a link to the author's user page.
-// The text is what a credit line needs; the markup would be rendered literally
-// by every surface that shows it.
+// Tags are stripped, entities unescaped, and tags stripped again, because
+// unescaping can itself produce markup ("&lt;b&gt;"). If an angle bracket is
+// still left, for instance from an unterminated tag, the whole value is
+// dropped: an empty string makes the credit fail rather than reach a surface
+// that might render it.
 func CleanHTML(s string) string {
 	stripped := htmlTagRE.ReplaceAllString(s, " ")
 	stripped = html.UnescapeString(stripped)
+	stripped = htmlTagRE.ReplaceAllString(stripped, " ")
+	if strings.ContainsAny(stripped, "<>") {
+		return ""
+	}
 	return strings.Join(strings.Fields(stripped), " ")
 }
 
@@ -88,13 +96,17 @@ func CreditFor(info ImageInfo) (Credit, bool) {
 	return Credit{Author: author, Licence: licence, SourceURL: info.DescriptionURL}, true
 }
 
+// placeholderAuthorRE matches the stand-ins Commons shows when the uploader
+// named nobody. Anchored, so a real name containing "unknown" still passes.
+var placeholderAuthorRE = regexp.MustCompile(`(?i)^(own work( by the original uploader)?|self-published work|unknown( author)?)\.?$`)
+
 // NamedCreditFor is CreditFor for surfaces that show the credit prominently:
-// it also rejects an author that is only "Own work". Commons fills Credit with
-// that phrase when the uploader gave none, and under CC BY or BY-SA a credit
-// that names nobody does not satisfy the attribution the licence demands.
+// it also rejects a placeholder author such as "Own work". Commons fills Credit
+// with these phrases when the uploader gave none, and under CC BY or BY-SA a
+// credit that names nobody does not satisfy the attribution the licence demands.
 func NamedCreditFor(info ImageInfo) (Credit, bool) {
 	c, ok := CreditFor(info)
-	if !ok || strings.EqualFold(c.Author, "Own work") {
+	if !ok || placeholderAuthorRE.MatchString(strings.TrimSpace(c.Author)) {
 		return Credit{}, false
 	}
 	return c, true
@@ -108,7 +120,8 @@ func NamedCreditFor(info ImageInfo) (Credit, bool) {
 var blurredAllowed = regexp.MustCompile(`^(CC0( 1\.0)?|Public domain|CC BY(-SA)? (1\.0|2\.0|2\.5|3\.0|4\.0))$`)
 
 // AllowsBlurredDerivative reports whether the licence permits showing an
-// altered (blurred) copy: CC0, CC BY, CC BY-SA and public domain only.
+// altered (blurred) copy: CC0, CC BY, CC BY-SA and public domain only. The
+// match is exact, so pass the trimmed Credit.Licence, not a raw value.
 func AllowsBlurredDerivative(licence string) bool {
 	return blurredAllowed.MatchString(licence)
 }
