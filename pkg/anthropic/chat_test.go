@@ -169,7 +169,7 @@ func TestGenerateSendsNoSamplingParameters(t *testing.T) {
 	if body["model"] != "claude-haiku-5-5" {
 		t.Errorf("model = %v", body["model"])
 	}
-	if body["max_tokens"] != float64(4096) {
+	if body["max_tokens"] != float64(4096+thinkingHeadroom) {
 		t.Errorf("max_tokens = %v", body["max_tokens"])
 	}
 	if got := fmt.Sprint(body["stop_sequences"]); got != "[END]" {
@@ -216,10 +216,58 @@ func TestThinkingIsDisabledOnSmallBudgetsOrByConfig(t *testing.T) {
 			if _, ok := body["output_config"]; ok {
 				t.Errorf("output_config sent with no effort configured: %v", body["output_config"])
 			}
-			if tc.budget == 0 && body["max_tokens"] != float64(defaultMaxTokens) {
-				t.Errorf("max_tokens = %v, want the default", body["max_tokens"])
+			if tc.budget == 0 && body["max_tokens"] != float64(defaultMaxTokens+thinkingHeadroom) {
+				t.Errorf("max_tokens = %v, want the default plus room to think", body["max_tokens"])
 			}
 		})
+	}
+}
+
+// A caller's MaxOutputTokens is sized for its answer: the itinerary part asks
+// for 2048 plus 320 a place. Haiku's thinking spends from the same max_tokens
+// and cannot be capped on its own, so with thinking on the request carries
+// that budget plus room to think. Without the room, production itineraries
+// stopped at max_tokens with the JSON cut off (2026-12-13: 3 of 3).
+func TestThinkingGetsRoomOnTopOfTheAnswerBudget(t *testing.T) {
+	cases := []struct {
+		name     string
+		thinking string
+		budget   int32
+		want     int
+	}{
+		{"thinking on", "", 5888, 5888 + thinkingHeadroom},
+		{"thinking off by config", config.AnthropicThinkingDisabled, 5888, 5888},
+		{"budget too small to think", "", 512, 512},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, client := newTestClient(t, message("end_turn", textBlock("ok")), Options{Thinking: tc.thinking})
+			if _, err := client.Generate(t.Context(), "hi", &genai.GenerateContentConfig{MaxOutputTokens: tc.budget}); err != nil {
+				t.Fatalf("generate: %v", err)
+			}
+			if got := f.body(t)["max_tokens"]; got != float64(tc.want) {
+				t.Errorf("max_tokens = %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// The stream builds the same request as Generate, and the stream is the path
+// the itinerary takes.
+func TestStreamGivesThinkingRoomToo(t *testing.T) {
+	f, client := newTestClient(t, sse(evStart, evThinkingStart, evThinking, evStop0,
+		evTextStart1, evText(1, "ok"), evStop1, evMsgDelta("end_turn", 10), evMsgStop), Options{})
+	seq, err := client.GenerateStream(t.Context(), "plan", &genai.GenerateContentConfig{MaxOutputTokens: 5888})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	for _, err := range seq {
+		if err != nil {
+			t.Fatalf("stream: %v", err)
+		}
+	}
+	if got := f.body(t)["max_tokens"]; got != float64(5888+thinkingHeadroom) {
+		t.Errorf("max_tokens = %v, want %d", got, 5888+thinkingHeadroom)
 	}
 }
 
