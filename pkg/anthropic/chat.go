@@ -12,8 +12,10 @@
 //   - temperature, top_p and top_k are never sent. Haiku 5.5 answers any
 //     non-default value with a 400, and every caller here sets a temperature.
 //     Penalties and seed have no Messages equivalent and are dropped too.
-//   - Thinking is on by default and spends from max_tokens. A response may
-//     therefore open with thinking blocks, and only text blocks are read.
+//   - Thinking is on by default and spends from max_tokens, so a caller's
+//     budget is treated as the answer's and room to think is added on top
+//     (see thinkingHeadroom). A response may open with thinking blocks, and
+//     only text blocks are read.
 //   - A refusal arrives as HTTP 200 with stop_reason "refusal". It is reported
 //     as ErrUnavailable so the chain answers from the next provider instead of
 //     returning an empty answer.
@@ -40,14 +42,25 @@ import (
 )
 
 const (
-	// defaultMaxTokens is used when a caller names no limit. The Messages API
-	// requires one, and thinking spends from it, so it is sized for an answer
-	// with room to think rather than for the answer alone.
+	// defaultMaxTokens is the answer budget when a caller names no limit. The
+	// Messages API requires one.
 	defaultMaxTokens = 8192
 
-	// minThinkingTokens is the smallest budget thinking is left on for. Below
-	// it the thinking would take the whole budget and leave no answer.
+	// minThinkingTokens is the smallest answer budget thinking is left on for.
+	// A caller asking for less wants a short answer, not a considered one.
 	minThinkingTokens = 1024
+
+	// thinkingHeadroom is added to the caller's budget whenever thinking is on.
+	//
+	// Callers size MaxOutputTokens for the answer they expect (the itinerary
+	// part asks for 2048 tokens plus 320 a place). Haiku 5.5's adaptive
+	// thinking spends from the same max_tokens, and the API offers no separate
+	// cap: budget_tokens is rejected on this model. Sent as it was, the budget
+	// left too little for the answer: on 2026-12-13 every itinerary stopped at
+	// max_tokens, 5888 tokens spent on about 2,000 tokens of JSON. At effort
+	// "low" those turns thought for about 4,000 tokens; this is twice that.
+	// Tokens are billed as used, so the room costs nothing when it goes unused.
+	thinkingHeadroom = 8192
 
 	// jsonOnlyInstruction stands in for OpenAI's response_format json_object,
 	// which the Messages API has no equivalent of short of a full schema.
@@ -281,6 +294,11 @@ func (c *ChatClient) params(prompt string, cfg *genai.GenerateContentConfig) sdk
 		system += jsonOnlyInstruction
 	}
 
+	thinks := c.thinking != config.AnthropicThinkingDisabled && maxTokens >= minThinkingTokens
+	if thinks {
+		maxTokens += thinkingHeadroom
+	}
+
 	p := sdk.MessageNewParams{
 		Model:     sdk.Model(c.model),
 		MaxTokens: maxTokens,
@@ -292,10 +310,10 @@ func (c *ChatClient) params(prompt string, cfg *genai.GenerateContentConfig) sdk
 	if cfg != nil && len(cfg.StopSequences) > 0 {
 		p.StopSequences = cfg.StopSequences
 	}
-	if c.thinking == config.AnthropicThinkingDisabled || maxTokens < minThinkingTokens {
-		p.Thinking = sdk.ThinkingConfigParamUnion{OfDisabled: &sdk.ThinkingConfigDisabledParam{}}
-	} else {
+	if thinks {
 		p.Thinking = sdk.ThinkingConfigParamUnion{OfAdaptive: &sdk.ThinkingConfigAdaptiveParam{}}
+	} else {
+		p.Thinking = sdk.ThinkingConfigParamUnion{OfDisabled: &sdk.ThinkingConfigDisabledParam{}}
 	}
 	if c.effort != "" {
 		p.OutputConfig = sdk.OutputConfigParam{Effort: sdk.OutputConfigEffort(c.effort)}
