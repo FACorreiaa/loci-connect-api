@@ -3,6 +3,7 @@ package gamification
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -59,5 +60,33 @@ func TestMarkSeenStopsJudgesAchievementsOnce(t *testing.T) {
 	}
 	if ach.calls != 1 {
 		t.Fatalf("a call that marked nothing judged achievements (%d calls)", ach.calls)
+	}
+}
+
+// A history tick that finishes a day with a walked stop on it pays the day,
+// and that award judges achievements; the call does not judge them again.
+func TestMarkSeenStopsOnAMixedDayJudgesAchievementsOnce(t *testing.T) {
+	repo := newFakeRepo()
+	ach := &fakeAchiever{}
+	s := newTestService(repo, nil, nil).WithAchievements(ach)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 2, 1)
+	ctx := context.Background()
+	walked, seen := trip.Days[0].Stops[0].ID, trip.Days[0].Stops[1].ID
+	if _, err := s.MarkStop(ctx, u, trip.ID.String(), walked.String(), StopDone, "UTC", nil); err != nil {
+		t.Fatal(err)
+	}
+	repo.seen[trip.ID] = []SeenStop{{StopID: seen, VisitedAt: noon.AddDate(0, -3, 0)}}
+	ach.calls = 0
+
+	res, err := s.MarkSeenStops(ctx, u, trip.ID.String(), []string{seen.String()}, "UTC")
+	if err != nil || res.DaysFinished != 1 || res.TripFinished {
+		t.Fatalf("result = %+v, %v; want day one finished and the trip open", res, err)
+	}
+	if keys := refKeys(repo.events); !strings.Contains(keys, "tripday:"+trip.Days[0].ID.String()) {
+		t.Fatalf("ledger = %s; want day one paid, a stop on it was walked", keys)
+	}
+	if ach.calls != 1 {
+		t.Fatalf("achievements judged %d times; want once, by the day's award", ach.calls)
 	}
 }

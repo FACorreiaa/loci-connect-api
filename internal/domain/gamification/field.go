@@ -140,6 +140,8 @@ func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stop
 	out.DayFinished = slices.Contains(stamped, di)
 	out.TripFinished = tripNow
 	out.EveryStop = !every && trip.EveryStop()
+	// No explicit evaluate below on this path: achievements are off whenever
+	// points are.
 	if !s.enabled {
 		return out, nil
 	}

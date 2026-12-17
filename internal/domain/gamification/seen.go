@@ -130,12 +130,17 @@ func (s *Service) MarkSeenStops(ctx context.Context, userID uuid.UUID, tripID st
 	out.DaysFinished = len(days)
 	out.TripFinished = tripNow
 	out.EveryStop = !every && trip.EveryStop()
+	var paid int
 	if s.enabled {
-		if _, err := s.payFinished(ctx, userID, trip, days); err != nil {
+		res, err := s.payFinished(ctx, userID, trip, days)
+		if err != nil {
 			return SeenResult{}, err
 		}
+		paid = res.Points
 	}
-	if len(out.Marked) > 0 {
+	// An award that paid has judged achievements already; a tick that paid
+	// nothing may still change what they count.
+	if len(out.Marked) > 0 && paid == 0 {
 		s.evaluate(ctx, userID)
 	}
 	return out, nil

@@ -1172,6 +1172,9 @@ func (d *Dependencies) initHandlers() error {
 	// adapters previously each kept a private map, which died with the process
 	// and was per-replica. "Fix my day"'s hourly forecast uses it too.
 	signalCache := localcontext.NewSignalCacheFromEnv(d.AppCache, d.Logger)
+	// Trip progress (TRIP_PROGRESS_ENABLED), read once for the achievements,
+	// the gamification RPCs and the entitlement flag below.
+	tripProgress := d.Config.Social.TripProgressEnabled
 	if d.DB != nil {
 		d.tripPurger = trip.NewPurger(d.DB.Pool, pglock.New(d.DB.Pool, trip.PurgerLockKey), d.Logger)
 		d.TripHandler = d.TripHandler.WithChecklist(trip.NewChecklistRepository(d.DB.Pool))
@@ -1239,7 +1242,6 @@ func (d *Dependencies) initHandlers() error {
 			WithPlans(d.SubscriptionService)
 		// Achievements are judged after every award and listed through the
 		// gamification service; a private account's are its followers' only.
-		tripProgress := d.Config.Social.TripProgressEnabled
 		d.achievements = achievements.NewService(
 			achievements.NewRepository(d.DB.Pool), achievementNotifier, socialSvc, d.Logger,
 			d.Config.Social.GamificationEnabled && d.Config.Social.AchievementsEnabled,
@@ -1513,7 +1515,7 @@ func (d *Dependencies) initHandlers() error {
 	// with role "admin" (see reviewdomain.Handler.WithAdmins).
 	d.ReviewHandler = reviewdomain.NewHandler(d.ReviewSvc, d.Logger).
 		WithAdmins(append([]string{d.Config.Auth.AdminEmail}, d.Config.Auth.AdminEmails...)...)
-	d.EntitlementHandler = entitlement.NewHandler(d.SubscriptionService, d.ListRepo, d.FavoritesRepo).WithFixMyDay(fixMyDayOn(d.fix, d.tripActions)).WithTripProgress(tripProgressOn(d.Config.Social.TripProgressEnabled, d.GamificationHandler))
+	d.EntitlementHandler = entitlement.NewHandler(d.SubscriptionService, d.ListRepo, d.FavoritesRepo).WithFixMyDay(fixMyDayOn(d.fix, d.tripActions)).WithTripProgress(tripProgressOn(tripProgress, d.GamificationHandler))
 	d.PlaceIntelligenceHandler = placeintel.NewHandler(d.DB.Pool, d.Logger).
 		WithCityResolver(placeCityResolverAdapter{resolver: d.CityResolver}).
 		WithPOIUpserter(placePOIUpserterAdapter{repo: d.POIRepo})
