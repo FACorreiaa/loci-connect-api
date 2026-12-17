@@ -712,7 +712,7 @@ func TestRepositoryMarkAndFinishKeepTheTrip(t *testing.T) {
 		if err := pool.QueryRow(ctx, `INSERT INTO trip_stops (day_id, name, order_index) VALUES ($1, 'Pantheon', 0) RETURNING id`, dayID).Scan(&stopID); err != nil {
 			t.Fatal(err)
 		}
-		return
+		return tripID, dayID, stopID
 	}
 	kept := func(tripID uuid.UUID) bool {
 		t.Helper()

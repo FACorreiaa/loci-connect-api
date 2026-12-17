@@ -31,11 +31,11 @@ func newTestUser(t *testing.T) uuid.UUID {
 	return uid
 }
 
-func usage(t *testing.T, uid uuid.UUID) (edits, replans int, rows int) {
+func usage(t *testing.T, uid uuid.UUID) (edits, replans, rows int) {
 	t.Helper()
 	require.NoError(t, testDB.QueryRow(context.Background(),
 		`SELECT COALESCE(SUM(edits),0), COALESCE(SUM(replans),0), COUNT(*) FROM trip_edit_daily_usage WHERE user_id = $1`, uid).Scan(&edits, &replans, &rows))
-	return
+	return edits, replans, rows
 }
 
 func TestMeterSpendsToTheCapThenRefuses(t *testing.T) {
