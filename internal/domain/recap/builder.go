@@ -402,6 +402,11 @@ func (b *Builder) days(f *TripFacts) *recapv1.RecapCard {
 	} else {
 		card.Headline = fmt.Sprintf("%d of %s walked to the end.", card.DaysCompleted, plural(int(card.DaysTotal), "day", "days"))
 	}
+	card.Visits = int32(f.Visits)
+	if f.FinishedAt != nil {
+		card.FinishedOn = LocalDate(*f.FinishedAt, loc).Format(time.DateOnly)
+		card.EveryStop = f.StopsPlanned > 0 && f.StopsDone == f.StopsPlanned
+	}
 	return &recapv1.RecapCard{Id: CardDays, Card: &recapv1.RecapCard_Days{Days: card}}
 }
 

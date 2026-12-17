@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/achievements"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip/walkvisits"
 )
 
 // Repository is the recaps table plus the reads a recap is built from.
@@ -433,12 +434,13 @@ func (p *pgRepository) LoadTripFacts(ctx context.Context, userID, tripID uuid.UU
 	err := p.pool.QueryRow(ctx, `
 		SELECT t.title, t.city_name, t.city_id, COALESCE(up.timezone, 'UTC'),
 		       COALESCE(NULLIF(u.display_name, ''), u.username::text, ''),
-		       COALESCE(u.avatar_url, u.profile_image_url, '')
+		       COALESCE(u.avatar_url, u.profile_image_url, ''),
+		       t.finished_at
 		FROM trips t
 		JOIN users u ON u.id = t.user_id
 		LEFT JOIN user_progress up ON up.user_id = t.user_id
 		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).
-		Scan(&f.Title, &tripCityName, &tripCityID, &f.Timezone, &f.Owner.DisplayName, &f.Owner.AvatarURL)
+		Scan(&f.Title, &tripCityName, &tripCityID, &f.Timezone, &f.Owner.DisplayName, &f.Owner.AvatarURL, &f.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -572,7 +574,31 @@ func (p *pgRepository) loadDays(ctx context.Context, f *TripFacts) error {
 		f.StopsDone += d.StopsDone
 		f.Days = append(f.Days, d)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+
+	walked, err := p.pool.Query(ctx, `
+		SELECT DISTINCT visited_on FROM trip_stop_marks
+		WHERE trip_id = $1 AND status = 2 AND via = 1 AND visited_on IS NOT NULL`, f.TripID)
+	if err != nil {
+		return fmt.Errorf("recap walked days: %w", err)
+	}
+	defer walked.Close()
+	var dates []time.Time
+	for walked.Next() {
+		var on time.Time
+		if err := walked.Scan(&on); err != nil {
+			return fmt.Errorf("scan recap walked day: %w", err)
+		}
+		dates = append(dates, dateOnly(on))
+	}
+	if err := walked.Err(); err != nil {
+		return err
+	}
+	f.Visits = walkvisits.Count(dates)
+	return nil
 }
 
 func (p *pgRepository) loadPlaces(ctx context.Context, f *TripFacts) error {

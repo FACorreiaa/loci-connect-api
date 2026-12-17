@@ -89,3 +89,14 @@ func TestPublicViewDropsUnknownCards(t *testing.T) {
 	assert.Nil(t, PublicView(nil))
 	assert.Equal(t, AnonymousName, pub.GetOwner().GetDisplayName())
 }
+
+func TestPublicViewKeepsTheDaysStamp(t *testing.T) {
+	card := &recapv1.RecapCard{Id: CardDays, Card: &recapv1.RecapCard_Days{Days: &recapv1.DaysCard{
+		DaysTotal: 1, FinishedOn: "2026-03-03", Visits: 2, EveryStop: true,
+	}}}
+	got := publicCard(card, nil, "").GetDays()
+	require.NotNil(t, got)
+	assert.Equal(t, "2026-03-03", got.GetFinishedOn())
+	assert.Equal(t, int32(2), got.GetVisits())
+	assert.True(t, got.GetEveryStop())
+}

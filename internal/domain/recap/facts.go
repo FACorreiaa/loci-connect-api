@@ -26,6 +26,10 @@ type TripFacts struct {
 	Places []Place
 	// StopsPlanned and StopsDone count the itinerary's stops.
 	StopsPlanned, StopsDone int
+	// FinishedAt is when the traveller said the trip was done; nil until then.
+	FinishedAt *time.Time
+	// Visits is how many separate outings the walked days make.
+	Visits int
 	// LegsKm sums the trip's own legs; zero when it has none.
 	LegsKm float64
 

@@ -141,6 +141,9 @@ func publicCard(c *recapv1.RecapCard, cities map[string]bool, primary string) *r
 			DaysCompleted:    d.GetDaysCompleted(),
 			BusiestDayNumber: d.GetBusiestDayNumber(),
 			Headline:         d.GetHeadline(),
+			FinishedOn:       d.GetFinishedOn(),
+			Visits:           d.GetVisits(),
+			EveryStop:        d.GetEveryStop(),
 		}
 		for _, s := range d.GetDays() {
 			card.Days = append(card.Days, &recapv1.DayStub{
