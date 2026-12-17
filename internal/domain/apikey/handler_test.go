@@ -211,3 +211,44 @@ func TestAServiceFailureIsNotEchoedToTheCaller(t *testing.T) {
 		t.Error("the database error reached the caller")
 	}
 }
+
+func TestThePreviewAnswersMuseWithTheMessage(t *testing.T) {
+	h := newTestHandler(&fakeService{})
+
+	resp, err := h.GetSetupInstructions(authed(t), connect.NewRequest(&apikeyv1.GetSetupInstructionsRequest{
+		ClientKind: MuseSetupKind,
+	}))
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+
+	ins := resp.Msg.GetInstructions()
+	if ins.GetPrompt() != testWriter().Muse().Prompt {
+		t.Errorf("prompt = %q", ins.GetPrompt())
+	}
+	if ins.GetClientKind() != string(ClientOther) {
+		t.Errorf("client kind = %q, want other", ins.GetClientKind())
+	}
+	if ins.GetConfig() != "" || ins.GetSafe() != "" || ins.GetExportLine() != "" {
+		t.Error("the Muse preview carries a config block")
+	}
+	if strings.Contains(ins.GetPrompt(), KeyPrefix) || strings.Contains(ins.GetPrompt(), PlaceholderToken) {
+		t.Error("the Muse message carries a key or the placeholder")
+	}
+}
+
+// Muse is only a setup to show. A key for it is created as "other".
+func TestCreateRefusesMuseAsAKind(t *testing.T) {
+	svc := &fakeService{}
+	h := newTestHandler(svc)
+
+	_, err := h.CreateApiKey(authed(t), connect.NewRequest(&apikeyv1.CreateApiKeyRequest{
+		Name: "Muse", ClientKind: MuseSetupKind,
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+	if svc.createdKind != "" {
+		t.Error("a key was minted with kind muse")
+	}
+}

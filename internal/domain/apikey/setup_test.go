@@ -285,3 +285,55 @@ func TestParseClientKind(t *testing.T) {
 		t.Error("an unrecognised kind was accepted")
 	}
 }
+
+// The Muse message is copied verbatim across every app's "Connect Muse" card;
+// only the name and the URL change. Pinned whole so a reword here is a choice,
+// not a drift.
+func TestTheMuseMessageIsTheSharedTemplate(t *testing.T) {
+	got := testWriter().Muse().Prompt
+	want := `Create a custom connector named Loci. It is a remote MCP server using streamable HTTP at https://api.loci.example/mcp. ` +
+		`It needs the header "Authorization: Bearer <key>". ` +
+		`Ask me for the key through your secure credential prompt, not in this chat. ` +
+		`Then list its tools to check that it works.`
+	if got != want {
+		t.Fatalf("message =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The key goes only into the agent's credential prompt, so the message must
+// carry no key — not a real one, not the placeholder, not even the prefix.
+func TestTheMuseMessageCarriesNoKey(t *testing.T) {
+	setup := testWriter().Muse()
+
+	for _, must := range []string{"Loci", "https://api.loci.example/mcp", "secure credential prompt"} {
+		if !strings.Contains(setup.Prompt, must) {
+			t.Errorf("message lacks %q", must)
+		}
+	}
+	for _, mustNot := range []string{KeyPrefix, "loci_sk_", PlaceholderToken} {
+		if strings.Contains(setup.Prompt, mustNot) {
+			t.Errorf("message contains %q", mustNot)
+		}
+	}
+	// The other fields would be rendered as config blocks by the clients.
+	if setup.Config != "" || setup.Safe != "" || setup.Export != "" {
+		t.Error("the Muse setup carries a config block; it is only a message")
+	}
+	if setup.Kind != ClientOther {
+		t.Errorf("kind = %q; the key for Muse is minted as other", setup.Kind)
+	}
+	if setup.Endpoint != "https://api.loci.example/mcp" {
+		t.Errorf("endpoint = %q", setup.Endpoint)
+	}
+}
+
+// Muse is a setup to show, not a kind to store: adding it to ClientKinds would
+// put a value in api_keys.client_kind that its CHECK constraint rejects.
+func TestMuseIsNotAStoredClientKind(t *testing.T) {
+	if ClientKind(MuseSetupKind).Valid() {
+		t.Fatal("muse is a client kind; that needs a migration (see 0083)")
+	}
+	if _, err := ParseClientKind(MuseSetupKind); err == nil {
+		t.Fatal("ParseClientKind accepts muse, so CreateApiKey would store it")
+	}
+}
