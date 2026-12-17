@@ -869,10 +869,14 @@ type fakeAchiever struct {
 	Achiever
 	calls int
 	tier  achievementv1.AchievementTier
+	trips []uuid.UUID
 }
 
-func (a *fakeAchiever) Evaluate(context.Context, uuid.UUID) ([]*achievementv1.Achievement, error) {
+func (a *fakeAchiever) Evaluate(ctx context.Context, _ uuid.UUID) ([]*achievementv1.Achievement, error) {
 	a.calls++
+	if id, ok := TripFrom(ctx); ok {
+		a.trips = append(a.trips, id)
+	}
 	a.tier++
 	return []*achievementv1.Achievement{{Id: "trailhead", Tier: a.tier}}, nil
 }

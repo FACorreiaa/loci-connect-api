@@ -254,3 +254,30 @@ func TestCountersWithCheckedOffStops(t *testing.T) {
 	assert.Equal(t, places, got[CountPlaces])
 	assert.Equal(t, night, got[CountNightVisits])
 }
+
+func TestGrantStampsAndReadsTheTrip(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	u := newUser(t, pool)
+	trip, _ := tripWithStops(t, pool, u, 1, false)
+
+	_, err := repo.Grant(ctx, u, []Unit{{ID: "trailhead", Tier: 1}, {ID: "round-trip"}}, SourceLive, &trip)
+	require.NoError(t, err)
+	_, err = repo.Grant(ctx, u, []Unit{{ID: "day-walker", Tier: 1}}, SourceLive, nil)
+	require.NoError(t, err)
+
+	got, err := repo.EarnedOnTrip(ctx, u, trip)
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
+
+	run(t, pool, `DELETE FROM trips WHERE id = $1`, trip)
+	got, err = repo.EarnedOnTrip(ctx, u, trip)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	var rows, nulls int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE trip_id IS NULL) FROM user_achievements WHERE user_id = $1`, u).Scan(&rows, &nulls))
+	assert.Equal(t, 3, rows)
+	assert.Equal(t, 3, nulls)
+}

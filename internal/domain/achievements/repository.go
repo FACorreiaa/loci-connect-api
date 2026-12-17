@@ -52,8 +52,11 @@ type Repository interface {
 	// Earned lists what userID holds, and whether their past was evaluated.
 	Earned(ctx context.Context, userID uuid.UUID) ([]Earned, bool, error)
 	// Grant records units and returns those that were new. A backfill grant
-	// also marks the user's past evaluated, even with no units.
-	Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source) ([]Unit, error)
+	// also marks the user's past evaluated, even with no units. tripID, when
+	// set, is the trip that earned them.
+	Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error)
+	// EarnedOnTrip lists what userID earned on tripID, newest first.
+	EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]Earned, error)
 	// MarkSeen marks the user's units of ids seen; no ids marks all.
 	MarkSeen(ctx context.Context, userID uuid.UUID, ids []string) error
 	// Rarity reads the last refreshed holder counts.
@@ -220,7 +223,7 @@ func (r *pgRepository) Earned(ctx context.Context, userID uuid.UUID) ([]Earned, 
 	return out, backfilled, rows.Err()
 }
 
-func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source) ([]Unit, error) {
+func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin grant: %w", err)
@@ -229,8 +232,8 @@ func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit
 	var granted []Unit
 	for _, u := range units {
 		ct, err := tx.Exec(ctx, `
-			INSERT INTO user_achievements (user_id, achievement_id, tier, source) VALUES ($1, $2, $3, $4)
-			ON CONFLICT DO NOTHING`, userID, u.ID, u.Tier, source)
+			INSERT INTO user_achievements (user_id, achievement_id, tier, source, trip_id) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING`, userID, u.ID, u.Tier, source, tripID)
 		if err != nil {
 			return nil, fmt.Errorf("grant achievement: %w", err)
 		}
@@ -249,6 +252,26 @@ func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit
 		return nil, fmt.Errorf("commit grant: %w", err)
 	}
 	return granted, nil
+}
+
+func (r *pgRepository) EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]Earned, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT achievement_id, tier, earned_at, source, seen_at IS NOT NULL
+		FROM user_achievements WHERE user_id = $1 AND trip_id = $2
+		ORDER BY earned_at DESC, achievement_id, tier DESC`, userID, tripID)
+	if err != nil {
+		return nil, fmt.Errorf("list achievements earned on a trip: %w", err)
+	}
+	defer rows.Close()
+	var out []Earned
+	for rows.Next() {
+		var e Earned
+		if err := rows.Scan(&e.ID, &e.Tier, &e.At, &e.Source, &e.Seen); err != nil {
+			return nil, fmt.Errorf("scan achievement: %w", err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func (r *pgRepository) MarkSeen(ctx context.Context, userID uuid.UUID, ids []string) error {

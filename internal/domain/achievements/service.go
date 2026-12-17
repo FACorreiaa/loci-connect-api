@@ -148,7 +148,11 @@ func (s *Service) Evaluate(ctx context.Context, userID uuid.UUID) ([]*achievemen
 	} else if len(due) == 0 {
 		return nil, nil
 	}
-	granted, err := s.repo.Grant(ctx, userID, due, source)
+	var trip *uuid.UUID
+	if id, ok := gamification.TripFrom(ctx); ok && source == SourceLive {
+		trip = &id
+	}
+	granted, err := s.repo.Grant(ctx, userID, due, source, trip)
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +331,38 @@ func (s *Service) RefreshRarity(ctx context.Context) error {
 	now := s.now()
 	_, err := s.repo.RefreshRarity(ctx, now.Add(-rarityWindow), now.Add(-rarityEvery))
 	return err
+}
+
+// maxEarnedOnTrip bounds what one trip lists.
+const maxEarnedOnTrip = 50
+
+// EarnedOnTrip is what userID earned on tripID, newest first: one entry per
+// achievement at its highest tier, walk and explore ones only.
+func (s *Service) EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]*achievementv1.AchievementSummary, error) {
+	if s == nil || !s.enabled {
+		return nil, nil
+	}
+	rows, err := s.repo.EarnedOnTrip(ctx, userID, tripID)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []*achievementv1.AchievementSummary
+	for _, e := range rows {
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		d, ok := ByID(e.ID)
+		if !ok || (d.Category != CatWalk && d.Category != CatExplore) {
+			continue
+		}
+		out = append(out, Summary(e.Unit, e.At))
+		if len(out) == maxEarnedOnTrip {
+			break
+		}
+	}
+	return out, nil
 }
 
 // Summary is u as others see it once earned: a track at that tier.

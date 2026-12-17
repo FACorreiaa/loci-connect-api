@@ -293,3 +293,43 @@ func TestMarkStopJudgesAchievementsWhenNothingPaid(t *testing.T) {
 		t.Fatalf("calls = %d after a skip that finished nothing", ach.calls)
 	}
 }
+
+// An achievement earned by a stop, a day or a trip is stamped with the trip,
+// which the awards carry in the context.
+func TestMarkStopPutsTheTripInContext(t *testing.T) {
+	repo := newFakeRepo()
+	ach := &fakeAchiever{}
+	s := newTestService(repo, nil, nil).WithAchievements(ach)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 2, 1)
+	tid := trip.ID.String()
+	ctx := context.Background()
+	held := func(what string) {
+		t.Helper()
+		if len(ach.trips) == 0 {
+			t.Fatalf("%s: no evaluation saw a trip", what)
+		}
+		for _, id := range ach.trips {
+			if id != trip.ID {
+				t.Fatalf("%s: trip in context = %v, want %v", what, id, trip.ID)
+			}
+		}
+		ach.trips = nil
+	}
+
+	if _, err := s.MarkStop(ctx, u, tid, trip.Days[0].Stops[0].ID.String(), StopDone, "UTC", nil); err != nil {
+		t.Fatal(err)
+	}
+	held("MarkStop")
+
+	if _, err := s.CompleteTripDay(ctx, u, tid, trip.Days[1].ID.String(), 1, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	held("CompleteTripDay")
+
+	repo.trips[trip.ID].state.Days[0].Stops[1].Status = StopSkipped
+	if res, err := s.FinishDayIfDone(ctx, u, trip.ID, trip.Days[0].ID); err != nil || res.Points == 0 {
+		t.Fatalf("FinishDayIfDone = %+v, %v; want it to pay", res, err)
+	}
+	held("FinishDayIfDone")
+}

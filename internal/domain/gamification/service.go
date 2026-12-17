@@ -387,6 +387,7 @@ func (s *Service) CompleteTripDay(ctx context.Context, userID uuid.UUID, tripID,
 	if err1 != nil || err2 != nil {
 		return DayResult{}, ErrNotFound
 	}
+	ctx = WithTrip(ctx, tid)
 	if ValidTimezone(tz) {
 		if err := s.repo.SetTimezone(ctx, userID, tz); err != nil {
 			return DayResult{}, err

@@ -70,6 +70,7 @@ func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stop
 	if err1 != nil || err2 != nil {
 		return StopResult{}, ErrNotFound
 	}
+	ctx = WithTrip(ctx, tid)
 	if ValidTimezone(tz) {
 		if err := s.repo.SetTimezone(ctx, userID, tz); err != nil {
 			return StopResult{}, err
@@ -197,6 +198,7 @@ func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stop
 // skipped and at least one is done. It is stamped with points off too, and
 // pays once when points are on. Zero when the day is not finished.
 func (s *Service) FinishDayIfDone(ctx context.Context, userID, tripID, dayID uuid.UUID) (DayResult, error) {
+	ctx = WithTrip(ctx, tripID)
 	trip, err := s.repo.Trip(ctx, userID, tripID)
 	if err != nil {
 		return DayResult{}, err

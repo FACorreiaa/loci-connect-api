@@ -23,6 +23,9 @@ type Achiever interface {
 	// BackfillBatch evaluates up to limit users whose past was never
 	// evaluated, silently.
 	BackfillBatch(ctx context.Context, limit int) (int, error)
+	// EarnedOnTrip lists what a user earned on one trip, one entry per
+	// achievement at its highest tier, walk and explore ones only, newest first.
+	EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]*achievementv1.AchievementSummary, error)
 	// RefreshRarity recounts holders when the last count is stale.
 	RefreshRarity(ctx context.Context) error
 }
@@ -52,6 +55,20 @@ func (s *Service) evaluate(ctx context.Context, userID uuid.UUID) []*achievement
 }
 
 type unlocksKey struct{}
+
+type tripKey struct{}
+
+// WithTrip says ctx's awards are made on tripID, so an achievement they
+// unlock remembers the trip.
+func WithTrip(ctx context.Context, tripID uuid.UUID) context.Context {
+	return context.WithValue(ctx, tripKey{}, tripID)
+}
+
+// TripFrom is the trip WithTrip set, if any.
+func TripFrom(ctx context.Context) (uuid.UUID, bool) {
+	id, ok := ctx.Value(tripKey{}).(uuid.UUID)
+	return id, ok && id != uuid.Nil
+}
 
 // unlocks gathers what one request unlocked. A request can award several
 // times (a stop, its day, the trip), and some awards are made by other

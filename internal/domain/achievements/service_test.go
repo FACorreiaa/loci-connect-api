@@ -23,6 +23,8 @@ type fakeRepo struct {
 	slots      map[string]bool
 	rarity     Rarity
 	tz         string
+	trips      []*uuid.UUID
+	onTrip     []Earned
 }
 
 func newFakeRepo() *fakeRepo {
@@ -55,9 +57,10 @@ func (r *fakeRepo) Earned(_ context.Context, id uuid.UUID) ([]Earned, bool, erro
 	return out, r.backfilled[id], nil
 }
 
-func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source Source) ([]Unit, error) {
+func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.trips = append(r.trips, tripID)
 	if r.earned[id] == nil {
 		r.earned[id] = map[Unit]Earned{}
 	}
@@ -73,6 +76,10 @@ func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source S
 		r.backfilled[id] = true
 	}
 	return out, nil
+}
+
+func (r *fakeRepo) EarnedOnTrip(context.Context, uuid.UUID, uuid.UUID) ([]Earned, error) {
+	return r.onTrip, nil
 }
 
 func (r *fakeRepo) MarkSeen(_ context.Context, id uuid.UUID, ids []string) error {
@@ -519,5 +526,64 @@ func TestShowcaseIsNewestThenRarest(t *testing.T) {
 	}
 	if top[0].GetDescription() == "" || top[0].GetTitle() != "Cartographer" {
 		t.Errorf("summary = %+v", top[0])
+	}
+}
+
+func TestEvaluateStampsTheTrip(t *testing.T) {
+	trip := uuid.New()
+	ctx := gamification.WithTrip(context.Background(), trip)
+
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil)
+	u := repo.user(map[Counter]int64{CountStops: 25})
+	if _, err := s.Evaluate(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.trips) != 1 || repo.trips[0] == nil || *repo.trips[0] != trip {
+		t.Fatalf("live grant stamped %v, want %v", repo.trips, trip)
+	}
+
+	repo = newFakeRepo()
+	s = newTestService(repo, nil, nil)
+	u = repo.user(map[Counter]int64{CountStops: 25})
+	if _, err := s.Evaluate(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.trips) != 1 || repo.trips[0] != nil {
+		t.Fatalf("a grant with no trip stamped %v", repo.trips)
+	}
+
+	repo = newFakeRepo()
+	s = newTestService(repo, nil, nil)
+	u = repo.user(map[Counter]int64{CountStops: 25})
+	repo.backfilled[u] = false
+	if _, err := s.Evaluate(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.trips) != 1 || repo.trips[0] != nil {
+		t.Fatalf("a backfill grant stamped %v", repo.trips)
+	}
+}
+
+func TestEarnedOnTrip(t *testing.T) {
+	repo := newFakeRepo()
+	repo.onTrip = []Earned{
+		{Unit: Unit{ID: "trailhead", Tier: 2}, At: noon},
+		{Unit: Unit{ID: "trailhead", Tier: 1}, At: noon},
+		{Unit: Unit{ID: "kindred"}, At: noon},
+		{Unit: Unit{ID: "round-trip"}, At: noon},
+	}
+	s := newTestService(repo, nil, nil)
+	got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New())
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %v, %v; want two", got, err)
+	}
+	if got[0].GetId() != "trailhead" || got[0].GetTier() != achievementv1.AchievementTier_ACHIEVEMENT_TIER_SILVER || got[1].GetId() != "round-trip" {
+		t.Fatalf("got %v", got)
+	}
+
+	s.enabled = false
+	if got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New()); err != nil || got != nil {
+		t.Fatalf("disabled returned %v, %v", got, err)
 	}
 }
