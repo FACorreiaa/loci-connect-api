@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,11 +24,18 @@ const neighborhoodLookup = 2 * time.Second
 
 // StopResult is what marking a stop did.
 type StopResult struct {
-	Status       StopStatus
-	Points       int
+	Status StopStatus
+	Points int
+	// DayFinished and TripFinished report that this call stamped the stop's
+	// day, or the trip, finished: once, with points off too, and whatever was
+	// paid.
 	DayFinished  bool
 	TripFinished bool
-	WeekScore    int64
+	// EveryStop reports that this call made every stop of the trip done,
+	// the trip being finished: once per time it becomes true, so a reopened
+	// stop ticked again reports it again.
+	EveryStop bool
+	WeekScore int64
 	// VisitRecorded reports whether the traveller's history holds the visit
 	// to the stop's place, so the client need not record it as well.
 	VisitRecorded bool
@@ -36,7 +44,8 @@ type StopResult struct {
 // MarkStop marks a stop of the caller's own trip done, skipped or open. A
 // done stop pays once, ever; reopening it keeps what it paid. A day is
 // finished when every stop is done or skipped and at least one is done, and
-// finishing the last day finishes the trip.
+// finishing the last day finishes the trip. Finishing is history, not
+// points: the stamps are written with points off too.
 //
 // A done stop is also a visit to its place, recorded in the traveller's
 // history whether or not points are on (see logVisit); fix, when the device
@@ -45,6 +54,14 @@ type StopResult struct {
 // skipping the stop takes that visit back. The visit earns nothing of its
 // own.
 func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix) (StopResult, error) {
+	return s.MarkStopAt(ctx, userID, tripID, stopID, status, tz, fix, nil)
+}
+
+// MarkStopAt is MarkStop for a stop walked earlier: markedAt, when the device
+// sent one, is when the stop was ticked on the device, and dates the walk
+// (walkTime) unless a fix at the stop dates it better. A done stop records the
+// local day it was walked on; a walk already recorded keeps its day.
+func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix, markedAt *time.Time) (StopResult, error) {
 	if status != StopOpen && status != StopDone && status != StopSkipped {
 		return StopResult{}, fmt.Errorf("%w: unknown stop status %d", ErrInvalid, status)
 	}
@@ -53,6 +70,7 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	if err1 != nil || err2 != nil {
 		return StopResult{}, ErrNotFound
 	}
+	ctx = WithTrip(ctx, tid)
 	if ValidTimezone(tz) {
 		if err := s.repo.SetTimezone(ctx, userID, tz); err != nil {
 			return StopResult{}, err
@@ -62,6 +80,7 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	if err != nil {
 		return StopResult{}, err
 	}
+	every := trip.EveryStop()
 	di, si := -1, -1
 	for d := range trip.Days {
 		for i := range trip.Days[d].Stops {
@@ -73,13 +92,8 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	if di < 0 {
 		return StopResult{}, ErrNotFound
 	}
-	if err := s.repo.SetMark(ctx, tid, sid, status); err != nil {
-		return StopResult{}, err
-	}
 	day := &trip.Days[di]
 	stop := &day.Stops[si]
-	stop.Status = status
-	out := StopResult{Status: status}
 
 	// The stop's place, read once for the visit and for the neighborhood.
 	var (
@@ -94,9 +108,40 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 			place, placeOK = p, true
 		}
 	}
+	lat, lon, located := stop.position(place)
+	at := walkTime(fix, markedAt, s.now(), lat, lon, located)
+	var visitedOn *time.Time
+	if status == StopDone {
+		d := LocalDate(at, s.timezone(ctx, userID))
+		visitedOn = &d
+	}
+	if err := s.repo.SetMark(ctx, tid, sid, status, visitedOn); err != nil {
+		return StopResult{}, err
+	}
+	stop.Status = status
+	if status == StopDone {
+		stop.Via = ViaWalked
+	}
+	out := StopResult{Status: status}
+
 	// Before the kill switch, because history is not points, and before the
 	// award, so the achievements judged after it see the place.
-	out.VisitRecorded = s.logVisit(ctx, userID, trip, day, stop, status, place, fix)
+	out.VisitRecorded = s.logVisit(ctx, userID, trip, day, stop, status, place, fix, at)
+	// Finishing is history too: the stamps, and the signals that say this
+	// call wrote them, do not wait for points.
+	force := -1
+	if day.Finished() {
+		force = di
+	}
+	stamped, tripNow, err := s.stampFinished(ctx, trip, force)
+	if err != nil {
+		return StopResult{}, err
+	}
+	out.DayFinished = slices.Contains(stamped, di)
+	out.TripFinished = tripNow
+	out.EveryStop = !every && trip.EveryStop()
+	// No explicit evaluate below on this path: achievements are off whenever
+	// points are.
 	if !s.enabled {
 		return out, nil
 	}
@@ -119,14 +164,19 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 		}
 	}
 
-	if day.Finished() {
-		res, err := s.finishDay(ctx, userID, trip, di)
+	// The day pays while it is finished, stamped by this call or earlier (a
+	// leftover walked, or a day stamped while points were off); the award is
+	// keyed, so it pays once.
+	pay := stamped
+	if day.Finished() && !slices.Contains(pay, di) {
+		pay = append(pay, di)
+	}
+	if len(pay) > 0 {
+		res, err := s.payFinished(ctx, userID, trip, pay)
 		if err != nil {
 			return StopResult{}, err
 		}
 		out.Points += res.Points
-		out.DayFinished = res.Points > 0
-		out.TripFinished = res.TripCompleted
 	}
 
 	week, err := s.weekScore(ctx, userID)
@@ -134,18 +184,23 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 		return StopResult{}, err
 	}
 	out.WeekScore = week
+
+	// A tick that paid nothing can still change what achievements count (a
+	// stop walked again, a trip finished from leftovers); an award judges
+	// them itself, so only a mark that paid nothing asks here.
+	if out.Points == 0 && (status == StopDone || out.TripFinished) {
+		s.evaluate(ctx, userID)
+	}
 	return out, nil
 }
 
 // FinishDayIfDone runs the day-finished check MarkStop runs, without
 // marking anything: for a stop marked another way (a "Fix my day" skip,
 // written with the trip). A day is finished when every stop is done or
-// skipped and at least one is done; it pays once. Zero when points are off
-// or the day is not finished.
+// skipped and at least one is done. It is stamped with points off too, and
+// pays once when points are on. Zero when the day is not finished.
 func (s *Service) FinishDayIfDone(ctx context.Context, userID, tripID, dayID uuid.UUID) (DayResult, error) {
-	if !s.enabled {
-		return DayResult{}, nil
-	}
+	ctx = WithTrip(ctx, tripID)
 	trip, err := s.repo.Trip(ctx, userID, tripID)
 	if err != nil {
 		return DayResult{}, err

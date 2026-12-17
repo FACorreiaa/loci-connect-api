@@ -220,6 +220,10 @@ func tripToProto(t *Trip) *tripv1.TripDraft {
 	if t.SavedAt != nil {
 		p.SavedAt = timestamppb.New(*t.SavedAt)
 	}
+	if t.FinishedAt != nil {
+		p.FinishedAt = timestamppb.New(*t.FinishedAt)
+	}
+	p.WalkVisits = t.WalkVisits
 	for _, s := range t.Stays {
 		p.Stays = append(p.Stays, stayToProto(s))
 	}
@@ -524,6 +528,7 @@ func StopToProto(s TripStop) *tripv1.TripStop {
 		Notes:           s.Notes,
 		UserNote:        s.UserNote,
 		Locked:          s.Locked,
+		FromHistory:     s.FromHistory,
 		StartMinute:     s.StartMinute,
 		DurationMinutes: s.DurationMinutes,
 		BookingUrl:      s.BookingURL,

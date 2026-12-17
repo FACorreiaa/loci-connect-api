@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 
@@ -367,10 +368,13 @@ func (s *Service) timezone(ctx context.Context, userID uuid.UUID) string {
 	return t.Timezone
 }
 
-// DayResult is what completing a trip day did.
+// DayResult is what completing a trip day did. The finish signals say what
+// this call stamped, not what it paid: they hold with points off, and on a
+// day or trip finished only from history, which pays nothing.
 type DayResult struct {
 	Result
-	TripCompleted bool
+	DayFinished   bool // this call stamped the day finished
+	TripCompleted bool // this call stamped the trip finished
 }
 
 // CompleteTripDay records a walked day of the caller's own trip and scores
@@ -383,6 +387,7 @@ func (s *Service) CompleteTripDay(ctx context.Context, userID uuid.UUID, tripID,
 	if err1 != nil || err2 != nil {
 		return DayResult{}, ErrNotFound
 	}
+	ctx = WithTrip(ctx, tid)
 	if ValidTimezone(tz) {
 		if err := s.repo.SetTimezone(ctx, userID, tz); err != nil {
 			return DayResult{}, err
@@ -408,40 +413,104 @@ func (s *Service) CompleteTripDay(ctx context.Context, userID uuid.UUID, tripID,
 	return s.finishDay(ctx, userID, trip, di)
 }
 
-// finishDay stamps day di finished and awards it, and the trip when that was
-// its last unfinished day. Both awards are keyed, so finishing twice pays once.
+// finishDay stamps day di finished, whatever its marks say, with any other
+// day the marks finish and the trip when that was the last, and pays day di
+// and every day stamped. The awards are keyed, so finishing twice pays once.
 func (s *Service) finishDay(ctx context.Context, userID uuid.UUID, trip *TripState, di int) (DayResult, error) {
-	day := &trip.Days[di]
-	if _, err := s.repo.CompleteDay(ctx, day.ID); err != nil {
-		return DayResult{}, err
-	}
-	if day.CompletedAt == nil {
-		now := s.now()
-		day.CompletedAt = &now
-	}
-	cityID, _ := trip.City(*day)
-	res, err := s.Award(ctx, Award{
-		UserID: userID, Kind: KindTripDayCompleted, RefKey: "tripday:" + day.ID.String(),
-		Label: fmt.Sprintf("Finished %s, day %d", trip.Title, day.Number), CityID: cityID,
-	})
+	days, tripNow, err := s.stampFinished(ctx, trip, di)
 	if err != nil {
 		return DayResult{}, err
 	}
-	out := DayResult{Result: res}
-	if trip.Done() {
-		out.TripCompleted = true
-		done, err := s.Award(ctx, Award{
+	out := DayResult{DayFinished: slices.Contains(days, di), TripCompleted: tripNow}
+	if !slices.Contains(days, di) {
+		days = append(days, di)
+	}
+	res, err := s.payFinished(ctx, userID, trip, days)
+	if err != nil {
+		return DayResult{}, err
+	}
+	out.Result = res
+	// A finish that paid nothing (finished only from history) has no award to
+	// judge achievements, yet it may have earned one; the trip is in ctx.
+	// Achievements are off whenever points are.
+	if s.enabled && res.Points == 0 && (out.DayFinished || out.TripCompleted) {
+		out.Unlocked = append(out.Unlocked, s.evaluate(ctx, userID)...)
+	}
+	return out, nil
+}
+
+// stampFinished stamps what the marks have finished, and reports what this
+// call stamped: day force whatever its marks say (the caller has decided it
+// is finished; -1 for none), every other day the marks finish that carries no
+// stamp (an edit removed its last open stop), then the trip once every day
+// with stops is stamped. It is not behind the kill switch: finishing is
+// history, not points.
+func (s *Service) stampFinished(ctx context.Context, trip *TripState, force int) (days []int, tripNow bool, err error) {
+	now := s.now()
+	for i := range trip.Days {
+		d := &trip.Days[i]
+		if i != force && (d.CompletedAt != nil || !d.Finished()) {
+			continue
+		}
+		stamped, err := s.repo.CompleteDay(ctx, d.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if d.CompletedAt == nil {
+			d.CompletedAt = &now
+		}
+		if stamped {
+			days = append(days, i)
+		}
+	}
+	if trip.FinishedAt == nil && trip.Done() {
+		if tripNow, err = s.repo.FinishTrip(ctx, trip.ID, now); err != nil {
+			return nil, false, err
+		}
+		trip.FinishedAt = &now
+	}
+	return days, tripNow, nil
+}
+
+// payFinished awards each of days that something on it was walked, then the
+// trip once it is finished and was walked: a day or trip ticked only from
+// history pays nothing. The awards are keyed, so a day already paid pays
+// nothing again, and they do nothing with points off. Totals are those of
+// the last award that paid.
+func (s *Service) payFinished(ctx context.Context, userID uuid.UUID, trip *TripState, days []int) (Result, error) {
+	var out Result
+	add := func(a Award) error {
+		res, err := s.Award(ctx, a)
+		if err != nil {
+			return err
+		}
+		out.Points += res.Points
+		if res.Points > 0 {
+			out.Totals = res.Totals
+		}
+		out.Unlocked = append(out.Unlocked, res.Unlocked...)
+		return nil
+	}
+	for _, di := range days {
+		day := trip.Days[di]
+		if day.HistoryOnly() {
+			continue
+		}
+		cityID, _ := trip.City(day)
+		if err := add(Award{
+			UserID: userID, Kind: KindTripDayCompleted, RefKey: "tripday:" + day.ID.String(),
+			Label: fmt.Sprintf("Finished %s, day %d", trip.Title, day.Number), CityID: cityID,
+		}); err != nil {
+			return Result{}, err
+		}
+	}
+	if trip.Done() && trip.Walked() {
+		if err := add(Award{
 			UserID: userID, Kind: KindTripCompleted, RefKey: "trip:" + trip.ID.String(),
 			Label: "Finished " + trip.Title, CityID: trip.CityID,
-		})
-		if err != nil {
-			return DayResult{}, err
+		}); err != nil {
+			return Result{}, err
 		}
-		out.Points += done.Points
-		if done.Points > 0 {
-			out.Totals = done.Totals
-		}
-		out.Unlocked = append(out.Unlocked, done.Unlocked...)
 	}
 	return out, nil
 }

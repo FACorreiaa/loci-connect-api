@@ -11,6 +11,8 @@ import (
 
 	achievementv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/achievement"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/gamification"
 )
@@ -23,6 +25,13 @@ type fakeRepo struct {
 	slots      map[string]bool
 	rarity     Rarity
 	tz         string
+	trips      []*uuid.UUID
+	onTrip     []Earned
+	// stamped is the trip each granted unit was stamped with; tripEarns is
+	// what TripEarns answers, per trip.
+	stamped   map[Unit]*uuid.UUID
+	tripEarns map[uuid.UUID]map[Counter]bool
+	earnsAsks int
 }
 
 func newFakeRepo() *fakeRepo {
@@ -55,9 +64,10 @@ func (r *fakeRepo) Earned(_ context.Context, id uuid.UUID) ([]Earned, bool, erro
 	return out, r.backfilled[id], nil
 }
 
-func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source Source) ([]Unit, error) {
+func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.trips = append(r.trips, tripID)
 	if r.earned[id] == nil {
 		r.earned[id] = map[Unit]Earned{}
 	}
@@ -67,12 +77,27 @@ func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source S
 			continue
 		}
 		r.earned[id][u] = Earned{Unit: u, At: time.Now(), Source: source}
+		if r.stamped == nil {
+			r.stamped = map[Unit]*uuid.UUID{}
+		}
+		r.stamped[u] = tripID
 		out = append(out, u)
 	}
 	if source == SourceBackfill {
 		r.backfilled[id] = true
 	}
 	return out, nil
+}
+
+func (r *fakeRepo) TripEarns(_ context.Context, _, tripID uuid.UUID) (map[Counter]bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.earnsAsks++
+	return r.tripEarns[tripID], nil
+}
+
+func (r *fakeRepo) EarnedOnTrip(context.Context, uuid.UUID, uuid.UUID) ([]Earned, error) {
+	return r.onTrip, nil
 }
 
 func (r *fakeRepo) MarkSeen(_ context.Context, id uuid.UUID, ids []string) error {
@@ -181,11 +206,11 @@ func TestCatalogueInvariants(t *testing.T) {
 			t.Errorf("%s: only tracks format their blurb", d.ID)
 		}
 	}
-	if counts[KindTrack] != 15 || counts[KindMoment] != 15 || counts[KindSecret] != 4 {
-		t.Errorf("catalogue = %v, want 15 tracks, 15 moments, 4 secrets", counts)
+	if counts[KindTrack] != 16 || counts[KindMoment] != 16 || counts[KindSecret] != 5 {
+		t.Errorf("catalogue = %v, want 16 tracks, 16 moments, 5 secrets", counts)
 	}
-	if TotalUnits() != 79 {
-		t.Errorf("total = %d, want 79", TotalUnits())
+	if TotalUnits() != 85 {
+		t.Errorf("total = %d, want 85", TotalUnits())
 	}
 	// Every counter a definition names is counted somewhere.
 	counted := map[Counter]bool{CountNightVisits: true}
@@ -223,7 +248,7 @@ func TestDueGrantsEveryTierReachedOnce(t *testing.T) {
 	counts := map[Counter]int64{CountCities: 16, CountRankings: 9}
 	held := map[Unit]Earned{{ID: "cartographer", Tier: TierBronze}: {}}
 	got := map[Unit]bool{}
-	for _, u := range Due(counts, held) {
+	for _, u := range Due(Catalogue, counts, held) {
 		got[u] = true
 	}
 	want := []Unit{{ID: "cartographer", Tier: TierSilver}, {ID: "first-pin"}}
@@ -345,7 +370,7 @@ func TestListShowsProgressAndHidesSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.GetAchievements()) != len(Catalogue) || list.GetTotal() != 79 {
+	if len(list.GetAchievements()) != len(Catalogue)-3 || list.GetTotal() != 79 {
 		t.Fatalf("listed %d of %d", len(list.GetAchievements()), list.GetTotal())
 	}
 	byID := map[string]*achievementv1.Achievement{}
@@ -520,4 +545,174 @@ func TestShowcaseIsNewestThenRarest(t *testing.T) {
 	if top[0].GetDescription() == "" || top[0].GetTitle() != "Cartographer" {
 		t.Errorf("summary = %+v", top[0])
 	}
+}
+
+func TestEvaluateStampsTheTrip(t *testing.T) {
+	trip := uuid.New()
+	ctx := gamification.WithTrip(context.Background(), trip)
+
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil)
+	u := repo.user(map[Counter]int64{CountStops: 25})
+	if _, err := s.Evaluate(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.trips) != 1 || repo.trips[0] == nil || *repo.trips[0] != trip {
+		t.Fatalf("live grant stamped %v, want %v", repo.trips, trip)
+	}
+
+	repo = newFakeRepo()
+	s = newTestService(repo, nil, nil)
+	u = repo.user(map[Counter]int64{CountStops: 25})
+	if _, err := s.Evaluate(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.trips) != 1 || repo.trips[0] != nil {
+		t.Fatalf("a grant with no trip stamped %v", repo.trips)
+	}
+
+	repo = newFakeRepo()
+	s = newTestService(repo, nil, nil)
+	u = repo.user(map[Counter]int64{CountStops: 25})
+	repo.backfilled[u] = false
+	if _, err := s.Evaluate(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.trips) != 1 || repo.trips[0] != nil {
+		t.Fatalf("a backfill grant stamped %v", repo.trips)
+	}
+}
+
+// A trip achievement is stamped with the context's trip only when that trip
+// itself earned it; any other achievement keeps the context's trip. The trip
+// is asked once, and only when a trip achievement is due.
+func TestEvaluateStampsATripAchievementOnlyOnItsOwnTrip(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil).WithTripProgress(true)
+	repo.tripEarns = map[uuid.UUID]map[Counter]bool{a: {CountComebackTrips: true, CountSlowTrips: true}}
+	counts := map[Counter]int64{CountComebackTrips: 1, CountSlowTrips: 1, CountCompleteTrips: 1, CountTrips: 1}
+
+	u := repo.user(counts)
+	_, err := s.Evaluate(gamification.WithTrip(context.Background(), b), u)
+	require.NoError(t, err)
+	assert.Nil(t, repo.stamped[Unit{ID: "unfinished-business"}], "earned elsewhere")
+	assert.Nil(t, repo.stamped[Unit{ID: "slow-burn"}], "earned elsewhere")
+	assert.Nil(t, repo.stamped[Unit{ID: "completionist", Tier: TierBronze}], "earned elsewhere")
+	require.NotNil(t, repo.stamped[Unit{ID: "round-trip"}])
+	assert.Equal(t, b, *repo.stamped[Unit{ID: "round-trip"}], "any other achievement keeps the trip")
+	assert.Equal(t, 1, repo.earnsAsks)
+
+	v := repo.user(counts)
+	_, err = s.Evaluate(gamification.WithTrip(context.Background(), a), v)
+	require.NoError(t, err)
+	for _, id := range []string{"unfinished-business", "slow-burn"} {
+		require.NotNil(t, repo.stamped[Unit{ID: id}], id)
+		assert.Equal(t, a, *repo.stamped[Unit{ID: id}], id)
+	}
+	assert.Nil(t, repo.stamped[Unit{ID: "completionist", Tier: TierBronze}], "trip A is not complete")
+
+	repo.earnsAsks = 0
+	w := repo.user(map[Counter]int64{CountTrips: 1})
+	_, err = s.Evaluate(gamification.WithTrip(context.Background(), a), w)
+	require.NoError(t, err)
+	assert.Zero(t, repo.earnsAsks, "no trip achievement due, no question")
+}
+
+func TestEarnedOnTrip(t *testing.T) {
+	repo := newFakeRepo()
+	repo.onTrip = []Earned{
+		{Unit: Unit{ID: "trailhead", Tier: 2}, At: noon},
+		{Unit: Unit{ID: "trailhead", Tier: 1}, At: noon},
+		{Unit: Unit{ID: "kindred"}, At: noon},
+		{Unit: Unit{ID: "round-trip"}, At: noon},
+	}
+	s := newTestService(repo, nil, nil)
+	got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New())
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %v, %v; want two", got, err)
+	}
+	if got[0].GetId() != "trailhead" || got[0].GetTier() != achievementv1.AchievementTier_ACHIEVEMENT_TIER_SILVER || got[1].GetId() != "round-trip" {
+		t.Fatalf("got %v", got)
+	}
+
+	s.enabled = false
+	if got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New()); err != nil || got != nil {
+		t.Fatalf("disabled returned %v, %v", got, err)
+	}
+}
+
+var tripProgressIDs = []string{"unfinished-business", "completionist", "slow-burn"}
+
+// The three trip achievements are neither granted, listed nor counted while
+// trip progress is off, even for rows the migration backfilled.
+func TestTripAchievementsAreHiddenWhileOff(t *testing.T) {
+	repo := newFakeRepo()
+	s := newTestService(repo, &pushes{}, nil)
+	ctx := context.Background()
+	u := repo.user(map[Counter]int64{CountComebackTrips: 1, CountCompleteTrips: 3, CountSlowTrips: 1})
+	repo.earned[u] = map[Unit]Earned{
+		{ID: "completionist", Tier: TierBronze}: {Unit: Unit{ID: "completionist", Tier: TierBronze}, At: noon, Source: SourceBackfill},
+		{ID: "slow-burn"}:                       {Unit: Unit{ID: "slow-burn"}, At: noon, Source: SourceBackfill},
+	}
+
+	got, err := s.Evaluate(ctx, u)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Len(t, repo.earned[u], 2, "off, evaluate granted a trip achievement")
+
+	list, err := s.List(ctx, u, u)
+	require.NoError(t, err)
+	assert.Equal(t, int32(79), list.GetTotal())
+	for _, a := range list.GetAchievements() {
+		assert.NotContains(t, tripProgressIDs, a.GetId())
+	}
+	assert.Zero(t, list.GetEarnedCount())
+	assert.Zero(t, list.GetUnseenBackfillCount())
+
+	top, earned, err := s.Showcase(ctx, u, 6)
+	require.NoError(t, err)
+	assert.Empty(t, top)
+	assert.Zero(t, earned)
+
+	require.NoError(t, s.MarkSeen(ctx, u, nil))
+	for unit, e := range repo.earned[u] {
+		assert.False(t, e.Seen, "%v marked seen while hidden", unit)
+	}
+
+	s.WithTripProgress(true)
+	got, err = s.Evaluate(ctx, u)
+	require.NoError(t, err)
+	tiers := map[string]achievementv1.AchievementTier{}
+	for _, a := range got {
+		tiers[a.GetId()] = a.GetTier()
+	}
+	assert.Equal(t, map[string]achievementv1.AchievementTier{
+		"unfinished-business": achievementv1.AchievementTier_ACHIEVEMENT_TIER_UNSPECIFIED,
+		"completionist":       achievementv1.AchievementTier_ACHIEVEMENT_TIER_SILVER,
+	}, tiers)
+
+	list, err = s.List(ctx, u, u)
+	require.NoError(t, err)
+	assert.Equal(t, int32(85), list.GetTotal())
+	assert.Len(t, list.GetAchievements(), len(Catalogue))
+	assert.Equal(t, int32(2), list.GetUnseenBackfillCount())
+}
+
+// EarnedOnTrip lists nothing the switch hides.
+func TestEarnedOnTripHidesTripAchievementsWhileOff(t *testing.T) {
+	repo := newFakeRepo()
+	repo.onTrip = []Earned{
+		{Unit: Unit{ID: "completionist", Tier: TierBronze}, At: noon},
+		{Unit: Unit{ID: "round-trip"}, At: noon},
+	}
+	s := newTestService(repo, nil, nil)
+	got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "round-trip", got[0].GetId())
+
+	got, err = s.WithTripProgress(true).EarnedOnTrip(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
 }

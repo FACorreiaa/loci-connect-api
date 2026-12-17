@@ -52,8 +52,16 @@ type Repository interface {
 	// Earned lists what userID holds, and whether their past was evaluated.
 	Earned(ctx context.Context, userID uuid.UUID) ([]Earned, bool, error)
 	// Grant records units and returns those that were new. A backfill grant
-	// also marks the user's past evaluated, even with no units.
-	Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source) ([]Unit, error)
+	// also marks the user's past evaluated, even with no units. tripID, when
+	// set, is the trip that earned them.
+	Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error)
+	// TripEarns reports, for each trip achievement's counter, whether
+	// userID's tripID meets that achievement's rule by itself: the same rule
+	// the counter counts trips by. A trip not theirs, deleted or unfinished
+	// meets none.
+	TripEarns(ctx context.Context, userID, tripID uuid.UUID) (map[Counter]bool, error)
+	// EarnedOnTrip lists what userID earned on tripID, newest first.
+	EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]Earned, error)
 	// MarkSeen marks the user's units of ids seen; no ids marks all.
 	MarkSeen(ctx context.Context, userID uuid.UUID, ids []string) error
 	// Rarity reads the last refreshed holder counts.
@@ -78,6 +86,35 @@ type pgRepository struct {
 func NewRepository(db *pgxpool.Pool) Repository {
 	return &pgRepository{db: db}
 }
+
+// finishedTripSQL is the user's finished trips; visitsOfTripSQL is trip t's
+// walk visits, the rule of walkvisits.Count (gap of 5 days).
+const finishedTripSQL = `FROM trips t WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.finished_at IS NOT NULL`
+
+const visitsOfTripSQL = `(SELECT COUNT(*) FROM (
+	SELECT o.visited_on, lag(o.visited_on) OVER (ORDER BY o.visited_on) AS prev
+	FROM (SELECT DISTINCT m.visited_on FROM trip_stop_marks m
+	      WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1 AND m.visited_on IS NOT NULL) o) g
+	WHERE g.prev IS NULL OR g.visited_on - g.prev >= 5)`
+
+// The trip achievements' rules for one finished trip t, shared by their
+// counters and by TripEarns so that a trip is credited by the rule it is
+// counted by.
+var (
+	// Walked over two or more visits.
+	comebackTripSQL = visitsOfTripSQL + ` >= 2`
+	// Five or more stops, every one seen and five walked.
+	completeTripSQL = `(SELECT COUNT(*) FROM trip_stops s JOIN trip_days d ON d.id = s.day_id WHERE d.trip_id = t.id) >= 5
+		  AND NOT EXISTS (
+		      SELECT 1 FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
+		      WHERE d.trip_id = t.id
+		        AND NOT EXISTS (SELECT 1 FROM trip_stop_marks m WHERE m.stop_id = s.id AND m.status = 2))
+		  AND (SELECT COUNT(*) FROM trip_stop_marks m WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 5`
+	// Stamped 90 days or more after its first walk.
+	slowTripSQL = `(t.finished_at AT TIME ZONE 'UTC')::date
+		      - (SELECT MIN(m.visited_on) FROM trip_stop_marks m
+		         WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 90`
+)
 
 // counterSQL counts each counter over the user's own rows; $1 is the user and
 // $2 the Keeper city score. Every query is a scalar so they run as one
@@ -130,7 +167,7 @@ var counterSQL = []struct {
 	{CountFriends, `SELECT COUNT(*) FROM follows a
 		JOIN follows b ON b.follower_id = a.followee_id AND b.followee_id = a.follower_id
 		WHERE a.follower_id = $1`},
-	// A finished day ('tripday:<id>') of six or more stops, every one done.
+	// A finished day ('tripday:<id>') of six or more stops, every one walked.
 	{CountFullDays, `SELECT COUNT(*) FROM points_events pe
 		JOIN trip_days d ON d.id::text = substr(pe.ref_key, 9)
 		WHERE pe.user_id = $1 AND pe.kind = 7
@@ -138,13 +175,16 @@ var counterSQL = []struct {
 		  AND NOT EXISTS (
 		      SELECT 1 FROM trip_stops s
 		      WHERE s.day_id = d.id
-		        AND NOT EXISTS (SELECT 1 FROM trip_stop_marks m WHERE m.stop_id = s.id AND m.status = 2))`},
+		        AND NOT EXISTS (SELECT 1 FROM trip_stop_marks m WHERE m.stop_id = s.id AND m.status = 2 AND m.via = 1))`},
 	{CountHomecomings, `SELECT COUNT(*) FROM (
 		SELECT 1 FROM user_visited_pois
 		WHERE user_id = $1 AND btrim(city_name) <> ''
 		GROUP BY lower(btrim(city_name))
 		HAVING COUNT(DISTINCT EXTRACT(YEAR FROM visited_at)) >= 3) h`},
 	{CountKeeperCities, `SELECT COUNT(*) FROM field_city_totals WHERE user_id = $1 AND score >= $2`},
+	{CountComebackTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + comebackTripSQL},
+	{CountCompleteTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + completeTripSQL},
+	{CountSlowTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + slowTripSQL},
 }
 
 // nightVisitsSQL counts visits made on the spot between midnight and 4 a.m.
@@ -193,6 +233,20 @@ func (r *pgRepository) Counters(ctx context.Context, userID uuid.UUID, keeperSco
 	return out, nil
 }
 
+func (r *pgRepository) TripEarns(ctx context.Context, userID, tripID uuid.UUID) (map[Counter]bool, error) {
+	var comeback, complete, slow bool
+	err := r.db.QueryRow(ctx, `
+		SELECT COALESCE(`+comebackTripSQL+`, FALSE), COALESCE(`+completeTripSQL+`, FALSE), COALESCE(`+slowTripSQL+`, FALSE)
+		`+finishedTripSQL+` AND t.id = $2`, userID, tripID).Scan(&comeback, &complete, &slow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return map[Counter]bool{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("trip achievements of a trip: %w", err)
+	}
+	return map[Counter]bool{CountComebackTrips: comeback, CountCompleteTrips: complete, CountSlowTrips: slow}, nil
+}
+
 func (r *pgRepository) Earned(ctx context.Context, userID uuid.UUID) ([]Earned, bool, error) {
 	var backfilled bool
 	err := r.db.QueryRow(ctx, `SELECT achievements_backfilled_at IS NOT NULL FROM users WHERE id = $1`, userID).Scan(&backfilled)
@@ -220,7 +274,7 @@ func (r *pgRepository) Earned(ctx context.Context, userID uuid.UUID) ([]Earned, 
 	return out, backfilled, rows.Err()
 }
 
-func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source) ([]Unit, error) {
+func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin grant: %w", err)
@@ -229,8 +283,8 @@ func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit
 	var granted []Unit
 	for _, u := range units {
 		ct, err := tx.Exec(ctx, `
-			INSERT INTO user_achievements (user_id, achievement_id, tier, source) VALUES ($1, $2, $3, $4)
-			ON CONFLICT DO NOTHING`, userID, u.ID, u.Tier, source)
+			INSERT INTO user_achievements (user_id, achievement_id, tier, source, trip_id) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING`, userID, u.ID, u.Tier, source, tripID)
 		if err != nil {
 			return nil, fmt.Errorf("grant achievement: %w", err)
 		}
@@ -249,6 +303,26 @@ func (r *pgRepository) Grant(ctx context.Context, userID uuid.UUID, units []Unit
 		return nil, fmt.Errorf("commit grant: %w", err)
 	}
 	return granted, nil
+}
+
+func (r *pgRepository) EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]Earned, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT achievement_id, tier, earned_at, source, seen_at IS NOT NULL
+		FROM user_achievements WHERE user_id = $1 AND trip_id = $2
+		ORDER BY earned_at DESC, achievement_id, tier DESC`, userID, tripID)
+	if err != nil {
+		return nil, fmt.Errorf("list achievements earned on a trip: %w", err)
+	}
+	defer rows.Close()
+	var out []Earned
+	for rows.Next() {
+		var e Earned
+		if err := rows.Scan(&e.ID, &e.Tier, &e.At, &e.Source, &e.Seen); err != nil {
+			return nil, fmt.Errorf("scan achievement: %w", err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func (r *pgRepository) MarkSeen(ctx context.Context, userID uuid.UUID, ids []string) error {

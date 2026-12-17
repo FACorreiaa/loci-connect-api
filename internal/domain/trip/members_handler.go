@@ -108,6 +108,7 @@ func (h *Handler) respondMember(ctx context.Context, t *Trip, role Role) *tripv1
 	p := h.respond(ctx, t)
 	p.ShareCode = ""
 	p.SourceSessionId = nil
+	clearHistoryTicks(p)
 	p.Owner = h.owner(ctx, t.UserID)
 	p.ViewerRole = roleToProto(role)
 	return p

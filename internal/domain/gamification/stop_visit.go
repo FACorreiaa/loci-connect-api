@@ -39,7 +39,7 @@ const MaxLateTick = 7 * 24 * time.Hour
 // and a visit recorded here must never be scored as one made on the spot as
 // well. It also never fails the mark. A stop with no place behind it, or with
 // nowhere to put it on the map, records nothing.
-func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripState, day *DayState, stop *StopState, status StopStatus, place Place, fix *Fix) bool {
+func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripState, day *DayState, stop *StopState, status StopStatus, place Place, fix *Fix, at time.Time) bool {
 	if s.visits == nil {
 		return false
 	}
@@ -63,7 +63,6 @@ func (s *Service) logVisit(ctx context.Context, userID uuid.UUID, trip *TripStat
 		name = place.Name
 	}
 	now := s.now()
-	at := visitTime(fix, now, lat, lon)
 	start, end := travelhistory.LocalDay(at, s.timezone(ctx, userID))
 	tripID := trip.ID
 	held, err := s.visits.Record(ctx, userID, travelhistory.StopVisit{
@@ -142,13 +141,39 @@ func visitCity(trip *TripState, day *DayState, place Place) (*uuid.UUID, string)
 // A fix with no time arrives dated 1970 (an absent timestamp reads as the
 // Unix epoch), which the age limit turns away like any other old fix.
 func visitTime(fix *Fix, now time.Time, lat, lon float64) time.Time {
+	if t, ok := fixTime(fix, now, lat, lon); ok {
+		return t
+	}
+	return now
+}
+
+// fixTime is the time of fix when it places the traveller at lat, lon (see
+// visitTime), and false when it does not.
+func fixTime(fix *Fix, now time.Time, lat, lon float64) (time.Time, bool) {
 	if fix == nil || fix.ObservedAt.IsZero() || fix.ObservedAt.After(now) || now.Sub(fix.ObservedAt) > MaxLateTick {
-		return now
+		return time.Time{}, false
 	}
 	if fix.AccuracyM > MaxVisitAccuracyM || DistanceM(fix.Latitude, fix.Longitude, lat, lon) > MaxVisitDistanceM {
-		return now
+		return time.Time{}, false
 	}
-	return fix.ObservedAt
+	return fix.ObservedAt, true
+}
+
+// walkTime is when the traveller walked a stop they are marking done: the
+// time of a fix that places them there (fixTime); else the time the device
+// says the stop was marked, when that is in the past and no more than
+// MaxLateTick old; else now.
+func walkTime(fix *Fix, markedAt *time.Time, now time.Time, lat, lon float64, located bool) time.Time {
+	at := now
+	if markedAt != nil && !markedAt.IsZero() && !markedAt.After(now) && now.Sub(*markedAt) <= MaxLateTick {
+		at = *markedAt
+	}
+	if located {
+		if t, ok := fixTime(fix, now, lat, lon); ok {
+			at = t
+		}
+	}
+	return at
 }
 
 // visitSource is how a stop's visit is known: made on the spot when the

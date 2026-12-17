@@ -61,6 +61,10 @@ type Service struct {
 	enabled bool
 	// keeperScore is the city score the Keeper rank starts at.
 	keeperScore int64
+	// defs is the catalogue as granted and listed: without the trip progress
+	// achievements while that switch is off. visible holds their ids.
+	defs    []Def
+	visible map[string]bool
 }
 
 // NewService builds the service. With enabled false nothing is granted and
@@ -69,7 +73,7 @@ func NewService(repo Repository, notify Notifier, viewer Viewer, log *slog.Logge
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{
+	s := &Service{
 		repo:        repo,
 		notify:      notify,
 		viewer:      viewer,
@@ -78,6 +82,22 @@ func NewService(repo Repository, notify Notifier, viewer Viewer, log *slog.Logge
 		enabled:     enabled,
 		keeperScore: gamification.DefaultCityThresholds[gamification.RankKeeper-1],
 	}
+	return s.WithTripProgress(false)
+}
+
+// WithTripProgress lists and grants the trip progress achievements when on.
+// Off, they are neither granted, listed nor counted, even when held.
+func (s *Service) WithTripProgress(on bool) *Service {
+	s.defs = make([]Def, 0, len(Catalogue))
+	s.visible = make(map[string]bool, len(Catalogue))
+	for _, d := range Catalogue {
+		if d.TripProgress && !on {
+			continue
+		}
+		s.defs = append(s.defs, d)
+		s.visible[d.ID] = true
+	}
+	return s
 }
 
 // WithCityRanks takes the Keeper threshold from the city ranks in use.
@@ -92,11 +112,11 @@ func (s *Service) WithFeed(f Feed) *Service {
 	return s
 }
 
-// Due is what counts newly earns over what is held: every track tier
-// reached, every moment and secret reached, that is not held yet.
-func Due(counts map[Counter]int64, held map[Unit]Earned) []Unit {
+// Due is what counts newly earns from defs over what is held: every track
+// tier reached, every moment and secret reached, that is not held yet.
+func Due(defs []Def, counts map[Counter]int64, held map[Unit]Earned) []Unit {
 	var out []Unit
-	for _, d := range Catalogue {
+	for _, d := range defs {
 		n := counts[d.Counter]
 		if d.Kind != KindTrack {
 			u := Unit{ID: d.ID}
@@ -141,14 +161,14 @@ func (s *Service) Evaluate(ctx context.Context, userID uuid.UUID) ([]*achievemen
 		return nil, err
 	}
 	held := index(earned)
-	due := Due(counts, held)
+	due := Due(s.defs, counts, held)
 	source := SourceLive
 	if !backfilled {
 		source = SourceBackfill
 	} else if len(due) == 0 {
 		return nil, nil
 	}
-	granted, err := s.repo.Grant(ctx, userID, due, source)
+	granted, err := s.grant(ctx, userID, due, source)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +185,7 @@ func (s *Service) Evaluate(ctx context.Context, userID uuid.UUID) ([]*achievemen
 		ids[u.ID] = true
 	}
 	var out []*achievementv1.Achievement
-	for _, d := range Catalogue {
+	for _, d := range s.defs {
 		if ids[d.ID] {
 			out = append(out, view(d, counts[d.Counter], held, Rarity{}, true))
 		}
@@ -186,6 +206,54 @@ func (s *Service) Evaluate(ctx context.Context, userID uuid.UUID) ([]*achievemen
 	}
 	s.announce(ctx, userID, best, tz)
 	return out, nil
+}
+
+// grant records due. A live grant made on a trip (WithTrip) is stamped with
+// it, except a trip achievement the trip did not earn by itself: that one was
+// earned by another trip, or by several, and is stamped with none.
+func (s *Service) grant(ctx context.Context, userID uuid.UUID, due []Unit, source Source) ([]Unit, error) {
+	id, ok := gamification.TripFrom(ctx)
+	if !ok || source != SourceLive {
+		return s.repo.Grant(ctx, userID, due, source, nil)
+	}
+	var onTrip, elsewhere []Unit
+	var earns map[Counter]bool
+	for _, u := range due {
+		d, _ := ByID(u.ID)
+		if d.TripProgress {
+			if earns == nil {
+				e, err := s.repo.TripEarns(ctx, userID, id)
+				if err != nil {
+					return nil, err
+				}
+				earns = e
+				if earns == nil {
+					earns = map[Counter]bool{}
+				}
+			}
+			if !earns[d.Counter] {
+				elsewhere = append(elsewhere, u)
+				continue
+			}
+		}
+		onTrip = append(onTrip, u)
+	}
+	var granted []Unit
+	if len(onTrip) > 0 {
+		got, err := s.repo.Grant(ctx, userID, onTrip, source, &id)
+		if err != nil {
+			return nil, err
+		}
+		granted = append(granted, got...)
+	}
+	if len(elsewhere) > 0 {
+		got, err := s.repo.Grant(ctx, userID, elsewhere, source, nil)
+		if err != nil {
+			return nil, err
+		}
+		granted = append(granted, got...)
+	}
+	return granted, nil
 }
 
 // rank orders unlocks for the one push a day: a secret, then the highest
@@ -253,7 +321,7 @@ func (s *Service) List(ctx context.Context, viewer, owner uuid.UUID) (*gamificat
 			return nil, gamification.ErrPrivate
 		}
 	}
-	out := &gamificationv1.ListAchievementsResponse{Total: int32(TotalUnits())}
+	out := &gamificationv1.ListAchievementsResponse{Total: int32(unitsOf(s.defs))}
 	if !s.enabled {
 		return out, nil
 	}
@@ -275,11 +343,11 @@ func (s *Service) List(ctx context.Context, viewer, owner uuid.UUID) (*gamificat
 		return nil, err
 	}
 	held := index(earned)
-	for _, d := range Catalogue {
+	for _, d := range s.defs {
 		out.Achievements = append(out.Achievements, view(d, counts[d.Counter], held, rarity, self))
 	}
 	for _, e := range earned {
-		if _, ok := ByID(e.ID); !ok {
+		if !s.visible[e.ID] {
 			continue
 		}
 		out.EarnedCount++
@@ -290,8 +358,15 @@ func (s *Service) List(ctx context.Context, viewer, owner uuid.UUID) (*gamificat
 	return out, nil
 }
 
-// MarkSeen clears the new mark on the user's achievements; no ids clears all.
+// MarkSeen clears the new mark on the user's achievements; no ids clears all
+// that are listed, so one hidden by a switch stays new until it shows.
 func (s *Service) MarkSeen(ctx context.Context, userID uuid.UUID, ids []string) error {
+	if len(ids) == 0 && len(s.defs) < len(Catalogue) {
+		ids = make([]string, len(s.defs))
+		for i, d := range s.defs {
+			ids[i] = d.ID
+		}
+	}
 	return s.repo.MarkSeen(ctx, userID, ids)
 }
 
@@ -329,6 +404,38 @@ func (s *Service) RefreshRarity(ctx context.Context) error {
 	return err
 }
 
+// maxEarnedOnTrip bounds what one trip lists.
+const maxEarnedOnTrip = 50
+
+// EarnedOnTrip is what userID earned on tripID, newest first: one entry per
+// achievement at its highest tier, walk and explore ones only.
+func (s *Service) EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]*achievementv1.AchievementSummary, error) {
+	if s == nil || !s.enabled {
+		return nil, nil
+	}
+	rows, err := s.repo.EarnedOnTrip(ctx, userID, tripID)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []*achievementv1.AchievementSummary
+	for _, e := range rows {
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		d, ok := ByID(e.ID)
+		if !ok || !s.visible[e.ID] || (d.Category != CatWalk && d.Category != CatExplore) {
+			continue
+		}
+		out = append(out, Summary(e.Unit, e.At))
+		if len(out) == maxEarnedOnTrip {
+			break
+		}
+	}
+	return out, nil
+}
+
 // Summary is u as others see it once earned: a track at that tier.
 func Summary(u Unit, at time.Time) *achievementv1.AchievementSummary {
 	d, _ := ByID(u.ID)
@@ -357,7 +464,7 @@ func (s *Service) Showcase(ctx context.Context, owner uuid.UUID, limit int) ([]*
 	var count int32
 	top := map[string]Earned{}
 	for _, e := range earned {
-		if _, ok := ByID(e.ID); !ok {
+		if !s.visible[e.ID] {
 			continue
 		}
 		count++

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip/walkvisits"
 	"github.com/FACorreiaa/loci-connect-api/pkg/flights"
 )
 
@@ -70,6 +71,9 @@ type TripStop struct {
 	// whatever the client sent; only a fix's StopSkip writes a mark there.
 	Status   int16
 	StatusAt *time.Time
+	// FromHistory is a DONE tick that came from the traveller's visit
+	// history, not from walking. Read side only, never in a snapshot.
+	FromHistory bool `json:"-"`
 
 	// UserNote is the traveller's own note on the stop. It is server-owned:
 	// a whole-trip save keeps the stored note unless ChangeSource is "note".
@@ -207,6 +211,12 @@ type Trip struct {
 	SavedAt *time.Time
 	// DeletedAt is set when the trip is soft-deleted.
 	DeletedAt *time.Time
+	// FinishedAt is when the trip was stamped finished. Read side only:
+	// gamification stamps it, SaveTrip never writes it and no snapshot holds it.
+	FinishedAt *time.Time `json:"-"`
+	// WalkVisits is how many separate visits the walked ticks make
+	// (loadVisits). Read side only, never in a snapshot.
+	WalkVisits int32 `json:"-"`
 
 	// What this save is, for the snapshot it writes and for the kept flag.
 	// ChangeSource is one of "chat", "editor", "restore", "rename",
@@ -307,7 +317,45 @@ func (r *repository) GetTrip(ctx context.Context, id, userID uuid.UUID) (*Trip, 
 	if err := r.loadDays(ctx, t); err != nil {
 		return nil, err
 	}
+	if err := r.loadVisits(ctx, []*Trip{t}); err != nil {
+		return nil, err
+	}
 	return t, nil
+}
+
+// loadVisits sets WalkVisits on every trip in one query, however many
+// trips: the walked days of each, counted by walkvisits. A trip with no
+// walked day gets zero. It is never called per trip.
+func (r *repository) loadVisits(ctx context.Context, trips []*Trip) error {
+	if len(trips) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(trips))
+	for i, t := range trips {
+		ids[i] = t.ID
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT DISTINCT trip_id, visited_on FROM trip_stop_marks
+		WHERE trip_id = ANY($1) AND status = 2 AND via = 1 AND visited_on IS NOT NULL
+		ORDER BY trip_id, visited_on`, ids)
+	if err != nil {
+		return fmt.Errorf("load visits: %w", err)
+	}
+	days := map[uuid.UUID][]time.Time{}
+	var (
+		id uuid.UUID
+		on time.Time
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&id, &on}, func() error {
+		days[id] = append(days[id], on)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("load visits: %w", err)
+	}
+	for _, t := range trips {
+		t.WalkVisits = int32(walkvisits.Count(days[t.ID])) //nolint:gosec // a trip has far fewer than 2^31 visits
+	}
+	return nil
 }
 
 // ListFilter selects which of a user's trips a list returns.
@@ -388,6 +436,9 @@ func (r *repository) ListTripsFiltered(ctx context.Context, userID uuid.UUID, fi
 		if err := r.loadDays(ctx, t); err != nil {
 			return nil, 0, err
 		}
+	}
+	if err := r.loadVisits(ctx, trips); err != nil {
+		return nil, 0, err
 	}
 	return trips, total, nil
 }
@@ -550,6 +601,9 @@ func (r *repository) SaveTrip(ctx context.Context, t *Trip, baseVersion int64) (
 	if err := r.loadPlan(ctx, t); err != nil {
 		return nil, err
 	}
+	if err := r.loadVisits(ctx, []*Trip{t}); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -623,10 +677,10 @@ func writeTrip(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) error
 			                 saved_at = CASE WHEN $7 THEN COALESCE(saved_at, NOW()) ELSE saved_at END
 			WHERE id = $6
 			RETURNING is_public, share_code, visibility, share_details, copied_from_trip_id, created_at, updated_at,
-			          start_date, end_date, saved_at`,
+			          start_date, end_date, saved_at, finished_at`,
 			t.CityID, t.CityName, t.Title, constraintsJSON, newVersion, t.ID, t.ChangeSource != "chat").
 			Scan(&t.IsPublic, &t.ShareCode, &t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.CreatedAt, &t.UpdatedAt,
-				&t.StartDate, &t.EndDate, &t.SavedAt)
+				&t.StartDate, &t.EndDate, &t.SavedAt, &t.FinishedAt)
 		if err != nil {
 			return fmt.Errorf("update trip: %w", err)
 		}
@@ -796,10 +850,11 @@ func undoSkipMarks(ctx context.Context, tx pgx.Tx, t *Trip, baseVersion int64) e
 // carry a status the client sent or a skip that lost to a tick.
 func readStopMarks(ctx context.Context, tx pgx.Tx, t *Trip) error {
 	type mark struct {
-		status int16
-		at     time.Time
+		status  int16
+		at      time.Time
+		history bool
 	}
-	rows, err := tx.Query(ctx, `SELECT stop_id, status, marked_at FROM trip_stop_marks WHERE trip_id = $1`, t.ID)
+	rows, err := tx.Query(ctx, `SELECT stop_id, status, marked_at, via = 2 AND status = 2 FROM trip_stop_marks WHERE trip_id = $1`, t.ID)
 	if err != nil {
 		return fmt.Errorf("read stop marks: %w", err)
 	}
@@ -808,7 +863,7 @@ func readStopMarks(ctx context.Context, tx pgx.Tx, t *Trip) error {
 		id uuid.UUID
 		m  mark
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &m.status, &m.at}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &m.status, &m.at, &m.history}, func() error {
 		marks[id] = m
 		return nil
 	}); err != nil {
@@ -817,10 +872,10 @@ func readStopMarks(ctx context.Context, tx pgx.Tx, t *Trip) error {
 	for di := range t.Days {
 		for si := range t.Days[di].Stops {
 			s := &t.Days[di].Stops[si]
-			s.Status, s.StatusAt = 0, nil
+			s.Status, s.StatusAt, s.FromHistory = 0, nil, false
 			if m, ok := marks[s.ID]; ok {
 				at := m.at
-				s.Status, s.StatusAt = m.status, &at
+				s.Status, s.StatusAt, s.FromHistory = m.status, &at, m.history
 			}
 		}
 	}
@@ -1361,7 +1416,8 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 	stopRows, err := r.db.Query(ctx, `
 		SELECT s.id, s.day_id, s.poi_id, s.order_index, s.name, s.start_minute,
 		       s.duration_minutes, s.notes, s.booking_url, s.recommendation_trace,
-		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address, s.user_note, s.locked
+		       COALESCE(m.status, 0::smallint), m.marked_at, s.lat, s.lon, s.address, s.user_note, s.locked,
+		       COALESCE(m.via = 2 AND m.status = 2, FALSE)
 		FROM trip_stops s
 		JOIN trip_days d ON d.id = s.day_id
 		LEFT JOIN trip_stop_marks m ON m.stop_id = s.id
@@ -1380,7 +1436,7 @@ func (r *repository) loadDays(ctx context.Context, t *Trip) error {
 		)
 		if err := stopRows.Scan(&s.ID, &dayID, &s.POIID, &s.OrderIndex, &s.Name,
 			&s.StartMinute, &s.DurationMinutes, &s.Notes, &s.BookingURL, &traceJSON,
-			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address, &s.UserNote, &s.Locked); err != nil {
+			&s.Status, &s.StatusAt, &s.Lat, &s.Lon, &s.Address, &s.UserNote, &s.Locked, &s.FromHistory); err != nil {
 			return fmt.Errorf("scan stop: %w", err)
 		}
 		if len(traceJSON) > 0 && string(traceJSON) != "null" {
@@ -1405,7 +1461,7 @@ type rowScanner interface {
 const tripColumns = `id, user_id, city_id, city_name, title, constraints, version,
 		       source_session_id, is_public, share_code, created_at, updated_at,
 		       visibility, share_details, copied_from_trip_id, start_date, end_date,
-		       saved_at, deleted_at`
+		       saved_at, deleted_at, finished_at`
 
 func scanTrip(row rowScanner) (*Trip, error) {
 	var (
@@ -1414,7 +1470,7 @@ func scanTrip(row rowScanner) (*Trip, error) {
 	)
 	if err := row.Scan(&t.ID, &t.UserID, &t.CityID, &t.CityName, &t.Title, &constraintsJSON,
 		&t.Version, &t.SourceSessionID, &t.IsPublic, &t.ShareCode, &t.CreatedAt, &t.UpdatedAt,
-		&t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.StartDate, &t.EndDate, &t.SavedAt, &t.DeletedAt); err != nil {
+		&t.Visibility, &t.ShareDetails, &t.CopiedFromTripID, &t.StartDate, &t.EndDate, &t.SavedAt, &t.DeletedAt, &t.FinishedAt); err != nil {
 		return nil, err
 	}
 	if len(constraintsJSON) > 0 {

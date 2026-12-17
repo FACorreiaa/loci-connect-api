@@ -3,6 +3,7 @@ package recap
 import (
 	"strings"
 	"testing"
+	"time"
 
 	recapv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recap"
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,8 @@ import (
 func TestPublicViewLeaksNothingPrivate(t *testing.T) {
 	f := lisbon()
 	f.Highlights = append(f.Highlights, HighlightFact{POIID: "secret", Name: "My Secret Bar", Reason: HighlightFavorited})
+	finished := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	f.FinishedAt = &finished
 	rec, _, ok := NewBuilder().BuildTrip(f)
 	require.True(t, ok)
 	rec.Id = "r1"
@@ -33,6 +36,8 @@ func TestPublicViewLeaksNothingPrivate(t *testing.T) {
 	} {
 		assert.NotContains(t, js, private, "public view leaks %q", private)
 	}
+
+	assert.Equal(t, "2026-10-20", card(pub, CardDays).GetDays().GetFinishedOn(), "the Finished stamp's date is public")
 
 	assert.False(t, pub.GetIsOwner())
 	assert.Equal(t, "Fernando", pub.GetOwner().GetDisplayName(), "first name only")
@@ -88,4 +93,15 @@ func TestPublicViewDropsUnknownCards(t *testing.T) {
 	assert.Empty(t, pub.GetCards())
 	assert.Nil(t, PublicView(nil))
 	assert.Equal(t, AnonymousName, pub.GetOwner().GetDisplayName())
+}
+
+func TestPublicViewKeepsTheDaysStamp(t *testing.T) {
+	card := &recapv1.RecapCard{Id: CardDays, Card: &recapv1.RecapCard_Days{Days: &recapv1.DaysCard{
+		DaysTotal: 1, FinishedOn: "2026-03-03", Visits: 2, EveryStop: true,
+	}}}
+	got := publicCard(card, nil, "").GetDays()
+	require.NotNil(t, got)
+	assert.Equal(t, "2026-03-03", got.GetFinishedOn())
+	assert.Equal(t, int32(2), got.GetVisits())
+	assert.True(t, got.GetEveryStop())
 }

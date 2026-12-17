@@ -238,3 +238,35 @@ func TestLowerFirstKeepsProperNouns(t *testing.T) {
 	assert.Equal(t, "natural wine bars", lowerFirst("Natural wine bars"))
 	assert.Equal(t, "LX Factory", lowerFirst("LX Factory"))
 }
+
+func TestDaysCardCarriesTheStamp(t *testing.T) {
+	finished := time.Date(2026, 3, 3, 23, 30, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		zone       string
+		done       int
+		finishedAt *time.Time
+		wantOn     string
+		wantEvery  bool
+	}{
+		{"lisbon all stops", "Europe/Lisbon", 3, &finished, "2026-03-03", true},
+		{"tokyo is already the next day", "Asia/Tokyo", 3, &finished, "2026-03-04", true},
+		{"lisbon a stop short", "Europe/Lisbon", 2, &finished, "2026-03-03", false},
+		{"never finished", "Europe/Lisbon", 3, nil, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &TripFacts{
+				Timezone:     tc.zone,
+				Days:         []Day{{Number: 1, CityName: "Lisbon", StopsTotal: 3, StopsDone: tc.done, Completed: true}},
+				StopsPlanned: 3, StopsDone: tc.done,
+				FinishedAt: tc.finishedAt, Visits: 2,
+			}
+			c := NewBuilder().days(f).GetDays()
+			require.NotNil(t, c)
+			assert.Equal(t, tc.wantOn, c.GetFinishedOn())
+			assert.Equal(t, int32(2), c.GetVisits())
+			assert.Equal(t, tc.wantEvery, c.GetEveryStop())
+		})
+	}
+}

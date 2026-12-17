@@ -63,6 +63,7 @@ type rawEnv struct {
 	FieldRankThresholdsCity         string `env:"FIELD_RANK_THRESHOLDS_CITY"`
 	FieldRunnerEnabled              string `env:"FIELD_RUNNER_ENABLED"`
 	AchievementsEnabled             string `env:"ACHIEVEMENTS_ENABLED"`
+	TripProgressEnabled             string `env:"TRIP_PROGRESS_ENABLED"`
 	FeedEnabled                     string `env:"FEED_ENABLED"`
 	RecapRunnerEnabled              string `env:"RECAP_RUNNER_ENABLED"`
 	RecapYearUnlockDate             string `env:"RECAP_YEAR_UNLOCK_DATE"`

@@ -76,3 +76,63 @@ func TestMarkStopHandlerCarriesTheFixAndTheVisit(t *testing.T) {
 		})
 	}
 }
+
+// marked_at dates the walk: the day it is recorded under and the visit's time.
+func TestMarkStopHandlerCarriesMarkedAt(t *testing.T) {
+	tests := []struct {
+		name     string
+		markedAt *timestamppb.Timestamp
+		wantDay  time.Time
+		wantAt   time.Time
+	}{
+		{
+			"a stop ticked a day later", timestamppb.New(noon.Add(-26 * time.Hour)),
+			time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC), noon.Add(-26 * time.Hour),
+		},
+		{"an older app sends none", nil, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), noon},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeRepo()
+			visits := newFakeVisits()
+			h := NewHandler(newTestService(repo, nil, nil).WithStopVisits(visits), nil)
+			u := uuid.New()
+			trip, stop := visitTrip(repo, u, 2)
+			ctx := context.WithValue(context.Background(), interceptors.UserIDKey, u.String())
+
+			if _, err := h.MarkStop(ctx, connect.NewRequest(&gamificationv1.MarkStopRequest{
+				TripId: trip.ID.String(), StopId: stop.ID.String(),
+				Status: tripv1.TripStopStatus(StopDone), Timezone: "UTC", MarkedAt: tt.markedAt,
+			})); err != nil {
+				t.Fatal(err)
+			}
+			got := repo.visitedOn[stop.ID]
+			if got == nil || !got.Equal(tt.wantDay) {
+				t.Fatalf("visited_on = %v, want %v", got, tt.wantDay)
+			}
+			if len(visits.recorded) != 1 || !visits.recorded[0].Visit.VisitedAt.Equal(tt.wantAt) {
+				t.Fatalf("recorded %+v, want one visit at %v", visits.recorded, tt.wantAt)
+			}
+		})
+	}
+}
+
+// every_stop reaches the client.
+func TestMarkStopHandlerReportsEveryStop(t *testing.T) {
+	repo := newFakeRepo()
+	h := NewHandler(newTestService(repo, nil, nil), nil)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 1)
+	ctx := context.WithValue(context.Background(), interceptors.UserIDKey, u.String())
+
+	res, err := h.MarkStop(ctx, connect.NewRequest(&gamificationv1.MarkStopRequest{
+		TripId: trip.ID.String(), StopId: trip.Days[0].Stops[0].ID.String(),
+		Status: tripv1.TripStopStatus(StopDone), Timezone: "UTC",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Msg.GetEveryStop() {
+		t.Fatalf("response = %+v; want every_stop", res.Msg)
+	}
+}

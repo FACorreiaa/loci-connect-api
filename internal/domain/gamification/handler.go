@@ -23,6 +23,9 @@ type Handler struct {
 	gamificationconnect.UnimplementedGamificationServiceHandler
 	svc *Service
 	log *slog.Logger
+	// tripProgress turns on GetTripProgress and MarkSeenStops
+	// (TRIP_PROGRESS_ENABLED); off, they answer Unimplemented.
+	tripProgress bool
 }
 
 // NewHandler wires the handler.
@@ -31,6 +34,12 @@ func NewHandler(svc *Service, log *slog.Logger) *Handler {
 		log = slog.Default()
 	}
 	return &Handler{svc: svc, log: log}
+}
+
+// WithTripProgress turns the trip progress RPCs on or off.
+func (h *Handler) WithTripProgress(on bool) *Handler {
+	h.tripProgress = on
+	return h
 }
 
 func caller(ctx context.Context) (uuid.UUID, error) {
@@ -364,8 +373,13 @@ func (h *Handler) MarkStop(ctx context.Context, req *connect.Request[gamificatio
 			ObservedAt: d.GetObservedAt().AsTime(),
 		}
 	}
-	res, err := h.svc.MarkStop(ctx, uid, req.Msg.GetTripId(), req.Msg.GetStopId(),
-		StopStatus(req.Msg.GetStatus()), req.Msg.GetTimezone(), fix)
+	var markedAt *time.Time
+	if m := req.Msg.GetMarkedAt(); m != nil {
+		t := m.AsTime()
+		markedAt = &t
+	}
+	res, err := h.svc.MarkStopAt(ctx, uid, req.Msg.GetTripId(), req.Msg.GetStopId(),
+		StopStatus(req.Msg.GetStatus()), req.Msg.GetTimezone(), fix, markedAt)
 	if err != nil {
 		return nil, h.connectErr(err)
 	}
@@ -374,6 +388,7 @@ func (h *Handler) MarkStop(ctx context.Context, req *connect.Request[gamificatio
 		PointsAwarded: int32(res.Points),
 		DayFinished:   res.DayFinished,
 		TripFinished:  res.TripFinished,
+		EveryStop:     res.EveryStop,
 		WeekScore:     res.WeekScore,
 		Unlocked:      got.list(),
 		VisitRecorded: res.VisitRecorded,

@@ -576,7 +576,9 @@ func TestFinishDayIfDoneNeedsOneDoneStop(t *testing.T) {
 	}
 }
 
-func TestFinishDayIfDoneIsOffWithPoints(t *testing.T) {
+// Finishing is history, not points: a fix's skip finishes the day and the
+// trip with points off, and pays nothing.
+func TestFinishDayIfDoneStampsWithPointsOff(t *testing.T) {
 	repo := newFakeRepo()
 	s := NewService(repo, nil, nil, nil, false)
 	s.now = func() time.Time { return noon }
@@ -584,10 +586,13 @@ func TestFinishDayIfDoneIsOffWithPoints(t *testing.T) {
 	trip := newTrip(repo, u, nil, 1)
 	repo.trips[trip.ID].state.Days[0].Stops[0].Status = StopDone
 	res, err := s.FinishDayIfDone(context.Background(), u, trip.ID, trip.Days[0].ID)
-	if err != nil || res.Points != 0 || res.TripCompleted || len(res.Unlocked) != 0 {
-		t.Fatalf("points off = %+v, %v; want zero", res, err)
+	if err != nil || res.Points != 0 || !res.DayFinished || !res.TripCompleted {
+		t.Fatalf("points off = %+v, %v; want the day and trip finished and no points", res, err)
 	}
-	if repo.trips[trip.ID].state.Days[0].CompletedAt != nil {
-		t.Fatal("points off still completed the day")
+	if len(repo.events) != 0 {
+		t.Fatalf("points off wrote %d ledger rows", len(repo.events))
+	}
+	if repo.trips[trip.ID].state.Days[0].CompletedAt == nil {
+		t.Fatal("points off did not complete the day")
 	}
 }

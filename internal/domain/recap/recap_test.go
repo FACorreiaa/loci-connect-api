@@ -44,6 +44,10 @@ func TestCandidateDue(t *testing.T) {
 		{"some days walked: not over", Candidate{
 			EndDate: ptr(day("2026-10-20")), Days: 3, DaysDone: 2, LastCompletedAt: ptr(now),
 		}, false, "", ""},
+		{"finished only from history: never due", Candidate{
+			StartDate: ptr(day("2026-10-10")), EndDate: ptr(day("2026-10-15")),
+			Days: 2, DaysDone: 2, LastCompletedAt: ptr(now.Add(-time.Hour)), HistoryOnly: true,
+		}, false, "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

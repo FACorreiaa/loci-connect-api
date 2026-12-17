@@ -1037,7 +1037,11 @@ type TripStop struct {
 	// works around it. Set with SetStopLocked; SaveTrip ignores it. It does not
 	// stop the traveller from moving the stop themselves. Nothing to do with the
 	// stop's pin, which is latitude/longitude above.
-	Locked        bool `protobuf:"varint,19,opt,name=locked,proto3" json:"locked,omitempty"`
+	Locked bool `protobuf:"varint,19,opt,name=locked,proto3" json:"locked,omitempty"`
+	// The stop was marked done from the owner's travel history
+	// (GamificationService.MarkSeenStops), not walked on this trip. Read only;
+	// SaveTrip ignores it.
+	FromHistory   bool `protobuf:"varint,20,opt,name=from_history,json=fromHistory,proto3" json:"from_history,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1201,6 +1205,13 @@ func (x *TripStop) GetUserNote() string {
 func (x *TripStop) GetLocked() bool {
 	if x != nil {
 		return x.Locked
+	}
+	return false
+}
+
+func (x *TripStop) GetFromHistory() bool {
+	if x != nil {
+		return x.FromHistory
 	}
 	return false
 }
@@ -2764,7 +2775,15 @@ type TripDraft struct {
 	CoPlannersMayApply bool `protobuf:"varint,24,opt,name=co_planners_may_apply,json=coPlannersMayApply,proto3" json:"co_planners_may_apply,omitempty"`
 	// When the trip was kept, with SetTripKept. Null means the trip is a draft.
 	// Read only: SaveTrip ignores it.
-	SavedAt       *timestamppb.Timestamp `protobuf:"bytes,25,opt,name=saved_at,json=savedAt,proto3,oneof" json:"saved_at,omitempty"`
+	SavedAt *timestamppb.Timestamp `protobuf:"bytes,25,opt,name=saved_at,json=savedAt,proto3,oneof" json:"saved_at,omitempty"`
+	// When the trip was first finished: every day with stops finished. It stays
+	// when the trip is edited afterwards, even when a new day or stop is left
+	// to see. Absent until then. Read only; SaveTrip ignores it.
+	FinishedAt *timestamppb.Timestamp `protobuf:"bytes,26,opt,name=finished_at,json=finishedAt,proto3,oneof" json:"finished_at,omitempty"`
+	// Separate visits in which stops of this trip were walked: walking days
+	// fewer than 5 days apart are one visit. Stops marked from travel history
+	// do not count. 0 when nothing was walked. Read only; SaveTrip ignores it.
+	WalkVisits    int32 `protobuf:"varint,27,opt,name=walk_visits,json=walkVisits,proto3" json:"walk_visits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2972,6 +2991,20 @@ func (x *TripDraft) GetSavedAt() *timestamppb.Timestamp {
 		return x.SavedAt
 	}
 	return nil
+}
+
+func (x *TripDraft) GetFinishedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return nil
+}
+
+func (x *TripDraft) GetWalkVisits() int32 {
+	if x != nil {
+		return x.WalkVisits
+	}
+	return 0
 }
 
 // TripSnapshot is an immutable point-in-time copy of a trip, written on each
@@ -7261,7 +7294,7 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\t_mobilityB\x13\n" +
 	"\x11_day_start_minuteB\x11\n" +
 	"\x0f_day_end_minuteB\x10\n" +
-	"\x0e_accessibility\"\x9f\b\n" +
+	"\x0e_accessibility\"\xc2\b\n" +
 	"\bTripStop\x12\x17\n" +
 	"\x02id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x02id\x12\x1e\n" +
 	"\x06poi_id\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18dR\x05poiId\x12(\n" +
@@ -7287,7 +7320,8 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\aaddress\x18\x10 \x01(\tB\b\xbaH\x05r\x03\x18\xf4\x03H\bR\aaddress\x88\x01\x01\x12/\n" +
 	"\x05check\x18\x11 \x01(\v2\x14.loci.trip.StopCheckH\tR\x05check\x88\x01\x01\x12%\n" +
 	"\tuser_note\x18\x12 \x01(\tB\b\xbaH\x05r\x03\x18\xd0\x0fR\buserNote\x12\x16\n" +
-	"\x06locked\x18\x13 \x01(\bR\x06lockedB\x0f\n" +
+	"\x06locked\x18\x13 \x01(\bR\x06locked\x12!\n" +
+	"\ffrom_history\x18\x14 \x01(\bR\vfromHistoryB\x0f\n" +
 	"\r_start_minuteB\x13\n" +
 	"\x11_duration_minutesB\x0e\n" +
 	"\f_booking_urlB\x06\n" +
@@ -7489,8 +7523,7 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"\n" +
 	"_flight_noB\r\n" +
 	"\v_price_textB\b\n" +
-	"\x06_notes\"\xbd\n" +
-	"\n" +
+	"\x06_notes\"\xb9\v\n" +
 	"\tTripDraft\x12\x17\n" +
 	"\x02id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x02id\x12#\n" +
 	"\auser_id\x18\x02 \x01(\tB\n" +
@@ -7527,14 +7560,19 @@ const file_loci_trip_trip_proto_rawDesc = "" +
 	"viewerRole\x12/\n" +
 	"\amembers\x18\x17 \x03(\v2\x15.loci.trip.TripMemberR\amembers\x121\n" +
 	"\x15co_planners_may_apply\x18\x18 \x01(\bR\x12coPlannersMayApply\x12:\n" +
-	"\bsaved_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampH\x05R\asavedAt\x88\x01\x01B\n" +
+	"\bsaved_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampH\x05R\asavedAt\x88\x01\x01\x12@\n" +
+	"\vfinished_at\x18\x1a \x01(\v2\x1a.google.protobuf.TimestampH\x06R\n" +
+	"finishedAt\x88\x01\x01\x12(\n" +
+	"\vwalk_visits\x18\x1b \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\n" +
+	"walkVisitsB\n" +
 	"\n" +
 	"\b_city_idB\x14\n" +
 	"\x12_source_session_idB\x16\n" +
 	"\x14_copied_from_trip_idB\r\n" +
 	"\v_start_dateB\v\n" +
 	"\t_end_dateB\v\n" +
-	"\t_saved_at\"\xe5\x01\n" +
+	"\t_saved_atB\x0e\n" +
+	"\f_finished_at\"\xe5\x01\n" +
 	"\fTripSnapshot\x12\x19\n" +
 	"\x02id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x02id\x12\"\n" +
 	"\atrip_id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\x12!\n" +
@@ -8228,174 +8266,175 @@ var file_loci_trip_trip_proto_depIdxs = []int32{
 	110, // 37: loci.trip.TripDraft.viewer_role:type_name -> loci.trip.TripRole
 	111, // 38: loci.trip.TripDraft.members:type_name -> loci.trip.TripMember
 	108, // 39: loci.trip.TripDraft.saved_at:type_name -> google.protobuf.Timestamp
-	33,  // 40: loci.trip.TripSnapshot.trip:type_name -> loci.trip.TripDraft
-	108, // 41: loci.trip.TripSnapshot.created_at:type_name -> google.protobuf.Timestamp
-	9,   // 42: loci.trip.PackingSuggestion.category:type_name -> loci.trip.PackingCategory
-	35,  // 43: loci.trip.SuggestPackingResponse.suggestions:type_name -> loci.trip.PackingSuggestion
-	10,  // 44: loci.trip.ChecklistItem.kind:type_name -> loci.trip.ChecklistItemKind
-	108, // 45: loci.trip.ChecklistItem.updated_at:type_name -> google.protobuf.Timestamp
-	38,  // 46: loci.trip.GetTripChecklistResponse.items:type_name -> loci.trip.ChecklistItem
-	38,  // 47: loci.trip.UpsertChecklistItemRequest.item:type_name -> loci.trip.ChecklistItem
-	33,  // 48: loci.trip.SaveTripRequest.trip:type_name -> loci.trip.TripDraft
-	112, // 49: loci.trip.ListTripsRequest.pagination:type_name -> loci.common.PaginationRequest
-	11,  // 50: loci.trip.ListTripsRequest.filter:type_name -> loci.trip.TripListFilter
-	33,  // 51: loci.trip.ListTripsResponse.trips:type_name -> loci.trip.TripDraft
-	113, // 52: loci.trip.ListTripsResponse.pagination:type_name -> loci.common.PaginationMetadata
-	0,   // 53: loci.trip.SetTripVisibilityRequest.visibility:type_name -> loci.trip.TripVisibility
-	0,   // 54: loci.trip.SetTripVisibilityResponse.visibility:type_name -> loci.trip.TripVisibility
-	112, // 55: loci.trip.ListFriendTripsRequest.pagination:type_name -> loci.common.PaginationRequest
-	112, // 56: loci.trip.ListUserTripsRequest.pagination:type_name -> loci.common.PaginationRequest
-	15,  // 57: loci.trip.SetConstraintRequest.constraints:type_name -> loci.trip.TripConstraint
-	22,  // 58: loci.trip.SetStayRequest.stay:type_name -> loci.trip.TripStay
-	32,  // 59: loci.trip.AddFlightRequest.flight:type_name -> loci.trip.TripFlight
-	29,  // 60: loci.trip.BuildFlightLinksRequest.origin:type_name -> loci.trip.FlightPlace
-	29,  // 61: loci.trip.BuildFlightLinksRequest.destination:type_name -> loci.trip.FlightPlace
-	7,   // 62: loci.trip.BuildFlightLinksRequest.cabin:type_name -> loci.trip.FlightCabin
-	30,  // 63: loci.trip.BuildFlightLinksResponse.links:type_name -> loci.trip.FlightLink
-	31,  // 64: loci.trip.SearchAirportsResponse.options:type_name -> loci.trip.FlightPlaceOption
-	31,  // 65: loci.trip.ResolveFlightDestinationResponse.destination:type_name -> loci.trip.FlightPlaceOption
-	16,  // 66: loci.trip.AddStopRequest.stop:type_name -> loci.trip.TripStop
-	13,  // 67: loci.trip.FixChange.kind:type_name -> loci.trip.FixChangeKind
-	12,  // 68: loci.trip.FixDayRequest.reason:type_name -> loci.trip.FixReason
-	33,  // 69: loci.trip.FixDayResponse.trip:type_name -> loci.trip.TripDraft
-	77,  // 70: loci.trip.FixDayResponse.changes:type_name -> loci.trip.FixChange
-	80,  // 71: loci.trip.FixDayResponse.finish:type_name -> loci.trip.DayFinish
-	114, // 72: loci.trip.DayFinish.unlocked:type_name -> loci.achievement.Achievement
-	16,  // 73: loci.trip.ReplaceStopRequest.replacement:type_name -> loci.trip.TripStop
-	93,  // 74: loci.trip.RoutePoint.position:type_name -> loci.trip.RoutePosition
-	94,  // 75: loci.trip.SuggestStopOrderRequest.points:type_name -> loci.trip.RoutePoint
-	93,  // 76: loci.trip.SuggestStopOrderRequest.origin:type_name -> loci.trip.RoutePosition
-	93,  // 77: loci.trip.SuggestStopOrderRequest.end:type_name -> loci.trip.RoutePosition
-	108, // 78: loci.trip.TripVersion.created_at:type_name -> google.protobuf.Timestamp
-	112, // 79: loci.trip.ListTripVersionsRequest.pagination:type_name -> loci.common.PaginationRequest
-	97,  // 80: loci.trip.ListTripVersionsResponse.versions:type_name -> loci.trip.TripVersion
-	113, // 81: loci.trip.ListTripVersionsResponse.pagination:type_name -> loci.common.PaginationMetadata
-	14,  // 82: loci.trip.ExportTripRequest.format:type_name -> loci.trip.ExportFormat
-	46,  // 83: loci.trip.TripService.SaveTrip:input_type -> loci.trip.SaveTripRequest
-	47,  // 84: loci.trip.TripService.GetTrip:input_type -> loci.trip.GetTripRequest
-	81,  // 85: loci.trip.TripService.GetTripForSession:input_type -> loci.trip.GetTripForSessionRequest
-	48,  // 86: loci.trip.TripService.ListTrips:input_type -> loci.trip.ListTripsRequest
-	84,  // 87: loci.trip.TripService.SetTripKept:input_type -> loci.trip.SetTripKeptRequest
-	85,  // 88: loci.trip.TripService.RenameTrip:input_type -> loci.trip.RenameTripRequest
-	86,  // 89: loci.trip.TripService.DeleteTrip:input_type -> loci.trip.DeleteTripRequest
-	88,  // 90: loci.trip.TripService.RestoreDeletedTrip:input_type -> loci.trip.RestoreDeletedTripRequest
-	89,  // 91: loci.trip.TripService.AddDay:input_type -> loci.trip.AddDayRequest
-	90,  // 92: loci.trip.TripService.RemoveDay:input_type -> loci.trip.RemoveDayRequest
-	91,  // 93: loci.trip.TripService.SetStopNote:input_type -> loci.trip.SetStopNoteRequest
-	92,  // 94: loci.trip.TripService.SetStopLocked:input_type -> loci.trip.SetStopLockedRequest
-	95,  // 95: loci.trip.TripService.SuggestStopOrder:input_type -> loci.trip.SuggestStopOrderRequest
-	98,  // 96: loci.trip.TripService.ListTripVersions:input_type -> loci.trip.ListTripVersionsRequest
-	100, // 97: loci.trip.TripService.GetTripVersion:input_type -> loci.trip.GetTripVersionRequest
-	101, // 98: loci.trip.TripService.RestoreTripVersion:input_type -> loci.trip.RestoreTripVersionRequest
-	50,  // 99: loci.trip.TripService.ShareTrip:input_type -> loci.trip.ShareTripRequest
-	51,  // 100: loci.trip.TripService.SetTripVisibility:input_type -> loci.trip.SetTripVisibilityRequest
-	53,  // 101: loci.trip.TripService.GetSharedTrip:input_type -> loci.trip.GetSharedTripRequest
-	54,  // 102: loci.trip.TripService.GetFriendTrip:input_type -> loci.trip.GetFriendTripRequest
-	55,  // 103: loci.trip.TripService.ListFriendTrips:input_type -> loci.trip.ListFriendTripsRequest
-	56,  // 104: loci.trip.TripService.ListUserTrips:input_type -> loci.trip.ListUserTripsRequest
-	57,  // 105: loci.trip.TripService.CopyTrip:input_type -> loci.trip.CopyTripRequest
-	60,  // 106: loci.trip.TripService.ReorderStops:input_type -> loci.trip.ReorderStopsRequest
-	61,  // 107: loci.trip.TripService.RenameStop:input_type -> loci.trip.RenameStopRequest
-	62,  // 108: loci.trip.TripService.EditStopDuration:input_type -> loci.trip.EditStopDurationRequest
-	63,  // 109: loci.trip.TripService.SetConstraint:input_type -> loci.trip.SetConstraintRequest
-	75,  // 110: loci.trip.TripService.AddStop:input_type -> loci.trip.AddStopRequest
-	82,  // 111: loci.trip.TripService.RemoveStop:input_type -> loci.trip.RemoveStopRequest
-	76,  // 112: loci.trip.TripService.MoveStop:input_type -> loci.trip.MoveStopRequest
-	78,  // 113: loci.trip.TripService.FixDay:input_type -> loci.trip.FixDayRequest
-	83,  // 114: loci.trip.TripService.ReplaceStop:input_type -> loci.trip.ReplaceStopRequest
-	64,  // 115: loci.trip.TripService.SetTripDates:input_type -> loci.trip.SetTripDatesRequest
-	65,  // 116: loci.trip.TripService.SetStay:input_type -> loci.trip.SetStayRequest
-	66,  // 117: loci.trip.TripService.ClearStay:input_type -> loci.trip.ClearStayRequest
-	27,  // 118: loci.trip.TripService.GetStayTransport:input_type -> loci.trip.GetStayTransportRequest
-	67,  // 119: loci.trip.TripService.AddFlight:input_type -> loci.trip.AddFlightRequest
-	68,  // 120: loci.trip.TripService.RemoveFlight:input_type -> loci.trip.RemoveFlightRequest
-	69,  // 121: loci.trip.TripService.BuildFlightLinks:input_type -> loci.trip.BuildFlightLinksRequest
-	71,  // 122: loci.trip.TripService.SearchAirports:input_type -> loci.trip.SearchAirportsRequest
-	73,  // 123: loci.trip.TripService.ResolveFlightDestination:input_type -> loci.trip.ResolveFlightDestinationRequest
-	102, // 124: loci.trip.TripService.ExportTrip:input_type -> loci.trip.ExportTripRequest
-	36,  // 125: loci.trip.TripService.SuggestPacking:input_type -> loci.trip.SuggestPackingRequest
-	39,  // 126: loci.trip.TripService.GetTripChecklist:input_type -> loci.trip.GetTripChecklistRequest
-	41,  // 127: loci.trip.TripService.UpsertChecklistItem:input_type -> loci.trip.UpsertChecklistItemRequest
-	42,  // 128: loci.trip.TripService.DeleteChecklistItem:input_type -> loci.trip.DeleteChecklistItemRequest
-	44,  // 129: loci.trip.TripService.DismissPackingSuggestion:input_type -> loci.trip.DismissPackingSuggestionRequest
-	115, // 130: loci.trip.TripService.CreateTripInvite:input_type -> loci.trip.CreateTripInviteRequest
-	116, // 131: loci.trip.TripService.GetTripInvite:input_type -> loci.trip.GetTripInviteRequest
-	117, // 132: loci.trip.TripService.AcceptTripInvite:input_type -> loci.trip.AcceptTripInviteRequest
-	118, // 133: loci.trip.TripService.RevokeTripInvite:input_type -> loci.trip.RevokeTripInviteRequest
-	119, // 134: loci.trip.TripService.ListTripMembers:input_type -> loci.trip.ListTripMembersRequest
-	120, // 135: loci.trip.TripService.RemoveTripMember:input_type -> loci.trip.RemoveTripMemberRequest
-	121, // 136: loci.trip.TripService.SetTripPlanningRules:input_type -> loci.trip.SetTripPlanningRulesRequest
-	122, // 137: loci.trip.TripService.AddTripComment:input_type -> loci.trip.AddTripCommentRequest
-	123, // 138: loci.trip.TripService.ListTripComments:input_type -> loci.trip.ListTripCommentsRequest
-	124, // 139: loci.trip.TripService.DeleteTripComment:input_type -> loci.trip.DeleteTripCommentRequest
-	125, // 140: loci.trip.TripService.ReportTripComment:input_type -> loci.trip.ReportTripCommentRequest
-	126, // 141: loci.trip.TripService.ListReportedTripComments:input_type -> loci.trip.ListReportedTripCommentsRequest
-	127, // 142: loci.trip.TripService.ResolveTripCommentReport:input_type -> loci.trip.ResolveTripCommentReportRequest
-	33,  // 143: loci.trip.TripService.SaveTrip:output_type -> loci.trip.TripDraft
-	33,  // 144: loci.trip.TripService.GetTrip:output_type -> loci.trip.TripDraft
-	33,  // 145: loci.trip.TripService.GetTripForSession:output_type -> loci.trip.TripDraft
-	49,  // 146: loci.trip.TripService.ListTrips:output_type -> loci.trip.ListTripsResponse
-	33,  // 147: loci.trip.TripService.SetTripKept:output_type -> loci.trip.TripDraft
-	33,  // 148: loci.trip.TripService.RenameTrip:output_type -> loci.trip.TripDraft
-	87,  // 149: loci.trip.TripService.DeleteTrip:output_type -> loci.trip.DeleteTripResponse
-	33,  // 150: loci.trip.TripService.RestoreDeletedTrip:output_type -> loci.trip.TripDraft
-	33,  // 151: loci.trip.TripService.AddDay:output_type -> loci.trip.TripDraft
-	33,  // 152: loci.trip.TripService.RemoveDay:output_type -> loci.trip.TripDraft
-	33,  // 153: loci.trip.TripService.SetStopNote:output_type -> loci.trip.TripDraft
-	33,  // 154: loci.trip.TripService.SetStopLocked:output_type -> loci.trip.TripDraft
-	96,  // 155: loci.trip.TripService.SuggestStopOrder:output_type -> loci.trip.SuggestStopOrderResponse
-	99,  // 156: loci.trip.TripService.ListTripVersions:output_type -> loci.trip.ListTripVersionsResponse
-	33,  // 157: loci.trip.TripService.GetTripVersion:output_type -> loci.trip.TripDraft
-	33,  // 158: loci.trip.TripService.RestoreTripVersion:output_type -> loci.trip.TripDraft
-	59,  // 159: loci.trip.TripService.ShareTrip:output_type -> loci.trip.ShareTripResponse
-	52,  // 160: loci.trip.TripService.SetTripVisibility:output_type -> loci.trip.SetTripVisibilityResponse
-	33,  // 161: loci.trip.TripService.GetSharedTrip:output_type -> loci.trip.TripDraft
-	33,  // 162: loci.trip.TripService.GetFriendTrip:output_type -> loci.trip.TripDraft
-	49,  // 163: loci.trip.TripService.ListFriendTrips:output_type -> loci.trip.ListTripsResponse
-	49,  // 164: loci.trip.TripService.ListUserTrips:output_type -> loci.trip.ListTripsResponse
-	58,  // 165: loci.trip.TripService.CopyTrip:output_type -> loci.trip.CopyTripResponse
-	33,  // 166: loci.trip.TripService.ReorderStops:output_type -> loci.trip.TripDraft
-	33,  // 167: loci.trip.TripService.RenameStop:output_type -> loci.trip.TripDraft
-	33,  // 168: loci.trip.TripService.EditStopDuration:output_type -> loci.trip.TripDraft
-	33,  // 169: loci.trip.TripService.SetConstraint:output_type -> loci.trip.TripDraft
-	33,  // 170: loci.trip.TripService.AddStop:output_type -> loci.trip.TripDraft
-	33,  // 171: loci.trip.TripService.RemoveStop:output_type -> loci.trip.TripDraft
-	33,  // 172: loci.trip.TripService.MoveStop:output_type -> loci.trip.TripDraft
-	79,  // 173: loci.trip.TripService.FixDay:output_type -> loci.trip.FixDayResponse
-	33,  // 174: loci.trip.TripService.ReplaceStop:output_type -> loci.trip.TripDraft
-	33,  // 175: loci.trip.TripService.SetTripDates:output_type -> loci.trip.TripDraft
-	33,  // 176: loci.trip.TripService.SetStay:output_type -> loci.trip.TripDraft
-	33,  // 177: loci.trip.TripService.ClearStay:output_type -> loci.trip.TripDraft
-	28,  // 178: loci.trip.TripService.GetStayTransport:output_type -> loci.trip.GetStayTransportResponse
-	33,  // 179: loci.trip.TripService.AddFlight:output_type -> loci.trip.TripDraft
-	33,  // 180: loci.trip.TripService.RemoveFlight:output_type -> loci.trip.TripDraft
-	70,  // 181: loci.trip.TripService.BuildFlightLinks:output_type -> loci.trip.BuildFlightLinksResponse
-	72,  // 182: loci.trip.TripService.SearchAirports:output_type -> loci.trip.SearchAirportsResponse
-	74,  // 183: loci.trip.TripService.ResolveFlightDestination:output_type -> loci.trip.ResolveFlightDestinationResponse
-	103, // 184: loci.trip.TripService.ExportTrip:output_type -> loci.trip.ExportTripResponse
-	37,  // 185: loci.trip.TripService.SuggestPacking:output_type -> loci.trip.SuggestPackingResponse
-	40,  // 186: loci.trip.TripService.GetTripChecklist:output_type -> loci.trip.GetTripChecklistResponse
-	38,  // 187: loci.trip.TripService.UpsertChecklistItem:output_type -> loci.trip.ChecklistItem
-	43,  // 188: loci.trip.TripService.DeleteChecklistItem:output_type -> loci.trip.DeleteChecklistItemResponse
-	45,  // 189: loci.trip.TripService.DismissPackingSuggestion:output_type -> loci.trip.DismissPackingSuggestionResponse
-	128, // 190: loci.trip.TripService.CreateTripInvite:output_type -> loci.trip.TripInvite
-	129, // 191: loci.trip.TripService.GetTripInvite:output_type -> loci.trip.TripInvitePreview
-	130, // 192: loci.trip.TripService.AcceptTripInvite:output_type -> loci.trip.AcceptTripInviteResponse
-	131, // 193: loci.trip.TripService.RevokeTripInvite:output_type -> loci.trip.RevokeTripInviteResponse
-	132, // 194: loci.trip.TripService.ListTripMembers:output_type -> loci.trip.ListTripMembersResponse
-	133, // 195: loci.trip.TripService.RemoveTripMember:output_type -> loci.trip.RemoveTripMemberResponse
-	134, // 196: loci.trip.TripService.SetTripPlanningRules:output_type -> loci.trip.SetTripPlanningRulesResponse
-	135, // 197: loci.trip.TripService.AddTripComment:output_type -> loci.trip.TripComment
-	136, // 198: loci.trip.TripService.ListTripComments:output_type -> loci.trip.ListTripCommentsResponse
-	137, // 199: loci.trip.TripService.DeleteTripComment:output_type -> loci.trip.DeleteTripCommentResponse
-	138, // 200: loci.trip.TripService.ReportTripComment:output_type -> loci.trip.ReportTripCommentResponse
-	139, // 201: loci.trip.TripService.ListReportedTripComments:output_type -> loci.trip.ListReportedTripCommentsResponse
-	140, // 202: loci.trip.TripService.ResolveTripCommentReport:output_type -> loci.trip.ResolveTripCommentReportResponse
-	143, // [143:203] is the sub-list for method output_type
-	83,  // [83:143] is the sub-list for method input_type
-	83,  // [83:83] is the sub-list for extension type_name
-	83,  // [83:83] is the sub-list for extension extendee
-	0,   // [0:83] is the sub-list for field type_name
+	108, // 40: loci.trip.TripDraft.finished_at:type_name -> google.protobuf.Timestamp
+	33,  // 41: loci.trip.TripSnapshot.trip:type_name -> loci.trip.TripDraft
+	108, // 42: loci.trip.TripSnapshot.created_at:type_name -> google.protobuf.Timestamp
+	9,   // 43: loci.trip.PackingSuggestion.category:type_name -> loci.trip.PackingCategory
+	35,  // 44: loci.trip.SuggestPackingResponse.suggestions:type_name -> loci.trip.PackingSuggestion
+	10,  // 45: loci.trip.ChecklistItem.kind:type_name -> loci.trip.ChecklistItemKind
+	108, // 46: loci.trip.ChecklistItem.updated_at:type_name -> google.protobuf.Timestamp
+	38,  // 47: loci.trip.GetTripChecklistResponse.items:type_name -> loci.trip.ChecklistItem
+	38,  // 48: loci.trip.UpsertChecklistItemRequest.item:type_name -> loci.trip.ChecklistItem
+	33,  // 49: loci.trip.SaveTripRequest.trip:type_name -> loci.trip.TripDraft
+	112, // 50: loci.trip.ListTripsRequest.pagination:type_name -> loci.common.PaginationRequest
+	11,  // 51: loci.trip.ListTripsRequest.filter:type_name -> loci.trip.TripListFilter
+	33,  // 52: loci.trip.ListTripsResponse.trips:type_name -> loci.trip.TripDraft
+	113, // 53: loci.trip.ListTripsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	0,   // 54: loci.trip.SetTripVisibilityRequest.visibility:type_name -> loci.trip.TripVisibility
+	0,   // 55: loci.trip.SetTripVisibilityResponse.visibility:type_name -> loci.trip.TripVisibility
+	112, // 56: loci.trip.ListFriendTripsRequest.pagination:type_name -> loci.common.PaginationRequest
+	112, // 57: loci.trip.ListUserTripsRequest.pagination:type_name -> loci.common.PaginationRequest
+	15,  // 58: loci.trip.SetConstraintRequest.constraints:type_name -> loci.trip.TripConstraint
+	22,  // 59: loci.trip.SetStayRequest.stay:type_name -> loci.trip.TripStay
+	32,  // 60: loci.trip.AddFlightRequest.flight:type_name -> loci.trip.TripFlight
+	29,  // 61: loci.trip.BuildFlightLinksRequest.origin:type_name -> loci.trip.FlightPlace
+	29,  // 62: loci.trip.BuildFlightLinksRequest.destination:type_name -> loci.trip.FlightPlace
+	7,   // 63: loci.trip.BuildFlightLinksRequest.cabin:type_name -> loci.trip.FlightCabin
+	30,  // 64: loci.trip.BuildFlightLinksResponse.links:type_name -> loci.trip.FlightLink
+	31,  // 65: loci.trip.SearchAirportsResponse.options:type_name -> loci.trip.FlightPlaceOption
+	31,  // 66: loci.trip.ResolveFlightDestinationResponse.destination:type_name -> loci.trip.FlightPlaceOption
+	16,  // 67: loci.trip.AddStopRequest.stop:type_name -> loci.trip.TripStop
+	13,  // 68: loci.trip.FixChange.kind:type_name -> loci.trip.FixChangeKind
+	12,  // 69: loci.trip.FixDayRequest.reason:type_name -> loci.trip.FixReason
+	33,  // 70: loci.trip.FixDayResponse.trip:type_name -> loci.trip.TripDraft
+	77,  // 71: loci.trip.FixDayResponse.changes:type_name -> loci.trip.FixChange
+	80,  // 72: loci.trip.FixDayResponse.finish:type_name -> loci.trip.DayFinish
+	114, // 73: loci.trip.DayFinish.unlocked:type_name -> loci.achievement.Achievement
+	16,  // 74: loci.trip.ReplaceStopRequest.replacement:type_name -> loci.trip.TripStop
+	93,  // 75: loci.trip.RoutePoint.position:type_name -> loci.trip.RoutePosition
+	94,  // 76: loci.trip.SuggestStopOrderRequest.points:type_name -> loci.trip.RoutePoint
+	93,  // 77: loci.trip.SuggestStopOrderRequest.origin:type_name -> loci.trip.RoutePosition
+	93,  // 78: loci.trip.SuggestStopOrderRequest.end:type_name -> loci.trip.RoutePosition
+	108, // 79: loci.trip.TripVersion.created_at:type_name -> google.protobuf.Timestamp
+	112, // 80: loci.trip.ListTripVersionsRequest.pagination:type_name -> loci.common.PaginationRequest
+	97,  // 81: loci.trip.ListTripVersionsResponse.versions:type_name -> loci.trip.TripVersion
+	113, // 82: loci.trip.ListTripVersionsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	14,  // 83: loci.trip.ExportTripRequest.format:type_name -> loci.trip.ExportFormat
+	46,  // 84: loci.trip.TripService.SaveTrip:input_type -> loci.trip.SaveTripRequest
+	47,  // 85: loci.trip.TripService.GetTrip:input_type -> loci.trip.GetTripRequest
+	81,  // 86: loci.trip.TripService.GetTripForSession:input_type -> loci.trip.GetTripForSessionRequest
+	48,  // 87: loci.trip.TripService.ListTrips:input_type -> loci.trip.ListTripsRequest
+	84,  // 88: loci.trip.TripService.SetTripKept:input_type -> loci.trip.SetTripKeptRequest
+	85,  // 89: loci.trip.TripService.RenameTrip:input_type -> loci.trip.RenameTripRequest
+	86,  // 90: loci.trip.TripService.DeleteTrip:input_type -> loci.trip.DeleteTripRequest
+	88,  // 91: loci.trip.TripService.RestoreDeletedTrip:input_type -> loci.trip.RestoreDeletedTripRequest
+	89,  // 92: loci.trip.TripService.AddDay:input_type -> loci.trip.AddDayRequest
+	90,  // 93: loci.trip.TripService.RemoveDay:input_type -> loci.trip.RemoveDayRequest
+	91,  // 94: loci.trip.TripService.SetStopNote:input_type -> loci.trip.SetStopNoteRequest
+	92,  // 95: loci.trip.TripService.SetStopLocked:input_type -> loci.trip.SetStopLockedRequest
+	95,  // 96: loci.trip.TripService.SuggestStopOrder:input_type -> loci.trip.SuggestStopOrderRequest
+	98,  // 97: loci.trip.TripService.ListTripVersions:input_type -> loci.trip.ListTripVersionsRequest
+	100, // 98: loci.trip.TripService.GetTripVersion:input_type -> loci.trip.GetTripVersionRequest
+	101, // 99: loci.trip.TripService.RestoreTripVersion:input_type -> loci.trip.RestoreTripVersionRequest
+	50,  // 100: loci.trip.TripService.ShareTrip:input_type -> loci.trip.ShareTripRequest
+	51,  // 101: loci.trip.TripService.SetTripVisibility:input_type -> loci.trip.SetTripVisibilityRequest
+	53,  // 102: loci.trip.TripService.GetSharedTrip:input_type -> loci.trip.GetSharedTripRequest
+	54,  // 103: loci.trip.TripService.GetFriendTrip:input_type -> loci.trip.GetFriendTripRequest
+	55,  // 104: loci.trip.TripService.ListFriendTrips:input_type -> loci.trip.ListFriendTripsRequest
+	56,  // 105: loci.trip.TripService.ListUserTrips:input_type -> loci.trip.ListUserTripsRequest
+	57,  // 106: loci.trip.TripService.CopyTrip:input_type -> loci.trip.CopyTripRequest
+	60,  // 107: loci.trip.TripService.ReorderStops:input_type -> loci.trip.ReorderStopsRequest
+	61,  // 108: loci.trip.TripService.RenameStop:input_type -> loci.trip.RenameStopRequest
+	62,  // 109: loci.trip.TripService.EditStopDuration:input_type -> loci.trip.EditStopDurationRequest
+	63,  // 110: loci.trip.TripService.SetConstraint:input_type -> loci.trip.SetConstraintRequest
+	75,  // 111: loci.trip.TripService.AddStop:input_type -> loci.trip.AddStopRequest
+	82,  // 112: loci.trip.TripService.RemoveStop:input_type -> loci.trip.RemoveStopRequest
+	76,  // 113: loci.trip.TripService.MoveStop:input_type -> loci.trip.MoveStopRequest
+	78,  // 114: loci.trip.TripService.FixDay:input_type -> loci.trip.FixDayRequest
+	83,  // 115: loci.trip.TripService.ReplaceStop:input_type -> loci.trip.ReplaceStopRequest
+	64,  // 116: loci.trip.TripService.SetTripDates:input_type -> loci.trip.SetTripDatesRequest
+	65,  // 117: loci.trip.TripService.SetStay:input_type -> loci.trip.SetStayRequest
+	66,  // 118: loci.trip.TripService.ClearStay:input_type -> loci.trip.ClearStayRequest
+	27,  // 119: loci.trip.TripService.GetStayTransport:input_type -> loci.trip.GetStayTransportRequest
+	67,  // 120: loci.trip.TripService.AddFlight:input_type -> loci.trip.AddFlightRequest
+	68,  // 121: loci.trip.TripService.RemoveFlight:input_type -> loci.trip.RemoveFlightRequest
+	69,  // 122: loci.trip.TripService.BuildFlightLinks:input_type -> loci.trip.BuildFlightLinksRequest
+	71,  // 123: loci.trip.TripService.SearchAirports:input_type -> loci.trip.SearchAirportsRequest
+	73,  // 124: loci.trip.TripService.ResolveFlightDestination:input_type -> loci.trip.ResolveFlightDestinationRequest
+	102, // 125: loci.trip.TripService.ExportTrip:input_type -> loci.trip.ExportTripRequest
+	36,  // 126: loci.trip.TripService.SuggestPacking:input_type -> loci.trip.SuggestPackingRequest
+	39,  // 127: loci.trip.TripService.GetTripChecklist:input_type -> loci.trip.GetTripChecklistRequest
+	41,  // 128: loci.trip.TripService.UpsertChecklistItem:input_type -> loci.trip.UpsertChecklistItemRequest
+	42,  // 129: loci.trip.TripService.DeleteChecklistItem:input_type -> loci.trip.DeleteChecklistItemRequest
+	44,  // 130: loci.trip.TripService.DismissPackingSuggestion:input_type -> loci.trip.DismissPackingSuggestionRequest
+	115, // 131: loci.trip.TripService.CreateTripInvite:input_type -> loci.trip.CreateTripInviteRequest
+	116, // 132: loci.trip.TripService.GetTripInvite:input_type -> loci.trip.GetTripInviteRequest
+	117, // 133: loci.trip.TripService.AcceptTripInvite:input_type -> loci.trip.AcceptTripInviteRequest
+	118, // 134: loci.trip.TripService.RevokeTripInvite:input_type -> loci.trip.RevokeTripInviteRequest
+	119, // 135: loci.trip.TripService.ListTripMembers:input_type -> loci.trip.ListTripMembersRequest
+	120, // 136: loci.trip.TripService.RemoveTripMember:input_type -> loci.trip.RemoveTripMemberRequest
+	121, // 137: loci.trip.TripService.SetTripPlanningRules:input_type -> loci.trip.SetTripPlanningRulesRequest
+	122, // 138: loci.trip.TripService.AddTripComment:input_type -> loci.trip.AddTripCommentRequest
+	123, // 139: loci.trip.TripService.ListTripComments:input_type -> loci.trip.ListTripCommentsRequest
+	124, // 140: loci.trip.TripService.DeleteTripComment:input_type -> loci.trip.DeleteTripCommentRequest
+	125, // 141: loci.trip.TripService.ReportTripComment:input_type -> loci.trip.ReportTripCommentRequest
+	126, // 142: loci.trip.TripService.ListReportedTripComments:input_type -> loci.trip.ListReportedTripCommentsRequest
+	127, // 143: loci.trip.TripService.ResolveTripCommentReport:input_type -> loci.trip.ResolveTripCommentReportRequest
+	33,  // 144: loci.trip.TripService.SaveTrip:output_type -> loci.trip.TripDraft
+	33,  // 145: loci.trip.TripService.GetTrip:output_type -> loci.trip.TripDraft
+	33,  // 146: loci.trip.TripService.GetTripForSession:output_type -> loci.trip.TripDraft
+	49,  // 147: loci.trip.TripService.ListTrips:output_type -> loci.trip.ListTripsResponse
+	33,  // 148: loci.trip.TripService.SetTripKept:output_type -> loci.trip.TripDraft
+	33,  // 149: loci.trip.TripService.RenameTrip:output_type -> loci.trip.TripDraft
+	87,  // 150: loci.trip.TripService.DeleteTrip:output_type -> loci.trip.DeleteTripResponse
+	33,  // 151: loci.trip.TripService.RestoreDeletedTrip:output_type -> loci.trip.TripDraft
+	33,  // 152: loci.trip.TripService.AddDay:output_type -> loci.trip.TripDraft
+	33,  // 153: loci.trip.TripService.RemoveDay:output_type -> loci.trip.TripDraft
+	33,  // 154: loci.trip.TripService.SetStopNote:output_type -> loci.trip.TripDraft
+	33,  // 155: loci.trip.TripService.SetStopLocked:output_type -> loci.trip.TripDraft
+	96,  // 156: loci.trip.TripService.SuggestStopOrder:output_type -> loci.trip.SuggestStopOrderResponse
+	99,  // 157: loci.trip.TripService.ListTripVersions:output_type -> loci.trip.ListTripVersionsResponse
+	33,  // 158: loci.trip.TripService.GetTripVersion:output_type -> loci.trip.TripDraft
+	33,  // 159: loci.trip.TripService.RestoreTripVersion:output_type -> loci.trip.TripDraft
+	59,  // 160: loci.trip.TripService.ShareTrip:output_type -> loci.trip.ShareTripResponse
+	52,  // 161: loci.trip.TripService.SetTripVisibility:output_type -> loci.trip.SetTripVisibilityResponse
+	33,  // 162: loci.trip.TripService.GetSharedTrip:output_type -> loci.trip.TripDraft
+	33,  // 163: loci.trip.TripService.GetFriendTrip:output_type -> loci.trip.TripDraft
+	49,  // 164: loci.trip.TripService.ListFriendTrips:output_type -> loci.trip.ListTripsResponse
+	49,  // 165: loci.trip.TripService.ListUserTrips:output_type -> loci.trip.ListTripsResponse
+	58,  // 166: loci.trip.TripService.CopyTrip:output_type -> loci.trip.CopyTripResponse
+	33,  // 167: loci.trip.TripService.ReorderStops:output_type -> loci.trip.TripDraft
+	33,  // 168: loci.trip.TripService.RenameStop:output_type -> loci.trip.TripDraft
+	33,  // 169: loci.trip.TripService.EditStopDuration:output_type -> loci.trip.TripDraft
+	33,  // 170: loci.trip.TripService.SetConstraint:output_type -> loci.trip.TripDraft
+	33,  // 171: loci.trip.TripService.AddStop:output_type -> loci.trip.TripDraft
+	33,  // 172: loci.trip.TripService.RemoveStop:output_type -> loci.trip.TripDraft
+	33,  // 173: loci.trip.TripService.MoveStop:output_type -> loci.trip.TripDraft
+	79,  // 174: loci.trip.TripService.FixDay:output_type -> loci.trip.FixDayResponse
+	33,  // 175: loci.trip.TripService.ReplaceStop:output_type -> loci.trip.TripDraft
+	33,  // 176: loci.trip.TripService.SetTripDates:output_type -> loci.trip.TripDraft
+	33,  // 177: loci.trip.TripService.SetStay:output_type -> loci.trip.TripDraft
+	33,  // 178: loci.trip.TripService.ClearStay:output_type -> loci.trip.TripDraft
+	28,  // 179: loci.trip.TripService.GetStayTransport:output_type -> loci.trip.GetStayTransportResponse
+	33,  // 180: loci.trip.TripService.AddFlight:output_type -> loci.trip.TripDraft
+	33,  // 181: loci.trip.TripService.RemoveFlight:output_type -> loci.trip.TripDraft
+	70,  // 182: loci.trip.TripService.BuildFlightLinks:output_type -> loci.trip.BuildFlightLinksResponse
+	72,  // 183: loci.trip.TripService.SearchAirports:output_type -> loci.trip.SearchAirportsResponse
+	74,  // 184: loci.trip.TripService.ResolveFlightDestination:output_type -> loci.trip.ResolveFlightDestinationResponse
+	103, // 185: loci.trip.TripService.ExportTrip:output_type -> loci.trip.ExportTripResponse
+	37,  // 186: loci.trip.TripService.SuggestPacking:output_type -> loci.trip.SuggestPackingResponse
+	40,  // 187: loci.trip.TripService.GetTripChecklist:output_type -> loci.trip.GetTripChecklistResponse
+	38,  // 188: loci.trip.TripService.UpsertChecklistItem:output_type -> loci.trip.ChecklistItem
+	43,  // 189: loci.trip.TripService.DeleteChecklistItem:output_type -> loci.trip.DeleteChecklistItemResponse
+	45,  // 190: loci.trip.TripService.DismissPackingSuggestion:output_type -> loci.trip.DismissPackingSuggestionResponse
+	128, // 191: loci.trip.TripService.CreateTripInvite:output_type -> loci.trip.TripInvite
+	129, // 192: loci.trip.TripService.GetTripInvite:output_type -> loci.trip.TripInvitePreview
+	130, // 193: loci.trip.TripService.AcceptTripInvite:output_type -> loci.trip.AcceptTripInviteResponse
+	131, // 194: loci.trip.TripService.RevokeTripInvite:output_type -> loci.trip.RevokeTripInviteResponse
+	132, // 195: loci.trip.TripService.ListTripMembers:output_type -> loci.trip.ListTripMembersResponse
+	133, // 196: loci.trip.TripService.RemoveTripMember:output_type -> loci.trip.RemoveTripMemberResponse
+	134, // 197: loci.trip.TripService.SetTripPlanningRules:output_type -> loci.trip.SetTripPlanningRulesResponse
+	135, // 198: loci.trip.TripService.AddTripComment:output_type -> loci.trip.TripComment
+	136, // 199: loci.trip.TripService.ListTripComments:output_type -> loci.trip.ListTripCommentsResponse
+	137, // 200: loci.trip.TripService.DeleteTripComment:output_type -> loci.trip.DeleteTripCommentResponse
+	138, // 201: loci.trip.TripService.ReportTripComment:output_type -> loci.trip.ReportTripCommentResponse
+	139, // 202: loci.trip.TripService.ListReportedTripComments:output_type -> loci.trip.ListReportedTripCommentsResponse
+	140, // 203: loci.trip.TripService.ResolveTripCommentReport:output_type -> loci.trip.ResolveTripCommentReportResponse
+	144, // [144:204] is the sub-list for method output_type
+	84,  // [84:144] is the sub-list for method input_type
+	84,  // [84:84] is the sub-list for extension type_name
+	84,  // [84:84] is the sub-list for extension extendee
+	0,   // [0:84] is the sub-list for field type_name
 }
 
 func init() { file_loci_trip_trip_proto_init() }

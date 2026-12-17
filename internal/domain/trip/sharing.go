@@ -211,6 +211,9 @@ func (r *sharingRepository) loadOne(ctx context.Context, where string, arg any) 
 	if err := r.days.loadDays(ctx, t); err != nil {
 		return nil, err
 	}
+	if err := r.days.loadVisits(ctx, []*Trip{t}); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -288,6 +291,9 @@ func (r *sharingRepository) listTripsOrdered(ctx context.Context, where, order s
 		if err := r.days.loadDays(ctx, t); err != nil {
 			return nil, 0, err
 		}
+	}
+	if err := r.days.loadVisits(ctx, trips); err != nil {
+		return nil, 0, err
 	}
 	return trips, total, nil
 }
@@ -369,6 +375,17 @@ func (h *Handler) respondShared(ctx context.Context, viewer uuid.UUID, t *Trip) 
 	return redactForViewer(p, t.ShareDetails, h.owner(ctx, t.UserID))
 }
 
+// clearHistoryTicks hides which stops were ticked from the owner's visit
+// history: it says something of their travel history, so no other viewer
+// (stranger, friend or member) is shown it.
+func clearHistoryTicks(p *tripv1.TripDraft) {
+	for _, d := range p.GetDays() {
+		for _, s := range d.GetStops() {
+			s.FromHistory = false
+		}
+	}
+}
+
 func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.PublicUser) *tripv1.TripDraft {
 	// A public trip's link is no secret (the trip is listed on the owner's
 	// profile) and it is how a signed-out visitor opens it. Every other
@@ -386,6 +403,7 @@ func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.Pub
 			s.Locked = false
 		}
 	}
+	clearHistoryTicks(p)
 	if !shareDetails {
 		for _, d := range p.GetDays() {
 			for _, s := range d.GetStops() {

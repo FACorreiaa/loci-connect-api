@@ -1,13 +1,9 @@
 package api
 
 import (
-	"context"
-	"io"
-	"log/slog"
 	"testing"
 
 	achievementv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/achievement"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/gamification"
@@ -16,9 +12,9 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/tripaction"
 )
 
-// A day a fix's skip finished pays as MarkStop pays (gamification
-// field.go): the points, finished only when they were paid, the trip's
-// completion and what unlocked.
+// A day a fix's skip finished maps as MarkStop reports (gamification
+// field.go): the points, the day and the trip finished only on the call that
+// stamped them, whatever was paid, and what unlocked.
 func TestDayFinisherMapsLikeMarkStop(t *testing.T) {
 	unlocked := []*achievementv1.Achievement{{Id: "day-walker"}}
 	cases := []struct {
@@ -28,13 +24,23 @@ func TestDayFinisherMapsLikeMarkStop(t *testing.T) {
 	}{
 		{
 			"paid, trip done",
-			gamification.DayResult{Result: gamification.Result{Points: 40, Unlocked: unlocked}, TripCompleted: true},
+			gamification.DayResult{Result: gamification.Result{Points: 40, Unlocked: unlocked}, DayFinished: true, TripCompleted: true},
 			trip.DayFinish{PointsAwarded: 40, DayFinished: true, TripFinished: true, Unlocked: unlocked},
 		},
 		{
 			"paid",
-			gamification.DayResult{Result: gamification.Result{Points: 25}},
+			gamification.DayResult{Result: gamification.Result{Points: 25}, DayFinished: true},
 			trip.DayFinish{PointsAwarded: 25, DayFinished: true},
+		},
+		{
+			"points off",
+			gamification.DayResult{DayFinished: true},
+			trip.DayFinish{DayFinished: true},
+		},
+		{
+			"paid late",
+			gamification.DayResult{Result: gamification.Result{Points: 15}},
+			trip.DayFinish{PointsAwarded: 15},
 		},
 		{"paid before, or not finished", gamification.DayResult{}, trip.DayFinish{}},
 	}
@@ -43,13 +49,6 @@ func TestDayFinisherMapsLikeMarkStop(t *testing.T) {
 			require.Equal(t, c.want, dayFinishOf(c.in))
 		})
 	}
-
-	// Points off: FinishDayIfDone answers zero without reading anything.
-	var f tripaction.DayFinisher = dayFinisher{g: gamification.NewService(nil, nil, nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)), false)}
-	got, err := f.FinishDayIfDone(context.Background(), uuid.New(), uuid.New(), uuid.New())
-	require.NoError(t, err)
-	require.Equal(t, trip.DayFinish{}, got)
 }
 
 // A dependency that is not built is a nil interface, never a nil pointer
@@ -127,4 +126,13 @@ func TestFixMyDayOnIsTheFixersSwitch(t *testing.T) {
 			require.Equal(t, tc.want, fixMyDayOn(tripaction.FixConfig{Enabled: tc.enabled}, tc.fixer))
 		})
 	}
+}
+
+// trip_progress is reported from the value that gates GetTripProgress and
+// MarkSeenStops: the flag, and a handler to answer them.
+func TestTripProgressOn(t *testing.T) {
+	h := &gamification.Handler{}
+	require.False(t, tripProgressOn(true, nil), "no handler to answer")
+	require.False(t, tripProgressOn(false, h), "flag off")
+	require.True(t, tripProgressOn(true, h))
 }

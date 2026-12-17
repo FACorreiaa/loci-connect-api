@@ -2166,8 +2166,12 @@ type MarkStopRequest struct {
 	// to the place within the last 7 days also dates the visit, which is
 	// otherwise dated when the server receives the mark.
 	DeviceLocation *travelhistory.DeviceFix `protobuf:"bytes,6,opt,name=device_location,json=deviceLocation,proto3,oneof" json:"device_location,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// When the stop was marked on the device, for a mark kept offline and sent
+	// later. Dates the walk when it is in the past and no older than a kept
+	// mark may be; otherwise the server's time is used.
+	MarkedAt      *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=marked_at,json=markedAt,proto3,oneof" json:"marked_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MarkStopRequest) Reset() {
@@ -2242,6 +2246,13 @@ func (x *MarkStopRequest) GetDeviceLocation() *travelhistory.DeviceFix {
 	return nil
 }
 
+func (x *MarkStopRequest) GetMarkedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.MarkedAt
+	}
+	return nil
+}
+
 type MarkStopResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Status        trip.TripStopStatus    `protobuf:"varint,1,opt,name=status,proto3,enum=loci.trip.TripStopStatus" json:"status,omitempty"`
@@ -2258,6 +2269,8 @@ type MarkStopResponse struct {
 	// the client must not send RecordVisit for it as well. Servers that predate
 	// this leave it false.
 	VisitRecorded bool `protobuf:"varint,7,opt,name=visit_recorded,json=visitRecorded,proto3" json:"visit_recorded,omitempty"`
+	// True when this call made every stop of the finished trip done.
+	EveryStop     bool `protobuf:"varint,8,opt,name=every_stop,json=everyStop,proto3" json:"every_stop,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2337,6 +2350,13 @@ func (x *MarkStopResponse) GetUnlocked() []*achievement.Achievement {
 func (x *MarkStopResponse) GetVisitRecorded() bool {
 	if x != nil {
 		return x.VisitRecorded
+	}
+	return false
+}
+
+func (x *MarkStopResponse) GetEveryStop() bool {
+	if x != nil {
+		return x.EveryStop
 	}
 	return false
 }
@@ -2541,6 +2561,302 @@ func (*MarkAchievementsSeenResponse) Descriptor() ([]byte, []int) {
 	return file_loci_gamification_gamification_proto_rawDescGZIP(), []int{29}
 }
 
+type GetTripProgressRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TripId        string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetTripProgressRequest) Reset() {
+	*x = GetTripProgressRequest{}
+	mi := &file_loci_gamification_gamification_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTripProgressRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTripProgressRequest) ProtoMessage() {}
+
+func (x *GetTripProgressRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_gamification_gamification_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetTripProgressRequest.ProtoReflect.Descriptor instead.
+func (*GetTripProgressRequest) Descriptor() ([]byte, []int) {
+	return file_loci_gamification_gamification_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *GetTripProgressRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+// SeenStop is an open or skipped stop whose place the owner already visited
+// outside this trip.
+type SeenStop struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	StopId string                 `protobuf:"bytes,1,opt,name=stop_id,json=stopId,proto3" json:"stop_id,omitempty"`
+	// The latest such visit.
+	VisitedAt     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=visited_at,json=visitedAt,proto3" json:"visited_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SeenStop) Reset() {
+	*x = SeenStop{}
+	mi := &file_loci_gamification_gamification_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SeenStop) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SeenStop) ProtoMessage() {}
+
+func (x *SeenStop) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_gamification_gamification_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SeenStop.ProtoReflect.Descriptor instead.
+func (*SeenStop) Descriptor() ([]byte, []int) {
+	return file_loci_gamification_gamification_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *SeenStop) GetStopId() string {
+	if x != nil {
+		return x.StopId
+	}
+	return ""
+}
+
+func (x *SeenStop) GetVisitedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.VisitedAt
+	}
+	return nil
+}
+
+type GetTripProgressResponse struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	SeenBefore []*SeenStop            `protobuf:"bytes,1,rep,name=seen_before,json=seenBefore,proto3" json:"seen_before,omitempty"`
+	// Achievements (and track tiers) earned by marking stops of this trip,
+	// newest first.
+	Earned        []*achievement.AchievementSummary `protobuf:"bytes,2,rep,name=earned,proto3" json:"earned,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetTripProgressResponse) Reset() {
+	*x = GetTripProgressResponse{}
+	mi := &file_loci_gamification_gamification_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTripProgressResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTripProgressResponse) ProtoMessage() {}
+
+func (x *GetTripProgressResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_gamification_gamification_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetTripProgressResponse.ProtoReflect.Descriptor instead.
+func (*GetTripProgressResponse) Descriptor() ([]byte, []int) {
+	return file_loci_gamification_gamification_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *GetTripProgressResponse) GetSeenBefore() []*SeenStop {
+	if x != nil {
+		return x.SeenBefore
+	}
+	return nil
+}
+
+func (x *GetTripProgressResponse) GetEarned() []*achievement.AchievementSummary {
+	if x != nil {
+		return x.Earned
+	}
+	return nil
+}
+
+type MarkSeenStopsRequest struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TripId string                 `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	// The stops the owner was shown as seen before.
+	StopIds []string `protobuf:"bytes,2,rep,name=stop_ids,json=stopIds,proto3" json:"stop_ids,omitempty"`
+	// IANA zone of the device, as in DailyCheckInRequest.
+	Timezone      string `protobuf:"bytes,3,opt,name=timezone,proto3" json:"timezone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MarkSeenStopsRequest) Reset() {
+	*x = MarkSeenStopsRequest{}
+	mi := &file_loci_gamification_gamification_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MarkSeenStopsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MarkSeenStopsRequest) ProtoMessage() {}
+
+func (x *MarkSeenStopsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_gamification_gamification_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MarkSeenStopsRequest.ProtoReflect.Descriptor instead.
+func (*MarkSeenStopsRequest) Descriptor() ([]byte, []int) {
+	return file_loci_gamification_gamification_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *MarkSeenStopsRequest) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *MarkSeenStopsRequest) GetStopIds() []string {
+	if x != nil {
+		return x.StopIds
+	}
+	return nil
+}
+
+func (x *MarkSeenStopsRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
+}
+
+type MarkSeenStopsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The stops this call marked done.
+	MarkedStopIds []string `protobuf:"bytes,1,rep,name=marked_stop_ids,json=markedStopIds,proto3" json:"marked_stop_ids,omitempty"`
+	// Days this call finished.
+	DaysFinished int32 `protobuf:"varint,2,opt,name=days_finished,json=daysFinished,proto3" json:"days_finished,omitempty"`
+	// True when this call finished the whole trip.
+	TripFinished bool `protobuf:"varint,3,opt,name=trip_finished,json=tripFinished,proto3" json:"trip_finished,omitempty"`
+	// True when this call made every stop of the finished trip done.
+	EveryStop bool `protobuf:"varint,4,opt,name=every_stop,json=everyStop,proto3" json:"every_stop,omitempty"`
+	// Achievements (and track tiers) this call earned.
+	Unlocked      []*achievement.Achievement `protobuf:"bytes,5,rep,name=unlocked,proto3" json:"unlocked,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MarkSeenStopsResponse) Reset() {
+	*x = MarkSeenStopsResponse{}
+	mi := &file_loci_gamification_gamification_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MarkSeenStopsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MarkSeenStopsResponse) ProtoMessage() {}
+
+func (x *MarkSeenStopsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_gamification_gamification_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MarkSeenStopsResponse.ProtoReflect.Descriptor instead.
+func (*MarkSeenStopsResponse) Descriptor() ([]byte, []int) {
+	return file_loci_gamification_gamification_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *MarkSeenStopsResponse) GetMarkedStopIds() []string {
+	if x != nil {
+		return x.MarkedStopIds
+	}
+	return nil
+}
+
+func (x *MarkSeenStopsResponse) GetDaysFinished() int32 {
+	if x != nil {
+		return x.DaysFinished
+	}
+	return 0
+}
+
+func (x *MarkSeenStopsResponse) GetTripFinished() bool {
+	if x != nil {
+		return x.TripFinished
+	}
+	return false
+}
+
+func (x *MarkSeenStopsResponse) GetEveryStop() bool {
+	if x != nil {
+		return x.EveryStop
+	}
+	return false
+}
+
+func (x *MarkSeenStopsResponse) GetUnlocked() []*achievement.Achievement {
+	if x != nil {
+		return x.Unlocked
+	}
+	return nil
+}
+
 var File_loci_gamification_gamification_proto protoreflect.FileDescriptor
 
 const file_loci_gamification_gamification_proto_rawDesc = "" +
@@ -2695,7 +3011,7 @@ const file_loci_gamification_gamification_proto_rawDesc = "" +
 	"\x11friends_available\x18\f \x01(\bR\x10friendsAvailable\x12;\n" +
 	"\bpersonal\x18\r \x01(\v2\x1f.loci.gamification.PersonalWeekR\bpersonal\x12%\n" +
 	"\x0ehistory_locked\x18\x0e \x01(\bR\rhistoryLocked\x12\x1b\n" +
-	"\tme_hidden\x18\x0f \x01(\bR\bmeHidden\"\xc2\x02\n" +
+	"\tme_hidden\x18\x0f \x01(\bR\bmeHidden\"\x8e\x03\n" +
 	"\x0fMarkStopRequest\x12\"\n" +
 	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\x12 \n" +
 	"\x06day_id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x05dayId\x12\"\n" +
@@ -2703,8 +3019,11 @@ const file_loci_gamification_gamification_proto_rawDesc = "" +
 	"\x06status\x18\x04 \x01(\x0e2\x19.loci.trip.TripStopStatusB\n" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06status\x12%\n" +
 	"\btimezone\x18\x05 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18@R\btimezone\x12K\n" +
-	"\x0fdevice_location\x18\x06 \x01(\v2\x1d.loci.travelhistory.DeviceFixH\x00R\x0edeviceLocation\x88\x01\x01B\x12\n" +
-	"\x10_device_location\"\xc7\x02\n" +
+	"\x0fdevice_location\x18\x06 \x01(\v2\x1d.loci.travelhistory.DeviceFixH\x00R\x0edeviceLocation\x88\x01\x01\x12<\n" +
+	"\tmarked_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampH\x01R\bmarkedAt\x88\x01\x01B\x12\n" +
+	"\x10_device_locationB\f\n" +
+	"\n" +
+	"_marked_at\"\xe6\x02\n" +
 	"\x10MarkStopResponse\x121\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x19.loci.trip.TripStopStatusR\x06status\x12.\n" +
 	"\x0epoints_awarded\x18\x02 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\rpointsAwarded\x12!\n" +
@@ -2713,7 +3032,9 @@ const file_loci_gamification_gamification_proto_rawDesc = "" +
 	"\n" +
 	"week_score\x18\x05 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\tweekScore\x129\n" +
 	"\bunlocked\x18\x06 \x03(\v2\x1d.loci.achievement.AchievementR\bunlocked\x12%\n" +
-	"\x0evisit_recorded\x18\a \x01(\bR\rvisitRecorded\"?\n" +
+	"\x0evisit_recorded\x18\a \x01(\bR\rvisitRecorded\x12\x1d\n" +
+	"\n" +
+	"every_stop\x18\b \x01(\bR\teveryStop\"?\n" +
 	"\x17ListAchievementsRequest\x12$\n" +
 	"\auser_id\x18\x01 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\x06userId\"\xe5\x01\n" +
 	"\x18ListAchievementsResponse\x12A\n" +
@@ -2723,7 +3044,28 @@ const file_loci_gamification_gamification_proto_rawDesc = "" +
 	"\x15unseen_backfill_count\x18\x04 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\x13unseenBackfillCount\"B\n" +
 	"\x1bMarkAchievementsSeenRequest\x12#\n" +
 	"\x03ids\x18\x01 \x03(\tB\x11\xbaH\x0e\x92\x01\v\x10\xc8\x01\"\x06r\x04\x10\x01\x18@R\x03ids\"\x1e\n" +
-	"\x1cMarkAchievementsSeenResponse*\xbf\x03\n" +
+	"\x1cMarkAchievementsSeenResponse\"<\n" +
+	"\x16GetTripProgressRequest\x12\"\n" +
+	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\"g\n" +
+	"\bSeenStop\x12 \n" +
+	"\astop_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x06stopId\x129\n" +
+	"\n" +
+	"visited_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tvisitedAt\"\xaa\x01\n" +
+	"\x17GetTripProgressResponse\x12G\n" +
+	"\vseen_before\x18\x01 \x03(\v2\x1b.loci.gamification.SeenStopB\t\xbaH\x06\x92\x01\x03\x10\xf4\x03R\n" +
+	"seenBefore\x12F\n" +
+	"\x06earned\x18\x02 \x03(\v2$.loci.achievement.AchievementSummaryB\b\xbaH\x05\x92\x01\x02\x102R\x06earned\"\x91\x01\n" +
+	"\x14MarkSeenStopsRequest\x12\"\n" +
+	"\atrip_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\x06tripId\x12.\n" +
+	"\bstop_ids\x18\x02 \x03(\tB\x13\xbaH\x10\x92\x01\r\b\x01\x10\xf4\x03\"\x06r\x04\x10\x01\x18dR\astopIds\x12%\n" +
+	"\btimezone\x18\x03 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18@R\btimezone\"\xec\x01\n" +
+	"\x15MarkSeenStopsResponse\x12&\n" +
+	"\x0fmarked_stop_ids\x18\x01 \x03(\tR\rmarkedStopIds\x12,\n" +
+	"\rdays_finished\x18\x02 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\fdaysFinished\x12#\n" +
+	"\rtrip_finished\x18\x03 \x01(\bR\ftripFinished\x12\x1d\n" +
+	"\n" +
+	"every_stop\x18\x04 \x01(\bR\teveryStop\x129\n" +
+	"\bunlocked\x18\x05 \x03(\v2\x1d.loci.achievement.AchievementR\bunlocked*\xbf\x03\n" +
 	"\n" +
 	"PointsKind\x12\x1b\n" +
 	"\x17POINTS_KIND_UNSPECIFIED\x10\x00\x12\"\n" +
@@ -2767,7 +3109,7 @@ const file_loci_gamification_gamification_proto_rawDesc = "" +
 	"\x1eFIELD_BOARD_METRIC_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aFIELD_BOARD_METRIC_OVERALL\x10\x01\x12\"\n" +
 	"\x1eFIELD_BOARD_METRIC_PLACES_KEPT\x10\x02\x12$\n" +
-	" FIELD_BOARD_METRIC_DAYS_FINISHED\x10\x032\xa4\b\n" +
+	" FIELD_BOARD_METRIC_DAYS_FINISHED\x10\x032\xf2\t\n" +
 	"\x13GamificationService\x12b\n" +
 	"\rGetMyProgress\x12'.loci.gamification.GetMyProgressRequest\x1a(.loci.gamification.GetMyProgressResponse\x12_\n" +
 	"\fDailyCheckIn\x12&.loci.gamification.DailyCheckInRequest\x1a'.loci.gamification.DailyCheckInResponse\x12e\n" +
@@ -2778,7 +3120,9 @@ const file_loci_gamification_gamification_proto_rawDesc = "" +
 	"\rGetFieldBoard\x12'.loci.gamification.GetFieldBoardRequest\x1a(.loci.gamification.GetFieldBoardResponse\x12S\n" +
 	"\bMarkStop\x12\".loci.gamification.MarkStopRequest\x1a#.loci.gamification.MarkStopResponse\x12k\n" +
 	"\x10ListAchievements\x12*.loci.gamification.ListAchievementsRequest\x1a+.loci.gamification.ListAchievementsResponse\x12w\n" +
-	"\x14MarkAchievementsSeen\x12..loci.gamification.MarkAchievementsSeenRequest\x1a/.loci.gamification.MarkAchievementsSeenResponseBSZQgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/gamification;gamificationb\x06proto3"
+	"\x14MarkAchievementsSeen\x12..loci.gamification.MarkAchievementsSeenRequest\x1a/.loci.gamification.MarkAchievementsSeenResponse\x12h\n" +
+	"\x0fGetTripProgress\x12).loci.gamification.GetTripProgressRequest\x1a*.loci.gamification.GetTripProgressResponse\x12b\n" +
+	"\rMarkSeenStops\x12'.loci.gamification.MarkSeenStopsRequest\x1a(.loci.gamification.MarkSeenStopsResponseBSZQgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/gamification;gamificationb\x06proto3"
 
 var (
 	file_loci_gamification_gamification_proto_rawDescOnce sync.Once
@@ -2793,52 +3137,58 @@ func file_loci_gamification_gamification_proto_rawDescGZIP() []byte {
 }
 
 var file_loci_gamification_gamification_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_loci_gamification_gamification_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_loci_gamification_gamification_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
 var file_loci_gamification_gamification_proto_goTypes = []any{
-	(PointsKind)(0),                      // 0: loci.gamification.PointsKind
-	(LeaderboardPeriod)(0),               // 1: loci.gamification.LeaderboardPeriod
-	(LeaderboardMetric)(0),               // 2: loci.gamification.LeaderboardMetric
-	(FieldRank)(0),                       // 3: loci.gamification.FieldRank
-	(FieldBoardScope)(0),                 // 4: loci.gamification.FieldBoardScope
-	(FieldBoardMetric)(0),                // 5: loci.gamification.FieldBoardMetric
-	(*Badge)(nil),                        // 6: loci.gamification.Badge
-	(*TodayChecklist)(nil),               // 7: loci.gamification.TodayChecklist
-	(*Progress)(nil),                     // 8: loci.gamification.Progress
-	(*GetMyProgressRequest)(nil),         // 9: loci.gamification.GetMyProgressRequest
-	(*GetMyProgressResponse)(nil),        // 10: loci.gamification.GetMyProgressResponse
-	(*DailyCheckInRequest)(nil),          // 11: loci.gamification.DailyCheckInRequest
-	(*DailyCheckInResponse)(nil),         // 12: loci.gamification.DailyCheckInResponse
-	(*GetLeaderboardRequest)(nil),        // 13: loci.gamification.GetLeaderboardRequest
-	(*LeaderboardEntry)(nil),             // 14: loci.gamification.LeaderboardEntry
-	(*GetLeaderboardResponse)(nil),       // 15: loci.gamification.GetLeaderboardResponse
-	(*PointsEvent)(nil),                  // 16: loci.gamification.PointsEvent
-	(*ListPointsHistoryRequest)(nil),     // 17: loci.gamification.ListPointsHistoryRequest
-	(*ListPointsHistoryResponse)(nil),    // 18: loci.gamification.ListPointsHistoryResponse
-	(*CompleteTripDayRequest)(nil),       // 19: loci.gamification.CompleteTripDayRequest
-	(*CompleteTripDayResponse)(nil),      // 20: loci.gamification.CompleteTripDayResponse
-	(*CityRank)(nil),                     // 21: loci.gamification.CityRank
-	(*FieldProfile)(nil),                 // 22: loci.gamification.FieldProfile
-	(*WeekStreak)(nil),                   // 23: loci.gamification.WeekStreak
-	(*GetFieldProfileRequest)(nil),       // 24: loci.gamification.GetFieldProfileRequest
-	(*GetFieldProfileResponse)(nil),      // 25: loci.gamification.GetFieldProfileResponse
-	(*GetFieldBoardRequest)(nil),         // 26: loci.gamification.GetFieldBoardRequest
-	(*FieldBoardRow)(nil),                // 27: loci.gamification.FieldBoardRow
-	(*PersonalWeek)(nil),                 // 28: loci.gamification.PersonalWeek
-	(*GetFieldBoardResponse)(nil),        // 29: loci.gamification.GetFieldBoardResponse
-	(*MarkStopRequest)(nil),              // 30: loci.gamification.MarkStopRequest
-	(*MarkStopResponse)(nil),             // 31: loci.gamification.MarkStopResponse
-	(*ListAchievementsRequest)(nil),      // 32: loci.gamification.ListAchievementsRequest
-	(*ListAchievementsResponse)(nil),     // 33: loci.gamification.ListAchievementsResponse
-	(*MarkAchievementsSeenRequest)(nil),  // 34: loci.gamification.MarkAchievementsSeenRequest
-	(*MarkAchievementsSeenResponse)(nil), // 35: loci.gamification.MarkAchievementsSeenResponse
-	(*timestamppb.Timestamp)(nil),        // 36: google.protobuf.Timestamp
-	(*social.PublicUser)(nil),            // 37: loci.social.PublicUser
-	(*achievement.Achievement)(nil),      // 38: loci.achievement.Achievement
-	(trip.TripStopStatus)(0),             // 39: loci.trip.TripStopStatus
-	(*travelhistory.DeviceFix)(nil),      // 40: loci.travelhistory.DeviceFix
+	(PointsKind)(0),                        // 0: loci.gamification.PointsKind
+	(LeaderboardPeriod)(0),                 // 1: loci.gamification.LeaderboardPeriod
+	(LeaderboardMetric)(0),                 // 2: loci.gamification.LeaderboardMetric
+	(FieldRank)(0),                         // 3: loci.gamification.FieldRank
+	(FieldBoardScope)(0),                   // 4: loci.gamification.FieldBoardScope
+	(FieldBoardMetric)(0),                  // 5: loci.gamification.FieldBoardMetric
+	(*Badge)(nil),                          // 6: loci.gamification.Badge
+	(*TodayChecklist)(nil),                 // 7: loci.gamification.TodayChecklist
+	(*Progress)(nil),                       // 8: loci.gamification.Progress
+	(*GetMyProgressRequest)(nil),           // 9: loci.gamification.GetMyProgressRequest
+	(*GetMyProgressResponse)(nil),          // 10: loci.gamification.GetMyProgressResponse
+	(*DailyCheckInRequest)(nil),            // 11: loci.gamification.DailyCheckInRequest
+	(*DailyCheckInResponse)(nil),           // 12: loci.gamification.DailyCheckInResponse
+	(*GetLeaderboardRequest)(nil),          // 13: loci.gamification.GetLeaderboardRequest
+	(*LeaderboardEntry)(nil),               // 14: loci.gamification.LeaderboardEntry
+	(*GetLeaderboardResponse)(nil),         // 15: loci.gamification.GetLeaderboardResponse
+	(*PointsEvent)(nil),                    // 16: loci.gamification.PointsEvent
+	(*ListPointsHistoryRequest)(nil),       // 17: loci.gamification.ListPointsHistoryRequest
+	(*ListPointsHistoryResponse)(nil),      // 18: loci.gamification.ListPointsHistoryResponse
+	(*CompleteTripDayRequest)(nil),         // 19: loci.gamification.CompleteTripDayRequest
+	(*CompleteTripDayResponse)(nil),        // 20: loci.gamification.CompleteTripDayResponse
+	(*CityRank)(nil),                       // 21: loci.gamification.CityRank
+	(*FieldProfile)(nil),                   // 22: loci.gamification.FieldProfile
+	(*WeekStreak)(nil),                     // 23: loci.gamification.WeekStreak
+	(*GetFieldProfileRequest)(nil),         // 24: loci.gamification.GetFieldProfileRequest
+	(*GetFieldProfileResponse)(nil),        // 25: loci.gamification.GetFieldProfileResponse
+	(*GetFieldBoardRequest)(nil),           // 26: loci.gamification.GetFieldBoardRequest
+	(*FieldBoardRow)(nil),                  // 27: loci.gamification.FieldBoardRow
+	(*PersonalWeek)(nil),                   // 28: loci.gamification.PersonalWeek
+	(*GetFieldBoardResponse)(nil),          // 29: loci.gamification.GetFieldBoardResponse
+	(*MarkStopRequest)(nil),                // 30: loci.gamification.MarkStopRequest
+	(*MarkStopResponse)(nil),               // 31: loci.gamification.MarkStopResponse
+	(*ListAchievementsRequest)(nil),        // 32: loci.gamification.ListAchievementsRequest
+	(*ListAchievementsResponse)(nil),       // 33: loci.gamification.ListAchievementsResponse
+	(*MarkAchievementsSeenRequest)(nil),    // 34: loci.gamification.MarkAchievementsSeenRequest
+	(*MarkAchievementsSeenResponse)(nil),   // 35: loci.gamification.MarkAchievementsSeenResponse
+	(*GetTripProgressRequest)(nil),         // 36: loci.gamification.GetTripProgressRequest
+	(*SeenStop)(nil),                       // 37: loci.gamification.SeenStop
+	(*GetTripProgressResponse)(nil),        // 38: loci.gamification.GetTripProgressResponse
+	(*MarkSeenStopsRequest)(nil),           // 39: loci.gamification.MarkSeenStopsRequest
+	(*MarkSeenStopsResponse)(nil),          // 40: loci.gamification.MarkSeenStopsResponse
+	(*timestamppb.Timestamp)(nil),          // 41: google.protobuf.Timestamp
+	(*social.PublicUser)(nil),              // 42: loci.social.PublicUser
+	(*achievement.Achievement)(nil),        // 43: loci.achievement.Achievement
+	(trip.TripStopStatus)(0),               // 44: loci.trip.TripStopStatus
+	(*travelhistory.DeviceFix)(nil),        // 45: loci.travelhistory.DeviceFix
+	(*achievement.AchievementSummary)(nil), // 46: loci.achievement.AchievementSummary
 }
 var file_loci_gamification_gamification_proto_depIdxs = []int32{
-	36, // 0: loci.gamification.Badge.awarded_at:type_name -> google.protobuf.Timestamp
+	41, // 0: loci.gamification.Badge.awarded_at:type_name -> google.protobuf.Timestamp
 	6,  // 1: loci.gamification.Progress.badges:type_name -> loci.gamification.Badge
 	7,  // 2: loci.gamification.Progress.today:type_name -> loci.gamification.TodayChecklist
 	8,  // 3: loci.gamification.GetMyProgressResponse.progress:type_name -> loci.gamification.Progress
@@ -2846,16 +3196,16 @@ var file_loci_gamification_gamification_proto_depIdxs = []int32{
 	6,  // 5: loci.gamification.DailyCheckInResponse.new_badges:type_name -> loci.gamification.Badge
 	1,  // 6: loci.gamification.GetLeaderboardRequest.period:type_name -> loci.gamification.LeaderboardPeriod
 	2,  // 7: loci.gamification.GetLeaderboardRequest.metric:type_name -> loci.gamification.LeaderboardMetric
-	37, // 8: loci.gamification.LeaderboardEntry.user:type_name -> loci.social.PublicUser
+	42, // 8: loci.gamification.LeaderboardEntry.user:type_name -> loci.social.PublicUser
 	14, // 9: loci.gamification.GetLeaderboardResponse.entries:type_name -> loci.gamification.LeaderboardEntry
-	36, // 10: loci.gamification.GetLeaderboardResponse.period_start:type_name -> google.protobuf.Timestamp
-	36, // 11: loci.gamification.GetLeaderboardResponse.period_end:type_name -> google.protobuf.Timestamp
+	41, // 10: loci.gamification.GetLeaderboardResponse.period_start:type_name -> google.protobuf.Timestamp
+	41, // 11: loci.gamification.GetLeaderboardResponse.period_end:type_name -> google.protobuf.Timestamp
 	0,  // 12: loci.gamification.PointsEvent.kind:type_name -> loci.gamification.PointsKind
-	36, // 13: loci.gamification.PointsEvent.created_at:type_name -> google.protobuf.Timestamp
+	41, // 13: loci.gamification.PointsEvent.created_at:type_name -> google.protobuf.Timestamp
 	16, // 14: loci.gamification.ListPointsHistoryResponse.events:type_name -> loci.gamification.PointsEvent
 	8,  // 15: loci.gamification.CompleteTripDayResponse.progress:type_name -> loci.gamification.Progress
 	6,  // 16: loci.gamification.CompleteTripDayResponse.new_badges:type_name -> loci.gamification.Badge
-	38, // 17: loci.gamification.CompleteTripDayResponse.unlocked:type_name -> loci.achievement.Achievement
+	43, // 17: loci.gamification.CompleteTripDayResponse.unlocked:type_name -> loci.achievement.Achievement
 	3,  // 18: loci.gamification.CityRank.rank:type_name -> loci.gamification.FieldRank
 	3,  // 19: loci.gamification.FieldProfile.overall_rank:type_name -> loci.gamification.FieldRank
 	21, // 20: loci.gamification.FieldProfile.cities:type_name -> loci.gamification.CityRank
@@ -2863,45 +3213,54 @@ var file_loci_gamification_gamification_proto_depIdxs = []int32{
 	22, // 22: loci.gamification.GetFieldProfileResponse.profile:type_name -> loci.gamification.FieldProfile
 	4,  // 23: loci.gamification.GetFieldBoardRequest.scope:type_name -> loci.gamification.FieldBoardScope
 	5,  // 24: loci.gamification.GetFieldBoardRequest.metric:type_name -> loci.gamification.FieldBoardMetric
-	37, // 25: loci.gamification.FieldBoardRow.user:type_name -> loci.social.PublicUser
+	42, // 25: loci.gamification.FieldBoardRow.user:type_name -> loci.social.PublicUser
 	3,  // 26: loci.gamification.FieldBoardRow.rank:type_name -> loci.gamification.FieldRank
 	4,  // 27: loci.gamification.GetFieldBoardResponse.scope:type_name -> loci.gamification.FieldBoardScope
-	36, // 28: loci.gamification.GetFieldBoardResponse.season_start:type_name -> google.protobuf.Timestamp
-	36, // 29: loci.gamification.GetFieldBoardResponse.season_end:type_name -> google.protobuf.Timestamp
+	41, // 28: loci.gamification.GetFieldBoardResponse.season_start:type_name -> google.protobuf.Timestamp
+	41, // 29: loci.gamification.GetFieldBoardResponse.season_end:type_name -> google.protobuf.Timestamp
 	27, // 30: loci.gamification.GetFieldBoardResponse.top:type_name -> loci.gamification.FieldBoardRow
 	27, // 31: loci.gamification.GetFieldBoardResponse.me:type_name -> loci.gamification.FieldBoardRow
 	27, // 32: loci.gamification.GetFieldBoardResponse.above:type_name -> loci.gamification.FieldBoardRow
 	28, // 33: loci.gamification.GetFieldBoardResponse.personal:type_name -> loci.gamification.PersonalWeek
-	39, // 34: loci.gamification.MarkStopRequest.status:type_name -> loci.trip.TripStopStatus
-	40, // 35: loci.gamification.MarkStopRequest.device_location:type_name -> loci.travelhistory.DeviceFix
-	39, // 36: loci.gamification.MarkStopResponse.status:type_name -> loci.trip.TripStopStatus
-	38, // 37: loci.gamification.MarkStopResponse.unlocked:type_name -> loci.achievement.Achievement
-	38, // 38: loci.gamification.ListAchievementsResponse.achievements:type_name -> loci.achievement.Achievement
-	9,  // 39: loci.gamification.GamificationService.GetMyProgress:input_type -> loci.gamification.GetMyProgressRequest
-	11, // 40: loci.gamification.GamificationService.DailyCheckIn:input_type -> loci.gamification.DailyCheckInRequest
-	13, // 41: loci.gamification.GamificationService.GetLeaderboard:input_type -> loci.gamification.GetLeaderboardRequest
-	17, // 42: loci.gamification.GamificationService.ListPointsHistory:input_type -> loci.gamification.ListPointsHistoryRequest
-	19, // 43: loci.gamification.GamificationService.CompleteTripDay:input_type -> loci.gamification.CompleteTripDayRequest
-	24, // 44: loci.gamification.GamificationService.GetFieldProfile:input_type -> loci.gamification.GetFieldProfileRequest
-	26, // 45: loci.gamification.GamificationService.GetFieldBoard:input_type -> loci.gamification.GetFieldBoardRequest
-	30, // 46: loci.gamification.GamificationService.MarkStop:input_type -> loci.gamification.MarkStopRequest
-	32, // 47: loci.gamification.GamificationService.ListAchievements:input_type -> loci.gamification.ListAchievementsRequest
-	34, // 48: loci.gamification.GamificationService.MarkAchievementsSeen:input_type -> loci.gamification.MarkAchievementsSeenRequest
-	10, // 49: loci.gamification.GamificationService.GetMyProgress:output_type -> loci.gamification.GetMyProgressResponse
-	12, // 50: loci.gamification.GamificationService.DailyCheckIn:output_type -> loci.gamification.DailyCheckInResponse
-	15, // 51: loci.gamification.GamificationService.GetLeaderboard:output_type -> loci.gamification.GetLeaderboardResponse
-	18, // 52: loci.gamification.GamificationService.ListPointsHistory:output_type -> loci.gamification.ListPointsHistoryResponse
-	20, // 53: loci.gamification.GamificationService.CompleteTripDay:output_type -> loci.gamification.CompleteTripDayResponse
-	25, // 54: loci.gamification.GamificationService.GetFieldProfile:output_type -> loci.gamification.GetFieldProfileResponse
-	29, // 55: loci.gamification.GamificationService.GetFieldBoard:output_type -> loci.gamification.GetFieldBoardResponse
-	31, // 56: loci.gamification.GamificationService.MarkStop:output_type -> loci.gamification.MarkStopResponse
-	33, // 57: loci.gamification.GamificationService.ListAchievements:output_type -> loci.gamification.ListAchievementsResponse
-	35, // 58: loci.gamification.GamificationService.MarkAchievementsSeen:output_type -> loci.gamification.MarkAchievementsSeenResponse
-	49, // [49:59] is the sub-list for method output_type
-	39, // [39:49] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	44, // 34: loci.gamification.MarkStopRequest.status:type_name -> loci.trip.TripStopStatus
+	45, // 35: loci.gamification.MarkStopRequest.device_location:type_name -> loci.travelhistory.DeviceFix
+	41, // 36: loci.gamification.MarkStopRequest.marked_at:type_name -> google.protobuf.Timestamp
+	44, // 37: loci.gamification.MarkStopResponse.status:type_name -> loci.trip.TripStopStatus
+	43, // 38: loci.gamification.MarkStopResponse.unlocked:type_name -> loci.achievement.Achievement
+	43, // 39: loci.gamification.ListAchievementsResponse.achievements:type_name -> loci.achievement.Achievement
+	41, // 40: loci.gamification.SeenStop.visited_at:type_name -> google.protobuf.Timestamp
+	37, // 41: loci.gamification.GetTripProgressResponse.seen_before:type_name -> loci.gamification.SeenStop
+	46, // 42: loci.gamification.GetTripProgressResponse.earned:type_name -> loci.achievement.AchievementSummary
+	43, // 43: loci.gamification.MarkSeenStopsResponse.unlocked:type_name -> loci.achievement.Achievement
+	9,  // 44: loci.gamification.GamificationService.GetMyProgress:input_type -> loci.gamification.GetMyProgressRequest
+	11, // 45: loci.gamification.GamificationService.DailyCheckIn:input_type -> loci.gamification.DailyCheckInRequest
+	13, // 46: loci.gamification.GamificationService.GetLeaderboard:input_type -> loci.gamification.GetLeaderboardRequest
+	17, // 47: loci.gamification.GamificationService.ListPointsHistory:input_type -> loci.gamification.ListPointsHistoryRequest
+	19, // 48: loci.gamification.GamificationService.CompleteTripDay:input_type -> loci.gamification.CompleteTripDayRequest
+	24, // 49: loci.gamification.GamificationService.GetFieldProfile:input_type -> loci.gamification.GetFieldProfileRequest
+	26, // 50: loci.gamification.GamificationService.GetFieldBoard:input_type -> loci.gamification.GetFieldBoardRequest
+	30, // 51: loci.gamification.GamificationService.MarkStop:input_type -> loci.gamification.MarkStopRequest
+	32, // 52: loci.gamification.GamificationService.ListAchievements:input_type -> loci.gamification.ListAchievementsRequest
+	34, // 53: loci.gamification.GamificationService.MarkAchievementsSeen:input_type -> loci.gamification.MarkAchievementsSeenRequest
+	36, // 54: loci.gamification.GamificationService.GetTripProgress:input_type -> loci.gamification.GetTripProgressRequest
+	39, // 55: loci.gamification.GamificationService.MarkSeenStops:input_type -> loci.gamification.MarkSeenStopsRequest
+	10, // 56: loci.gamification.GamificationService.GetMyProgress:output_type -> loci.gamification.GetMyProgressResponse
+	12, // 57: loci.gamification.GamificationService.DailyCheckIn:output_type -> loci.gamification.DailyCheckInResponse
+	15, // 58: loci.gamification.GamificationService.GetLeaderboard:output_type -> loci.gamification.GetLeaderboardResponse
+	18, // 59: loci.gamification.GamificationService.ListPointsHistory:output_type -> loci.gamification.ListPointsHistoryResponse
+	20, // 60: loci.gamification.GamificationService.CompleteTripDay:output_type -> loci.gamification.CompleteTripDayResponse
+	25, // 61: loci.gamification.GamificationService.GetFieldProfile:output_type -> loci.gamification.GetFieldProfileResponse
+	29, // 62: loci.gamification.GamificationService.GetFieldBoard:output_type -> loci.gamification.GetFieldBoardResponse
+	31, // 63: loci.gamification.GamificationService.MarkStop:output_type -> loci.gamification.MarkStopResponse
+	33, // 64: loci.gamification.GamificationService.ListAchievements:output_type -> loci.gamification.ListAchievementsResponse
+	35, // 65: loci.gamification.GamificationService.MarkAchievementsSeen:output_type -> loci.gamification.MarkAchievementsSeenResponse
+	38, // 66: loci.gamification.GamificationService.GetTripProgress:output_type -> loci.gamification.GetTripProgressResponse
+	40, // 67: loci.gamification.GamificationService.MarkSeenStops:output_type -> loci.gamification.MarkSeenStopsResponse
+	56, // [56:68] is the sub-list for method output_type
+	44, // [44:56] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_loci_gamification_gamification_proto_init() }
@@ -2916,7 +3275,7 @@ func file_loci_gamification_gamification_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_loci_gamification_gamification_proto_rawDesc), len(file_loci_gamification_gamification_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   30,
+			NumMessages:   35,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

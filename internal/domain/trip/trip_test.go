@@ -186,3 +186,41 @@ func TestTripFromProtoKeepsDayIDs(t *testing.T) {
 		t.Fatalf("a malformed or missing id must read as none: %v %v", got.Days[1].ID, got.Days[2].ID)
 	}
 }
+
+func TestTripToProtoCarriesProgress(t *testing.T) {
+	fin := time.Date(2026, 3, 3, 10, 0, 0, 0, time.UTC)
+	tr := &Trip{
+		ID: uuid.New(), FinishedAt: &fin, WalkVisits: 2,
+		Days: []TripDay{{ID: uuid.New(), DayNumber: 1, Stops: []TripStop{{ID: uuid.New(), Name: "A", FromHistory: true}, {ID: uuid.New(), Name: "B"}}}},
+	}
+	p := tripToProto(tr)
+	if !p.GetFinishedAt().AsTime().Equal(fin) {
+		t.Errorf("finished_at = %v, want %v", p.GetFinishedAt().AsTime(), fin)
+	}
+	if p.GetWalkVisits() != 2 {
+		t.Errorf("walk_visits = %d, want 2", p.GetWalkVisits())
+	}
+	stops := p.GetDays()[0].GetStops()
+	if !stops[0].GetFromHistory() || stops[1].GetFromHistory() {
+		t.Error("from_history must be true on the history stop only")
+	}
+	tr.FinishedAt = nil
+	if tripToProto(tr).FinishedAt != nil {
+		t.Error("an unfinished trip must carry no finished_at")
+	}
+}
+
+func TestTripFromProtoIgnoresProgress(t *testing.T) {
+	p := &tripv1.TripDraft{
+		Title: "X", CityName: "Porto",
+		FinishedAt: timestamppb.New(time.Now()), WalkVisits: 9,
+		Days: []*tripv1.TripDay{{DayNumber: 1, Stops: []*tripv1.TripStop{{Name: "A", FromHistory: true}}}},
+	}
+	got, err := tripFromProto(p, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FinishedAt != nil || got.WalkVisits != 0 || got.Days[0].Stops[0].FromHistory {
+		t.Errorf("the client's progress leaked into the trip: %+v", got)
+	}
+}

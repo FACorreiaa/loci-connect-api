@@ -63,6 +63,12 @@ const (
 	// GamificationServiceMarkAchievementsSeenProcedure is the fully-qualified name of the
 	// GamificationService's MarkAchievementsSeen RPC.
 	GamificationServiceMarkAchievementsSeenProcedure = "/loci.gamification.GamificationService/MarkAchievementsSeen"
+	// GamificationServiceGetTripProgressProcedure is the fully-qualified name of the
+	// GamificationService's GetTripProgress RPC.
+	GamificationServiceGetTripProgressProcedure = "/loci.gamification.GamificationService/GetTripProgress"
+	// GamificationServiceMarkSeenStopsProcedure is the fully-qualified name of the
+	// GamificationService's MarkSeenStops RPC.
+	GamificationServiceMarkSeenStopsProcedure = "/loci.gamification.GamificationService/MarkSeenStops"
 )
 
 // These variables are the protoreflect.Descriptor objects for the RPCs defined in this package.
@@ -78,6 +84,8 @@ var (
 	gamificationServiceMarkStopMethodDescriptor             = gamificationServiceServiceDescriptor.Methods().ByName("MarkStop")
 	gamificationServiceListAchievementsMethodDescriptor     = gamificationServiceServiceDescriptor.Methods().ByName("ListAchievements")
 	gamificationServiceMarkAchievementsSeenMethodDescriptor = gamificationServiceServiceDescriptor.Methods().ByName("MarkAchievementsSeen")
+	gamificationServiceGetTripProgressMethodDescriptor      = gamificationServiceServiceDescriptor.Methods().ByName("GetTripProgress")
+	gamificationServiceMarkSeenStopsMethodDescriptor        = gamificationServiceServiceDescriptor.Methods().ByName("MarkSeenStops")
 )
 
 // GamificationServiceClient is a client for the loci.gamification.GamificationService service.
@@ -117,6 +125,20 @@ type GamificationServiceClient interface {
 	ListAchievements(context.Context, *connect.Request[gamification.ListAchievementsRequest]) (*connect.Response[gamification.ListAchievementsResponse], error)
 	// MarkAchievementsSeen clears is_new on the caller's achievements.
 	MarkAchievementsSeen(context.Context, *connect.Request[gamification.MarkAchievementsSeenRequest]) (*connect.Response[gamification.MarkAchievementsSeenResponse], error)
+	// GetTripProgress is what the owner of a trip sees about it beyond its
+	// stops: the open or skipped stops whose place the owner already visited
+	// outside this trip, and the achievements this trip earned. Owner only.
+	// Unimplemented while trip progress is switched off
+	// (Entitlements.trip_progress).
+	GetTripProgress(context.Context, *connect.Request[gamification.GetTripProgressRequest]) (*connect.Response[gamification.GetTripProgressResponse], error)
+	// MarkSeenStops marks done the given stops whose place the owner already
+	// visited outside this trip, as GetTripProgress lists them; any other id is
+	// left as it is. These marks earn no points of their own and record no new
+	// visit. They count towards finishing a day or the trip, but a day or trip
+	// pays its points only once at least one of its stops was walked. Undo with
+	// MarkStop(OPEN). Owner only. Unimplemented while trip progress is switched
+	// off.
+	MarkSeenStops(context.Context, *connect.Request[gamification.MarkSeenStopsRequest]) (*connect.Response[gamification.MarkSeenStopsResponse], error)
 }
 
 // NewGamificationServiceClient constructs a client for the loci.gamification.GamificationService
@@ -189,6 +211,18 @@ func NewGamificationServiceClient(httpClient connect.HTTPClient, baseURL string,
 			connect.WithSchema(gamificationServiceMarkAchievementsSeenMethodDescriptor),
 			connect.WithClientOptions(opts...),
 		),
+		getTripProgress: connect.NewClient[gamification.GetTripProgressRequest, gamification.GetTripProgressResponse](
+			httpClient,
+			baseURL+GamificationServiceGetTripProgressProcedure,
+			connect.WithSchema(gamificationServiceGetTripProgressMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
+		markSeenStops: connect.NewClient[gamification.MarkSeenStopsRequest, gamification.MarkSeenStopsResponse](
+			httpClient,
+			baseURL+GamificationServiceMarkSeenStopsProcedure,
+			connect.WithSchema(gamificationServiceMarkSeenStopsMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -204,6 +238,8 @@ type gamificationServiceClient struct {
 	markStop             *connect.Client[gamification.MarkStopRequest, gamification.MarkStopResponse]
 	listAchievements     *connect.Client[gamification.ListAchievementsRequest, gamification.ListAchievementsResponse]
 	markAchievementsSeen *connect.Client[gamification.MarkAchievementsSeenRequest, gamification.MarkAchievementsSeenResponse]
+	getTripProgress      *connect.Client[gamification.GetTripProgressRequest, gamification.GetTripProgressResponse]
+	markSeenStops        *connect.Client[gamification.MarkSeenStopsRequest, gamification.MarkSeenStopsResponse]
 }
 
 // GetMyProgress calls loci.gamification.GamificationService.GetMyProgress.
@@ -256,6 +292,16 @@ func (c *gamificationServiceClient) MarkAchievementsSeen(ctx context.Context, re
 	return c.markAchievementsSeen.CallUnary(ctx, req)
 }
 
+// GetTripProgress calls loci.gamification.GamificationService.GetTripProgress.
+func (c *gamificationServiceClient) GetTripProgress(ctx context.Context, req *connect.Request[gamification.GetTripProgressRequest]) (*connect.Response[gamification.GetTripProgressResponse], error) {
+	return c.getTripProgress.CallUnary(ctx, req)
+}
+
+// MarkSeenStops calls loci.gamification.GamificationService.MarkSeenStops.
+func (c *gamificationServiceClient) MarkSeenStops(ctx context.Context, req *connect.Request[gamification.MarkSeenStopsRequest]) (*connect.Response[gamification.MarkSeenStopsResponse], error) {
+	return c.markSeenStops.CallUnary(ctx, req)
+}
+
 // GamificationServiceHandler is an implementation of the loci.gamification.GamificationService
 // service.
 type GamificationServiceHandler interface {
@@ -294,6 +340,20 @@ type GamificationServiceHandler interface {
 	ListAchievements(context.Context, *connect.Request[gamification.ListAchievementsRequest]) (*connect.Response[gamification.ListAchievementsResponse], error)
 	// MarkAchievementsSeen clears is_new on the caller's achievements.
 	MarkAchievementsSeen(context.Context, *connect.Request[gamification.MarkAchievementsSeenRequest]) (*connect.Response[gamification.MarkAchievementsSeenResponse], error)
+	// GetTripProgress is what the owner of a trip sees about it beyond its
+	// stops: the open or skipped stops whose place the owner already visited
+	// outside this trip, and the achievements this trip earned. Owner only.
+	// Unimplemented while trip progress is switched off
+	// (Entitlements.trip_progress).
+	GetTripProgress(context.Context, *connect.Request[gamification.GetTripProgressRequest]) (*connect.Response[gamification.GetTripProgressResponse], error)
+	// MarkSeenStops marks done the given stops whose place the owner already
+	// visited outside this trip, as GetTripProgress lists them; any other id is
+	// left as it is. These marks earn no points of their own and record no new
+	// visit. They count towards finishing a day or the trip, but a day or trip
+	// pays its points only once at least one of its stops was walked. Undo with
+	// MarkStop(OPEN). Owner only. Unimplemented while trip progress is switched
+	// off.
+	MarkSeenStops(context.Context, *connect.Request[gamification.MarkSeenStopsRequest]) (*connect.Response[gamification.MarkSeenStopsResponse], error)
 }
 
 // NewGamificationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -362,6 +422,18 @@ func NewGamificationServiceHandler(svc GamificationServiceHandler, opts ...conne
 		connect.WithSchema(gamificationServiceMarkAchievementsSeenMethodDescriptor),
 		connect.WithHandlerOptions(opts...),
 	)
+	gamificationServiceGetTripProgressHandler := connect.NewUnaryHandler(
+		GamificationServiceGetTripProgressProcedure,
+		svc.GetTripProgress,
+		connect.WithSchema(gamificationServiceGetTripProgressMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
+	gamificationServiceMarkSeenStopsHandler := connect.NewUnaryHandler(
+		GamificationServiceMarkSeenStopsProcedure,
+		svc.MarkSeenStops,
+		connect.WithSchema(gamificationServiceMarkSeenStopsMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/loci.gamification.GamificationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case GamificationServiceGetMyProgressProcedure:
@@ -384,6 +456,10 @@ func NewGamificationServiceHandler(svc GamificationServiceHandler, opts ...conne
 			gamificationServiceListAchievementsHandler.ServeHTTP(w, r)
 		case GamificationServiceMarkAchievementsSeenProcedure:
 			gamificationServiceMarkAchievementsSeenHandler.ServeHTTP(w, r)
+		case GamificationServiceGetTripProgressProcedure:
+			gamificationServiceGetTripProgressHandler.ServeHTTP(w, r)
+		case GamificationServiceMarkSeenStopsProcedure:
+			gamificationServiceMarkSeenStopsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -431,4 +507,12 @@ func (UnimplementedGamificationServiceHandler) ListAchievements(context.Context,
 
 func (UnimplementedGamificationServiceHandler) MarkAchievementsSeen(context.Context, *connect.Request[gamification.MarkAchievementsSeenRequest]) (*connect.Response[gamification.MarkAchievementsSeenResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.gamification.GamificationService.MarkAchievementsSeen is not implemented"))
+}
+
+func (UnimplementedGamificationServiceHandler) GetTripProgress(context.Context, *connect.Request[gamification.GetTripProgressRequest]) (*connect.Response[gamification.GetTripProgressResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.gamification.GamificationService.GetTripProgress is not implemented"))
+}
+
+func (UnimplementedGamificationServiceHandler) MarkSeenStops(context.Context, *connect.Request[gamification.MarkSeenStopsRequest]) (*connect.Response[gamification.MarkSeenStopsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.gamification.GamificationService.MarkSeenStops is not implemented"))
 }

@@ -40,6 +40,13 @@ func fixMyDayOn(fix tripaction.FixConfig, fixer *tripaction.Service) bool {
 	return fix.Enabled && fixer != nil
 }
 
+// tripProgressOn is the switch that gates GetTripProgress and MarkSeenStops,
+// and what GetEntitlements reports as trip_progress: the flag, and a handler
+// to answer them.
+func tripProgressOn(on bool, h *gamification.Handler) bool {
+	return on && h != nil
+}
+
 // rainThreshold holds a percentage to 1..100, warning when it had to.
 func rainThreshold(v int, logger *slog.Logger) int {
 	clamped := min(max(v, 1), 100)
@@ -82,7 +89,7 @@ func newFixForecast(build func(baseURL, apiKey string) *localcontext.OpenMeteoAd
 	return a
 }
 
-// dayFinisher pays for a day a fix's skip finished. gamification and trip do
+// dayFinisher finishes, and pays for, a day a fix's skip finished. gamification and trip do
 // not import each other, so the mapping lives here.
 type dayFinisher struct{ g *gamification.Service }
 
@@ -95,11 +102,12 @@ func (f dayFinisher) FinishDayIfDone(ctx context.Context, userID, tripID, dayID 
 }
 
 // dayFinishOf maps a day's result as MarkStop does (gamification field.go):
-// the day counts as finished only when it paid.
+// the day and the trip are finished on the call that stamped them, with
+// points off too, and apart from what was paid.
 func dayFinishOf(res gamification.DayResult) trip.DayFinish {
 	return trip.DayFinish{
 		PointsAwarded: res.Points,
-		DayFinished:   res.Points > 0,
+		DayFinished:   res.DayFinished,
 		TripFinished:  res.TripCompleted,
 		Unlocked:      res.Unlocked,
 	}

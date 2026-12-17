@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/gamification"
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip/walkvisits"
 	"github.com/FACorreiaa/loci-connect-api/internal/testsupport"
 )
 
@@ -253,4 +254,135 @@ func TestCountersWithCheckedOffStops(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, places, got[CountPlaces])
 	assert.Equal(t, night, got[CountNightVisits])
+}
+
+func TestGrantStampsAndReadsTheTrip(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	u := newUser(t, pool)
+	trip, _ := tripWithStops(t, pool, u, 1, false)
+
+	_, err := repo.Grant(ctx, u, []Unit{{ID: "trailhead", Tier: 1}, {ID: "round-trip"}}, SourceLive, &trip)
+	require.NoError(t, err)
+	_, err = repo.Grant(ctx, u, []Unit{{ID: "day-walker", Tier: 1}}, SourceLive, nil)
+	require.NoError(t, err)
+
+	got, err := repo.EarnedOnTrip(ctx, u, trip)
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
+
+	run(t, pool, `DELETE FROM trips WHERE id = $1`, trip)
+	got, err = repo.EarnedOnTrip(ctx, u, trip)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	var rows, nulls int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE trip_id IS NULL) FROM user_achievements WHERE user_id = $1`, u).Scan(&rows, &nulls))
+	assert.Equal(t, 3, rows)
+	assert.Equal(t, 3, nulls)
+}
+
+// walkedTrip makes a trip of one day with a stop walked on each of days, and
+// open more stops after them. finished, when set, is its finished stamp.
+func walkedTrip(t *testing.T, pool *pgxpool.Pool, u uuid.UUID, days []time.Time, open int, finished string) (trip, day uuid.UUID, stops []uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	trip, day = tripWithStops(t, pool, u, 0, false)
+	if finished != "" {
+		run(t, pool, `UPDATE trips SET finished_at = $2::timestamptz WHERE id = $1`, trip, finished)
+	}
+	for i := range len(days) + open {
+		var stop uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `
+			INSERT INTO trip_stops (day_id, name, order_index) VALUES ($1, $2, $3) RETURNING id`,
+			day, fmt.Sprintf("Stop %d", i), i).Scan(&stop))
+		if i < len(days) {
+			run(t, pool, `
+				INSERT INTO trip_stop_marks (stop_id, trip_id, status, via, visited_on) VALUES ($1, $2, 2, 1, $3::date)`,
+				stop, trip, days[i].Format(time.DateOnly))
+		}
+		stops = append(stops, stop)
+	}
+	return trip, day, stops
+}
+
+// historyTick turns a walked stop into one ticked from the traveller's history.
+func historyTick(t *testing.T, pool *pgxpool.Pool, stop uuid.UUID) {
+	t.Helper()
+	run(t, pool, `UPDATE trip_stop_marks SET via = 2, visited_on = NULL WHERE stop_id = $1`, stop)
+}
+
+func oct(d int) time.Time { return time.Date(2026, time.October, d, 0, 0, 0, 0, time.UTC) }
+
+func fiveDays() []time.Time { return []time.Time{oct(1), oct(1), oct(1), oct(1), oct(1)} }
+
+// The comeback counter is walkvisits.Count in SQL: the same rows, the same
+// answers.
+func TestTripCountersOnTheRealSchema(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	for _, tc := range walkvisits.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			u := newUser(t, pool)
+			walkedTrip(t, pool, u, tc.Days, 0, "2027-04-01 12:00Z")
+			got, err := repo.Counters(context.Background(), u, 600)
+			require.NoError(t, err)
+			want := int64(0)
+			if tc.Want >= 2 {
+				want = 1
+			}
+			assert.Equal(t, want, got[CountComebackTrips])
+		})
+	}
+}
+
+// Only stops walked on the trip finish it for the trip achievements and for
+// Full House; a tick from history never does.
+func TestTripCountersIgnoreHistoryTicks(t *testing.T) {
+	pool, _ := testsupport.StartPostgres(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	counters := func(u uuid.UUID) map[Counter]int64 {
+		t.Helper()
+		got, err := repo.Counters(ctx, u, 600)
+		require.NoError(t, err)
+		return got
+	}
+
+	u := newUser(t, pool)
+	_, _, stops := walkedTrip(t, pool, u, fiveDays(), 0, "2026-10-02 12:00Z")
+	assert.Equal(t, int64(1), counters(u)[CountCompleteTrips], "five walked, finished")
+	historyTick(t, pool, stops[0])
+	assert.Zero(t, counters(u)[CountCompleteTrips], "one from history")
+
+	open := newUser(t, pool)
+	walkedTrip(t, pool, open, fiveDays(), 1, "2026-10-02 12:00Z")
+	assert.Zero(t, counters(open)[CountCompleteTrips], "a sixth stop open")
+
+	unfinished := newUser(t, pool)
+	walkedTrip(t, pool, unfinished, fiveDays(), 0, "")
+	assert.Zero(t, counters(unfinished)[CountCompleteTrips], "not finished")
+
+	full := newUser(t, pool)
+	_, day, stops := walkedTrip(t, pool, full, append(fiveDays(), oct(1)), 0, "2026-10-02 12:00Z")
+	award(t, pool, full, gamification.KindTripDayCompleted, "tripday:"+day.String(), oct(1))
+	assert.Equal(t, int64(1), counters(full)[CountFullDays], "six walked")
+	historyTick(t, pool, stops[0])
+	assert.Zero(t, counters(full)[CountFullDays], "one from history")
+
+	slow := newUser(t, pool)
+	walkedTrip(t, pool, slow, []time.Time{oct(1)}, 0, "2026-12-30 12:00Z")
+	assert.Equal(t, int64(1), counters(slow)[CountSlowTrips], "90 days")
+	nearly := newUser(t, pool)
+	walkedTrip(t, pool, nearly, []time.Time{oct(1)}, 0, "2026-12-29 12:00Z")
+	assert.Zero(t, counters(nearly)[CountSlowTrips], "89 days")
+
+	gone := newUser(t, pool)
+	trip, _, _ := walkedTrip(t, pool, gone, []time.Time{oct(1), oct(1), oct(9), oct(9), oct(9)}, 0, "2027-01-15 12:00Z")
+	got := counters(gone)
+	assert.Equal(t, []int64{1, 1, 1}, []int64{got[CountComebackTrips], got[CountCompleteTrips], got[CountSlowTrips]}, "before the delete")
+	run(t, pool, `UPDATE trips SET deleted_at = NOW() WHERE id = $1`, trip)
+	got = counters(gone)
+	assert.Equal(t, []int64{0, 0, 0}, []int64{got[CountComebackTrips], got[CountCompleteTrips], got[CountSlowTrips]}, "soft-deleted")
 }
