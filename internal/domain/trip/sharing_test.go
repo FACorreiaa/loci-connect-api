@@ -2,10 +2,13 @@ package trip
 
 import (
 	"testing"
+	"time"
 
 	socialv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/social"
 	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // CanView is the whole sharing policy: every non-owner read goes through it.
@@ -224,5 +227,24 @@ func TestCopyOfIsANewPrivateTrip(t *testing.T) {
 func TestShareURL(t *testing.T) {
 	if got := ShareURL("abc"); got != "https://lociai.fyi/t/abc" {
 		t.Errorf("ShareURL = %q", got)
+	}
+}
+
+func TestRedactForViewerHidesHistoryTicks(t *testing.T) {
+	fin := timestamppb.New(time.Date(2026, 3, 3, 10, 0, 0, 0, time.UTC))
+	p := &tripv1.TripDraft{
+		FinishedAt: fin, WalkVisits: 3,
+		Days: []*tripv1.TripDay{{Stops: []*tripv1.TripStop{{Name: "A", FromHistory: true}, {Name: "B", FromHistory: true}}}},
+	}
+	for _, details := range []bool{false, true} {
+		q := redactForViewer(proto.Clone(p).(*tripv1.TripDraft), details, nil)
+		for _, s := range q.GetDays()[0].GetStops() {
+			if s.GetFromHistory() {
+				t.Errorf("details=%v: a history tick leaked to a viewer", details)
+			}
+		}
+		if q.GetFinishedAt() == nil || q.GetWalkVisits() != 3 {
+			t.Errorf("details=%v: finished_at and walk_visits must stay", details)
+		}
 	}
 }

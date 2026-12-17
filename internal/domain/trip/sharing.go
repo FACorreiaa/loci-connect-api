@@ -211,6 +211,9 @@ func (r *sharingRepository) loadOne(ctx context.Context, where string, arg any) 
 	if err := r.days.loadDays(ctx, t); err != nil {
 		return nil, err
 	}
+	if err := r.days.loadVisits(ctx, []*Trip{t}); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -288,6 +291,9 @@ func (r *sharingRepository) listTripsOrdered(ctx context.Context, where, order s
 		if err := r.days.loadDays(ctx, t); err != nil {
 			return nil, 0, err
 		}
+	}
+	if err := r.days.loadVisits(ctx, trips); err != nil {
+		return nil, 0, err
 	}
 	return trips, total, nil
 }
@@ -380,10 +386,13 @@ func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.Pub
 	p.SourceSessionId = nil
 	p.Owner = owner
 	// A lock is how the owner is arranging their own day. It is not part of
-	// the trip a viewer is shown, whatever the owner chose to share.
+	// the trip a viewer is shown, whatever the owner chose to share. A
+	// history tick says something of the owner's travel history, so it is
+	// not shown either.
 	for _, d := range p.GetDays() {
 		for _, s := range d.GetStops() {
 			s.Locked = false
+			s.FromHistory = false
 		}
 	}
 	if !shareDetails {

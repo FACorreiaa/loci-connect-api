@@ -52,7 +52,9 @@ type FixChange struct {
 // ErrFixOff is what a fix answers while FIX_MY_DAY_ENABLED is off.
 var ErrFixOff = errors.New("fix my day is not enabled")
 
-// DayFinish is what finishing the day paid, when a fix's skip finished it.
+// DayFinish is what a fix's skip finished and paid: the finish signals follow
+// the stamps, the points the awards. A finish can pay nothing (points off, or
+// history-only), and a payment can come with no new finish (paid late).
 type DayFinish struct {
 	PointsAwarded             int
 	DayFinished, TripFinished bool
