@@ -72,6 +72,9 @@ const (
 	CountFullDays       Counter = "full_days"
 	CountHomecomings    Counter = "homecomings"
 	CountKeeperCities   Counter = "keeper_cities"
+	CountComebackTrips  Counter = "comeback_trips"
+	CountCompleteTrips  Counter = "complete_trips"
+	CountSlowTrips      Counter = "slow_trips"
 )
 
 // Def is one achievement.
@@ -89,6 +92,9 @@ type Def struct {
 	Tiers [4]int64
 	// Target is what a moment or a secret asks of its counter (1 when zero).
 	Target int64
+	// TripProgress marks an achievement listed and granted only while trip
+	// progress is on.
+	TripProgress bool
 }
 
 // Threshold is the count tier t of a track asks, or the target of a moment
@@ -163,6 +169,7 @@ var Catalogue = []Def{
 	{ID: "good-word", Title: "Good Word", Kind: KindTrack, Category: CatCommunity, Icon: "thumbs-up", Counter: CountHelpfuls, Blurb: "Get %d helpful votes on your reviews.", Tiers: [4]int64{5, 25, 75, 200}},
 	{ID: "scout", Title: "Scout", Kind: KindTrack, Category: CatCommunity, Icon: "binoculars", Counter: CountClaims, Blurb: "Have %d field reports confirmed.", Tiers: [4]int64{3, 10, 25, 60}},
 	{ID: "town-crier", Title: "Town Crier", Kind: KindTrack, Category: CatCommunity, Icon: "megaphone", Counter: CountPosts, Blurb: "Post or reply %d times on city boards.", Tiers: [4]int64{5, 25, 75, 200}},
+	{ID: "completionist", Title: "Completionist", Kind: KindTrack, Category: CatWalk, Icon: "check-check", Counter: CountCompleteTrips, Blurb: "Trips of five or more stops with every stop seen: %d.", Tiers: [4]int64{1, 3, 8, 20}, TripProgress: true},
 
 	// Moments.
 	{ID: "first-pin", Title: "First Pin", Kind: KindMoment, Category: CatExplore, Icon: "map-pin", Counter: CountCities, Blurb: "Visit your first city."},
@@ -180,12 +187,14 @@ var Catalogue = []Def{
 	{ID: "well-trodden", Title: "Well-Trodden", Kind: KindMoment, Category: CatSocial, Icon: "users", Counter: CountCopiedByOthers, Blurb: "Have someone copy your trip."},
 	{ID: "plus-one", Title: "Plus One", Kind: KindMoment, Category: CatSocial, Icon: "user-plus", Counter: CountInvited, Blurb: "Have someone join Loci from your invite."},
 	{ID: "kindred", Title: "Kindred", Kind: KindMoment, Category: CatSocial, Icon: "handshake", Counter: CountFriends, Blurb: "Follow someone who follows you back."},
+	{ID: "unfinished-business", Title: "Unfinished Business", Kind: KindMoment, Category: CatWalk, Icon: "rotate-ccw", Counter: CountComebackTrips, Blurb: "Come back to a trip on a later visit and finish it.", TripProgress: true},
 
 	// Secrets: hidden until earned.
 	{ID: "night-owl", Title: "Night Owl", Kind: KindSecret, Category: CatExplore, Icon: "moon", Counter: CountNightVisits, Blurb: "Visit a place between midnight and 4 a.m."},
 	{ID: "homecoming", Title: "Homecoming", Kind: KindSecret, Category: CatExplore, Icon: "house", Counter: CountHomecomings, Blurb: "Return to the same city in three different years."},
 	{ID: "full-house", Title: "Full House", Kind: KindSecret, Category: CatWalk, Icon: "list-checks", Counter: CountFullDays, Blurb: "Walk every stop of a day with six or more."},
 	{ID: "keeper", Title: "Keeper of the City", Kind: KindSecret, Category: CatWalk, Icon: "crown", Counter: CountKeeperCities, Blurb: "Reach Keeper rank in a city."},
+	{ID: "slow-burn", Title: "Slow Burn", Kind: KindSecret, Category: CatWalk, Icon: "hourglass", Counter: CountSlowTrips, Blurb: "Finish a trip 90 days or more after its first stop.", TripProgress: true},
 }
 
 // ByID finds an achievement.
@@ -200,8 +209,12 @@ func ByID(id string) (Def, bool) {
 
 // TotalUnits is everything that can be earned, each track tier once.
 func TotalUnits() int {
+	return unitsOf(Catalogue)
+}
+
+func unitsOf(defs []Def) int {
 	n := 0
-	for _, d := range Catalogue {
+	for _, d := range defs {
 		n += d.Units()
 	}
 	return n

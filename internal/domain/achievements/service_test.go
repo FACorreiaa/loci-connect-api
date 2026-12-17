@@ -11,6 +11,8 @@ import (
 
 	achievementv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/achievement"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/gamification"
 )
@@ -188,11 +190,11 @@ func TestCatalogueInvariants(t *testing.T) {
 			t.Errorf("%s: only tracks format their blurb", d.ID)
 		}
 	}
-	if counts[KindTrack] != 15 || counts[KindMoment] != 15 || counts[KindSecret] != 4 {
-		t.Errorf("catalogue = %v, want 15 tracks, 15 moments, 4 secrets", counts)
+	if counts[KindTrack] != 16 || counts[KindMoment] != 16 || counts[KindSecret] != 5 {
+		t.Errorf("catalogue = %v, want 16 tracks, 16 moments, 5 secrets", counts)
 	}
-	if TotalUnits() != 79 {
-		t.Errorf("total = %d, want 79", TotalUnits())
+	if TotalUnits() != 85 {
+		t.Errorf("total = %d, want 85", TotalUnits())
 	}
 	// Every counter a definition names is counted somewhere.
 	counted := map[Counter]bool{CountNightVisits: true}
@@ -230,7 +232,7 @@ func TestDueGrantsEveryTierReachedOnce(t *testing.T) {
 	counts := map[Counter]int64{CountCities: 16, CountRankings: 9}
 	held := map[Unit]Earned{{ID: "cartographer", Tier: TierBronze}: {}}
 	got := map[Unit]bool{}
-	for _, u := range Due(counts, held) {
+	for _, u := range Due(Catalogue, counts, held) {
 		got[u] = true
 	}
 	want := []Unit{{ID: "cartographer", Tier: TierSilver}, {ID: "first-pin"}}
@@ -352,7 +354,7 @@ func TestListShowsProgressAndHidesSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.GetAchievements()) != len(Catalogue) || list.GetTotal() != 79 {
+	if len(list.GetAchievements()) != len(Catalogue)-3 || list.GetTotal() != 79 {
 		t.Fatalf("listed %d of %d", len(list.GetAchievements()), list.GetTotal())
 	}
 	byID := map[string]*achievementv1.Achievement{}
@@ -586,4 +588,79 @@ func TestEarnedOnTrip(t *testing.T) {
 	if got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New()); err != nil || got != nil {
 		t.Fatalf("disabled returned %v, %v", got, err)
 	}
+}
+
+var tripProgressIDs = []string{"unfinished-business", "completionist", "slow-burn"}
+
+// The three trip achievements are neither granted, listed nor counted while
+// trip progress is off, even for rows the migration backfilled.
+func TestTripAchievementsAreHiddenWhileOff(t *testing.T) {
+	repo := newFakeRepo()
+	s := newTestService(repo, &pushes{}, nil)
+	ctx := context.Background()
+	u := repo.user(map[Counter]int64{CountComebackTrips: 1, CountCompleteTrips: 3, CountSlowTrips: 1})
+	repo.earned[u] = map[Unit]Earned{
+		{ID: "completionist", Tier: TierBronze}: {Unit: Unit{ID: "completionist", Tier: TierBronze}, At: noon, Source: SourceBackfill},
+		{ID: "slow-burn"}:                       {Unit: Unit{ID: "slow-burn"}, At: noon, Source: SourceBackfill},
+	}
+
+	got, err := s.Evaluate(ctx, u)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Len(t, repo.earned[u], 2, "off, evaluate granted a trip achievement")
+
+	list, err := s.List(ctx, u, u)
+	require.NoError(t, err)
+	assert.Equal(t, int32(79), list.GetTotal())
+	for _, a := range list.GetAchievements() {
+		assert.NotContains(t, tripProgressIDs, a.GetId())
+	}
+	assert.Zero(t, list.GetEarnedCount())
+	assert.Zero(t, list.GetUnseenBackfillCount())
+
+	top, earned, err := s.Showcase(ctx, u, 6)
+	require.NoError(t, err)
+	assert.Empty(t, top)
+	assert.Zero(t, earned)
+
+	require.NoError(t, s.MarkSeen(ctx, u, nil))
+	for unit, e := range repo.earned[u] {
+		assert.False(t, e.Seen, "%v marked seen while hidden", unit)
+	}
+
+	s.WithTripProgress(true)
+	got, err = s.Evaluate(ctx, u)
+	require.NoError(t, err)
+	tiers := map[string]achievementv1.AchievementTier{}
+	for _, a := range got {
+		tiers[a.GetId()] = a.GetTier()
+	}
+	assert.Equal(t, map[string]achievementv1.AchievementTier{
+		"unfinished-business": achievementv1.AchievementTier_ACHIEVEMENT_TIER_UNSPECIFIED,
+		"completionist":       achievementv1.AchievementTier_ACHIEVEMENT_TIER_SILVER,
+	}, tiers)
+
+	list, err = s.List(ctx, u, u)
+	require.NoError(t, err)
+	assert.Equal(t, int32(85), list.GetTotal())
+	assert.Len(t, list.GetAchievements(), len(Catalogue))
+	assert.Equal(t, int32(2), list.GetUnseenBackfillCount())
+}
+
+// EarnedOnTrip lists nothing the switch hides.
+func TestEarnedOnTripHidesTripAchievementsWhileOff(t *testing.T) {
+	repo := newFakeRepo()
+	repo.onTrip = []Earned{
+		{Unit: Unit{ID: "completionist", Tier: TierBronze}, At: noon},
+		{Unit: Unit{ID: "round-trip"}, At: noon},
+	}
+	s := newTestService(repo, nil, nil)
+	got, err := s.EarnedOnTrip(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "round-trip", got[0].GetId())
+
+	got, err = s.WithTripProgress(true).EarnedOnTrip(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
 }

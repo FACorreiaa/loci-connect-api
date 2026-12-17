@@ -36,6 +36,45 @@ WHERE t.id = m.trip_id AND m.status = 2;
 -- The trip whose stop earned an achievement, when one did.
 ALTER TABLE user_achievements ADD COLUMN trip_id UUID REFERENCES trips (id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_user_achievements_trip ON user_achievements (trip_id) WHERE trip_id IS NOT NULL;
+
+-- The three trip achievements, for trips already walked. source 'backfill':
+-- no push, no feed, revealed once.
+INSERT INTO user_achievements (user_id, achievement_id, tier, source)
+SELECT DISTINCT t.user_id, 'unfinished-business', 0, 'backfill'
+FROM trips t
+WHERE t.deleted_at IS NULL AND t.finished_at IS NOT NULL
+  AND (SELECT COUNT(*) FROM (
+          SELECT o.visited_on, lag(o.visited_on) OVER (ORDER BY o.visited_on) AS prev
+          FROM (SELECT DISTINCT m.visited_on FROM trip_stop_marks m
+                WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1 AND m.visited_on IS NOT NULL) o) g
+       WHERE g.prev IS NULL OR g.visited_on - g.prev >= 5) >= 2
+ON CONFLICT DO NOTHING;
+
+INSERT INTO user_achievements (user_id, achievement_id, tier, source)
+SELECT c.user_id, 'completionist', tier.n, 'backfill'
+FROM (
+    SELECT t.user_id, COUNT(*) AS trips
+    FROM trips t
+    WHERE t.deleted_at IS NULL AND t.finished_at IS NOT NULL
+      AND (SELECT COUNT(*) FROM trip_stops s JOIN trip_days d ON d.id = s.day_id WHERE d.trip_id = t.id) >= 5
+      AND NOT EXISTS (
+          SELECT 1 FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
+          WHERE d.trip_id = t.id
+            AND NOT EXISTS (SELECT 1 FROM trip_stop_marks m WHERE m.stop_id = s.id AND m.status = 2))
+      AND (SELECT COUNT(*) FROM trip_stop_marks m WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 5
+    GROUP BY t.user_id
+) c
+JOIN (VALUES (1, 1), (2, 3), (3, 8), (4, 20)) AS tier (n, need) ON c.trips >= tier.need
+ON CONFLICT DO NOTHING;
+
+INSERT INTO user_achievements (user_id, achievement_id, tier, source)
+SELECT DISTINCT t.user_id, 'slow-burn', 0, 'backfill'
+FROM trips t
+WHERE t.deleted_at IS NULL AND t.finished_at IS NOT NULL
+  AND (t.finished_at AT TIME ZONE 'UTC')::date
+      - (SELECT MIN(m.visited_on) FROM trip_stop_marks m
+         WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 90
+ON CONFLICT DO NOTHING;
 -- +goose StatementEnd
 
 -- +goose Down
