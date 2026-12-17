@@ -63,7 +63,7 @@ func (r *pgRepository) Days(ctx context.Context, userID, tripID uuid.UUID) ([]Da
 
 	rows, err = r.pool.Query(ctx, `
 		SELECT s.day_id, s.id, s.poi_id, s.name, s.notes, s.start_minute,
-		       COALESCE(CASE WHEN m.status = 2 THEN m.marked_at END, v.first_at),
+		       COALESCE(CASE WHEN m.status = 2 AND m.via = 1 THEN m.marked_at END, v.first_at),
 		       COALESCE(rk.verdict, 0)
 		FROM trip_stops s
 		JOIN trip_days d ON d.id = s.day_id AND d.trip_id = $1

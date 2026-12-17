@@ -111,6 +111,9 @@ type Candidate struct {
 	FirstDay, LastDay *time.Time
 	Days, DaysDone    int
 	LastCompletedAt   *time.Time
+	// HistoryOnly is a trip whose done stops were all ticked from the
+	// traveller's history and none walked: never due.
+	HistoryOnly bool
 }
 
 // Location loads tz, falling back to UTC for an empty or unknown zone.
@@ -164,8 +167,12 @@ func (c Candidate) Period(loc *time.Location) (start, end time.Time, ok bool) {
 
 // Due reports whether the trip is over and recent enough for the runner to
 // queue its recap at now. A trip is over the local day after its end date,
-// or as soon as every one of its days is walked.
+// or as soon as every one of its days is walked. A trip finished only from
+// history is not due at all: nothing on it was walked.
 func (c Candidate) Due(now time.Time) (start, end time.Time, due bool) {
+	if c.HistoryOnly {
+		return time.Time{}, time.Time{}, false
+	}
 	loc := Location(c.Timezone)
 	start, end, ok := c.Period(loc)
 	if !ok {

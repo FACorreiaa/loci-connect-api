@@ -128,11 +128,21 @@ func scanRow(row pgx.Row) (Row, error) {
 	return r, nil
 }
 
+// historyOnlySQL is true when the trip's done stops were all ticked from the
+// traveller's history (via 2) and none walked (via 1): a trip finished only
+// from "Mark seen" is no recap. A trip with no done mark is not history only,
+// so a trip of visits, or one an older app finished by count, stays due.
+func historyOnlySQL(trip string) string {
+	return `(EXISTS (SELECT 1 FROM trip_stop_marks hm WHERE hm.trip_id = ` + trip + ` AND hm.status = 2 AND hm.via = 2)
+	   AND NOT EXISTS (SELECT 1 FROM trip_stop_marks wm WHERE wm.trip_id = ` + trip + ` AND wm.status = 2 AND wm.via = 1))`
+}
+
 // candidateSelect carries no soft-delete predicate: both callers (Candidates,
 // TripCandidate) add t.deleted_at IS NULL to their WHERE.
-const candidateSelect = `
+var candidateSelect = `
 	SELECT t.id, t.user_id, COALESCE(up.timezone, 'UTC'), t.start_date, t.end_date,
-	       d.first_day, d.last_day, COALESCE(d.days, 0), COALESCE(d.done, 0), d.last_completed
+	       d.first_day, d.last_day, COALESCE(d.days, 0), COALESCE(d.done, 0), d.last_completed,
+	       ` + historyOnlySQL("t.id") + `
 	FROM trips t
 	LEFT JOIN user_progress up ON up.user_id = t.user_id
 	LEFT JOIN LATERAL (
@@ -146,7 +156,7 @@ func scanCandidate(row pgx.Row) (Candidate, error) {
 	var c Candidate
 	var days, done int64
 	err := row.Scan(&c.TripID, &c.UserID, &c.Timezone, &c.StartDate, &c.EndDate,
-		&c.FirstDay, &c.LastDay, &days, &done, &c.LastCompletedAt)
+		&c.FirstDay, &c.LastDay, &days, &done, &c.LastCompletedAt, &c.HistoryOnly)
 	c.Days, c.DaysDone = int(days), int(done)
 	return c, err
 }
@@ -201,14 +211,17 @@ func (p *pgRepository) Queue(ctx context.Context, c Candidate, start, end time.T
 
 func (p *pgRepository) Requeue(ctx context.Context, since time.Time, limit int) (int, error) {
 	// updated_at is when the recap was last built, so anything newer is
-	// activity the build has not seen. Visits count from when they synced.
+	// activity the build has not seen. Visits count from when they synced. A
+	// tick from history is no activity, and a trip finished only from history
+	// is not requeued by the day such a tick stamps.
 	tag, err := p.pool.Exec(ctx, `
 		UPDATE recaps SET status = 1, build_after = NOW(), attempts = 0, last_error = '', updated_at = NOW()
 		WHERE status = 3 AND id IN (
 			SELECT r.id FROM recaps r
 			WHERE r.kind = 1 AND r.status = 3 AND r.share_code IS NULL AND r.period_end >= $1::date
+			  AND NOT `+historyOnlySQL("r.trip_id")+`
 			  AND (EXISTS (SELECT 1 FROM trip_stop_marks m
-			               WHERE m.trip_id = r.trip_id AND m.status = 2 AND m.marked_at > r.updated_at)
+			               WHERE m.trip_id = r.trip_id AND m.status = 2 AND m.via = 1 AND m.marked_at > r.updated_at)
 			    OR EXISTS (SELECT 1 FROM user_visited_pois v
 			               WHERE v.trip_id = r.trip_id AND v.user_id = r.user_id AND v.created_at > r.updated_at)
 			    OR EXISTS (SELECT 1 FROM trip_days d
@@ -616,7 +629,7 @@ func (p *pgRepository) loadPlaces(ctx context.Context, f *TripFacts) error {
 		JOIN trip_stops s ON s.id = m.stop_id
 		JOIN trip_days d ON d.id = s.day_id
 		LEFT JOIN `+poiOn("s.poi_id")+`
-		WHERE m.trip_id = $2 AND m.status = 2`, f.UserID, f.TripID)
+		WHERE m.trip_id = $2 AND m.status = 2 AND m.via = 1`, f.UserID, f.TripID)
 	if err != nil {
 		return fmt.Errorf("recap places: %w", err)
 	}

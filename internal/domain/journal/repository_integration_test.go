@@ -192,3 +192,23 @@ func TestSweeper_RemovesStalePendingAndTombstonesObjects(t *testing.T) {
 	require.NotContains(t, keys, fresh.Key)
 	require.NotContains(t, keys, stale.Key)
 }
+
+// A stop ticked from history (via 2) was seen before, not walked on this
+// trip: the journal gives it no visit time, where a walked mark's time is
+// the visit.
+func TestGetTripJournal_HistoryTickIsNoVisit(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	pool := testsupport.MustPool()
+	_, err := pool.Exec(ctx, `UPDATE trip_stop_marks SET via = 2, visited_on = NULL WHERE stop_id = $1`, f.stop2)
+	require.NoError(t, err)
+
+	j, err := NewService(NewRepository(pool), &fakeSigner{}, nil).Journal(ctx, f.user, f.trip)
+	require.NoError(t, err)
+	require.Len(t, j.GetDays(), 2)
+	d1 := j.GetDays()[0]
+	require.Len(t, d1.GetStops(), 2, "the stop stays on its day")
+	alfama := d1.GetStops()[1]
+	require.Equal(t, "Alfama", alfama.GetName())
+	require.Nil(t, alfama.GetVisitedAt(), "a history tick dated as a visit")
+}
