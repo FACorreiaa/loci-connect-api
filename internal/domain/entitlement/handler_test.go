@@ -89,6 +89,40 @@ func TestGetEntitlements_FixMyDay(t *testing.T) {
 	}
 }
 
+func TestGetEntitlementsReportsTripProgress(t *testing.T) {
+	withGating(t, true)
+	ctx := context.WithValue(context.Background(), interceptors.UserIDKey, uuid.New().String())
+	for _, tc := range []struct {
+		name     string
+		tp       *bool
+		fixMyDay bool
+		want     bool
+	}{
+		{"unset", nil, false, false},
+		{"on", ptrBool(true), false, true},
+		{"off", ptrBool(false), false, false},
+		{"on, fix my day on", ptrBool(true), true, true},
+		{"off, fix my day on", ptrBool(false), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(stubPlans{plan: subscription.PlanFree}, stubLists{}, stubFavs{}).WithFixMyDay(tc.fixMyDay)
+			if tc.tp != nil {
+				h = h.WithTripProgress(*tc.tp)
+			}
+			res, err := h.GetEntitlements(ctx, connect.NewRequest(&entitlementv1.GetEntitlementsRequest{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Msg.TripProgress != tc.want {
+				t.Fatalf("TripProgress = %v, want %v", res.Msg.TripProgress, tc.want)
+			}
+			if res.Msg.FixMyDay != tc.fixMyDay {
+				t.Fatalf("FixMyDay = %v, want %v", res.Msg.FixMyDay, tc.fixMyDay)
+			}
+		})
+	}
+}
+
 func ptrBool(b bool) *bool { return &b }
 
 func TestGetEntitlements_ProUnlimited(t *testing.T) {

@@ -199,6 +199,7 @@ func variables() []variable {
 		txt("FIELD_RANK_THRESHOLDS_CITY", "Social.FieldRanksCity", "", "4,5,6"),
 		flag("FIELD_RUNNER_ENABLED", "Social.FieldRunnerEnabled", true),
 		flag("ACHIEVEMENTS_ENABLED", "Social.AchievementsEnabled", true),
+		flag("TRIP_PROGRESS_ENABLED", "Social.TripProgressEnabled", false),
 		flag("FEED_ENABLED", "Social.FeedEnabled", true),
 		flag("RECAP_RUNNER_ENABLED", "Social.RecapRunnerEnabled", false),
 		txt("RECAP_YEAR_UNLOCK_DATE", "Social.RecapYearUnlockDate", "", "2026-12-01"),

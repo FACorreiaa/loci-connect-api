@@ -1239,17 +1239,18 @@ func (d *Dependencies) initHandlers() error {
 			WithPlans(d.SubscriptionService)
 		// Achievements are judged after every award and listed through the
 		// gamification service; a private account's are its followers' only.
+		tripProgress := d.Config.Social.TripProgressEnabled
 		d.achievements = achievements.NewService(
 			achievements.NewRepository(d.DB.Pool), achievementNotifier, socialSvc, d.Logger,
 			d.Config.Social.GamificationEnabled && d.Config.Social.AchievementsEnabled,
-		).WithCityRanks(cityRanks)
+		).WithCityRanks(cityRanks).WithTripProgress(tripProgress)
 		d.gamification = d.gamification.WithAchievements(d.achievements)
 		d.SocialHandler = d.SocialHandler.WithShowcase(d.achievements)
 		if feed != nil {
 			d.gamification = d.gamification.WithFeed(feed)
 			d.achievements = d.achievements.WithFeed(feed)
 		}
-		d.GamificationHandler = gamification.NewHandler(d.gamification, d.Logger)
+		d.GamificationHandler = gamification.NewHandler(d.gamification, d.Logger).WithTripProgress(tripProgress)
 		if d.Config.Social.GamificationEnabled && d.Config.Social.FieldRunnerEnabled {
 			d.fieldRunner = gamification.NewRunner(d.gamification, pglock.New(d.DB.Pool, gamification.RunnerLockKey), d.Logger)
 		}
@@ -1512,7 +1513,7 @@ func (d *Dependencies) initHandlers() error {
 	// with role "admin" (see reviewdomain.Handler.WithAdmins).
 	d.ReviewHandler = reviewdomain.NewHandler(d.ReviewSvc, d.Logger).
 		WithAdmins(append([]string{d.Config.Auth.AdminEmail}, d.Config.Auth.AdminEmails...)...)
-	d.EntitlementHandler = entitlement.NewHandler(d.SubscriptionService, d.ListRepo, d.FavoritesRepo).WithFixMyDay(fixMyDayOn(d.fix, d.tripActions))
+	d.EntitlementHandler = entitlement.NewHandler(d.SubscriptionService, d.ListRepo, d.FavoritesRepo).WithFixMyDay(fixMyDayOn(d.fix, d.tripActions)).WithTripProgress(tripProgressOn(d.Config.Social.TripProgressEnabled, d.GamificationHandler))
 	d.PlaceIntelligenceHandler = placeintel.NewHandler(d.DB.Pool, d.Logger).
 		WithCityResolver(placeCityResolverAdapter{resolver: d.CityResolver}).
 		WithPOIUpserter(placePOIUpserterAdapter{repo: d.POIRepo})

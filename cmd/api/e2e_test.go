@@ -23,6 +23,8 @@ import (
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/chat/chatconnect"
 	entitlementv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/entitlement/v1"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/entitlement/v1/entitlementv1connect"
+	gamificationv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/gamification"
+	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/gamification/gamificationconnect"
 	recommendationpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation"
 	"github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recommendation/recommendationconnect"
 	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
@@ -46,6 +48,13 @@ import (
 // container and serves the assembled router (full interceptor chain) over an
 // httptest server.
 func bootServer(t *testing.T) (string, *Dependencies, func()) {
+	t.Helper()
+	return bootServerWith(t, nil)
+}
+
+// bootServerWith is bootServer with a hook on the hand-built config, for a
+// test that needs a switch config.Load would read from the environment.
+func bootServerWith(t *testing.T, adjust func(*config.Config)) (string, *Dependencies, func()) {
 	t.Helper()
 	host, port := testsupport.HostPort(t)
 
@@ -109,6 +118,10 @@ func bootServer(t *testing.T) (string, *Dependencies, func()) {
 			EmbeddingModel: "gemini-embedding-exp-03-07",
 			MaxRetries:     3,
 		},
+	}
+
+	if adjust != nil {
+		adjust(cfg)
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -446,6 +459,17 @@ func fixMyDayEntitlement(t *testing.T, baseURL, accessToken string) bool {
 	return res.Msg.GetFixMyDay()
 }
 
+// tripProgressEntitlement is what GetEntitlements answers for trip_progress.
+func tripProgressEntitlement(t *testing.T, baseURL, accessToken string) bool {
+	t.Helper()
+	client := entitlementv1connect.NewEntitlementServiceClient(&http.Client{Timeout: 30 * time.Second}, baseURL)
+	req := connect.NewRequest(&entitlementv1.GetEntitlementsRequest{})
+	req.Header().Set("Authorization", "Bearer "+accessToken)
+	res, err := client.GetEntitlements(context.Background(), req)
+	require.NoError(t, err)
+	return res.Msg.GetTripProgress()
+}
+
 // TestEditEngineIsWired proves the trip edit engine's meters are attached in
 // the fully built server. A missed meter is already loud (ErrNoMeter), but
 // only when something asks; this asks. The harness has no model (geminiStub
@@ -629,4 +653,66 @@ func TestFixMyDayIsWired(t *testing.T) {
 	require.Equal(t, []string{lastStop.String()}, edit.GetTripEdit().GetChangedStopIds(), "the last stop is skipped")
 	require.Equal(t, chatv1.StreamEventType_STREAM_EVENT_TYPE_COMPLETE, events[len(events)-1].GetEventType())
 	require.Zero(t, modelCalls.Load(), "no model, no search")
+}
+
+// TestTripProgressIsWired proves the switch reaches everything it gates in the
+// fully built server: the entitlement, GetTripProgress (Unimplemented off, a
+// trip that is not there NotFound on) and the three trip achievements in the
+// list (79 off, 85 on). The hand-built config stands in for config.Load, which
+// reads TRIP_PROGRESS_ENABLED.
+func TestTripProgressIsWired(t *testing.T) {
+	run := func(t *testing.T, on bool) (entitlement bool, progress error, total int32) {
+		t.Helper()
+		baseURL, _, cleanup := bootServerWith(t, func(cfg *config.Config) {
+			cfg.Social.GamificationEnabled = true
+			cfg.Social.AchievementsEnabled = true
+			cfg.Social.TripProgressEnabled = on
+		})
+		defer cleanup()
+
+		ctx := context.Background()
+		httpClient := &http.Client{Timeout: 30 * time.Second}
+		authClient := authconnect.NewAuthServiceClient(httpClient, baseURL)
+		gamClient := gamificationconnect.NewGamificationServiceClient(httpClient, baseURL)
+
+		email := fmt.Sprintf("tp-wired-%s@example.com", uuid.NewString())
+		const password = "Sup3rStr0ngP@ss!"
+		_, err := authClient.Register(ctx, connect.NewRequest(&authpb.RegisterRequest{
+			Email: email, Username: "tpwired" + uuid.NewString()[:8], Password: password,
+		}))
+		require.NoError(t, err)
+		login, err := authClient.Login(ctx, connect.NewRequest(&authpb.LoginRequest{Email: email, Password: password}))
+		require.NoError(t, err)
+		token := login.Msg.GetAccessToken()
+
+		entitlement = tripProgressEntitlement(t, baseURL, token)
+
+		pReq := connect.NewRequest(&gamificationv1.GetTripProgressRequest{TripId: uuid.NewString()})
+		pReq.Header().Set("Authorization", "Bearer "+token)
+		_, progress = gamClient.GetTripProgress(ctx, pReq)
+
+		lReq := connect.NewRequest(&gamificationv1.ListAchievementsRequest{})
+		lReq.Header().Set("Authorization", "Bearer "+token)
+		list, err := gamClient.ListAchievements(ctx, lReq)
+		require.NoError(t, err)
+		return entitlement, progress, list.Msg.GetTotal()
+	}
+
+	var offTotal int32
+	t.Run("off by default", func(t *testing.T) {
+		ent, progress, total := run(t, false)
+		assert.False(t, ent, "trip_progress is off")
+		require.Error(t, progress)
+		assert.Equal(t, connect.CodeUnimplemented, connect.CodeOf(progress), "%v", progress)
+		assert.Equal(t, int32(79), total)
+		offTotal = total
+	})
+	t.Run("on", func(t *testing.T) {
+		ent, progress, total := run(t, true)
+		assert.True(t, ent, "trip_progress follows the switch")
+		require.Error(t, progress)
+		assert.Equal(t, connect.CodeNotFound, connect.CodeOf(progress), "%v", progress)
+		assert.Equal(t, int32(85), total)
+		assert.Equal(t, int32(6), total-offTotal, "the trip achievements and their tiers are listed only when on")
+	})
 }

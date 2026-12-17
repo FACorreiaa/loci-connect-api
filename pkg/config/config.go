@@ -77,6 +77,9 @@ type SocialConfig struct {
 	// AchievementsEnabled grants and lists achievements. On by default, a
 	// kill switch like GamificationEnabled; achievements also need that on.
 	AchievementsEnabled bool
+	// TripProgressEnabled turns on trip progress: Entitlements.trip_progress,
+	// GetTripProgress, MarkSeenStops and the three trip achievements. Off by default.
+	TripProgressEnabled bool
 	// FeedEnabled records and serves the following feed and its cheers. On
 	// by default; off, the feed RPCs answer Unimplemented and nothing is
 	// recorded.
@@ -629,6 +632,7 @@ func Load() (*Config, error) {
 			FieldRanksCity:      orDefault(raw.FieldRankThresholdsCity, ""),
 			FieldRunnerEnabled:  asBool(raw.FieldRunnerEnabled, true),
 			AchievementsEnabled: asBool(raw.AchievementsEnabled, true),
+			TripProgressEnabled: asBool(raw.TripProgressEnabled, false),
 			FeedEnabled:         asBool(raw.FeedEnabled, true),
 			RecapRunnerEnabled:  asBool(raw.RecapRunnerEnabled, false),
 			RecapYearUnlockDate: orDefault(raw.RecapYearUnlockDate, ""),

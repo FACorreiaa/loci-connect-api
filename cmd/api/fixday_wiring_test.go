@@ -127,3 +127,12 @@ func TestFixMyDayOnIsTheFixersSwitch(t *testing.T) {
 		})
 	}
 }
+
+// trip_progress is reported from the value that gates GetTripProgress and
+// MarkSeenStops: the flag, and a handler to answer them.
+func TestTripProgressOn(t *testing.T) {
+	h := &gamification.Handler{}
+	require.False(t, tripProgressOn(true, nil), "no handler to answer")
+	require.False(t, tripProgressOn(false, h), "flag off")
+	require.True(t, tripProgressOn(true, h))
+}

@@ -40,6 +40,13 @@ func fixMyDayOn(fix tripaction.FixConfig, fixer *tripaction.Service) bool {
 	return fix.Enabled && fixer != nil
 }
 
+// tripProgressOn is the switch that gates GetTripProgress and MarkSeenStops,
+// and what GetEntitlements reports as trip_progress: the flag, and a handler
+// to answer them.
+func tripProgressOn(on bool, h *gamification.Handler) bool {
+	return on && h != nil
+}
+
 // rainThreshold holds a percentage to 1..100, warning when it had to.
 func rainThreshold(v int, logger *slog.Logger) int {
 	clamped := min(max(v, 1), 100)

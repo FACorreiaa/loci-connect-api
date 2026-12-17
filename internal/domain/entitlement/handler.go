@@ -33,10 +33,11 @@ type FavoritesCounter interface {
 // Handler implements EntitlementService.
 type Handler struct {
 	entitlementv1connect.UnimplementedEntitlementServiceHandler
-	plans     PlanChecker
-	lists     ListCounter
-	favorites FavoritesCounter
-	fixMyDay  bool
+	plans        PlanChecker
+	lists        ListCounter
+	favorites    FavoritesCounter
+	fixMyDay     bool
+	tripProgress bool
 }
 
 func NewHandler(plans PlanChecker, lists ListCounter, favorites FavoritesCounter) *Handler {
@@ -47,6 +48,13 @@ func NewHandler(plans PlanChecker, lists ListCounter, favorites FavoritesCounter
 // the same for every plan.
 func (h *Handler) WithFixMyDay(on bool) *Handler {
 	h.fixMyDay = on
+	return h
+}
+
+// WithTripProgress sets what trip_progress reports: the switch that gates
+// GetTripProgress and MarkSeenStops, the same for every plan.
+func (h *Handler) WithTripProgress(on bool) *Handler {
+	h.tripProgress = on
 	return h
 }
 
@@ -109,6 +117,7 @@ func (h *Handler) GetEntitlements(
 		AdvancedFilters: isPro,
 		ExportFull:      isPro,
 		FixMyDay:        h.fixMyDay,
+		TripProgress:    h.tripProgress,
 	}
 	return connect.NewResponse(out), nil
 }
