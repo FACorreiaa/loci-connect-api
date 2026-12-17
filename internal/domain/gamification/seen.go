@@ -130,7 +130,7 @@ func (s *Service) MarkSeenStops(ctx context.Context, userID uuid.UUID, tripID st
 	out.DaysFinished = len(days)
 	out.TripFinished = tripNow
 	out.EveryStop = !every && trip.EveryStop()
-	if s.enabled && len(days) > 0 {
+	if s.enabled {
 		if _, err := s.payFinished(ctx, userID, trip, days); err != nil {
 			return SeenResult{}, err
 		}
