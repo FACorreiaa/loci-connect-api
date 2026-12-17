@@ -27,6 +27,11 @@ type fakeRepo struct {
 	tz         string
 	trips      []*uuid.UUID
 	onTrip     []Earned
+	// stamped is the trip each granted unit was stamped with; tripEarns is
+	// what TripEarns answers, per trip.
+	stamped   map[Unit]*uuid.UUID
+	tripEarns map[uuid.UUID]map[Counter]bool
+	earnsAsks int
 }
 
 func newFakeRepo() *fakeRepo {
@@ -72,12 +77,23 @@ func (r *fakeRepo) Grant(_ context.Context, id uuid.UUID, units []Unit, source S
 			continue
 		}
 		r.earned[id][u] = Earned{Unit: u, At: time.Now(), Source: source}
+		if r.stamped == nil {
+			r.stamped = map[Unit]*uuid.UUID{}
+		}
+		r.stamped[u] = tripID
 		out = append(out, u)
 	}
 	if source == SourceBackfill {
 		r.backfilled[id] = true
 	}
 	return out, nil
+}
+
+func (r *fakeRepo) TripEarns(_ context.Context, _, tripID uuid.UUID) (map[Counter]bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.earnsAsks++
+	return r.tripEarns[tripID], nil
 }
 
 func (r *fakeRepo) EarnedOnTrip(context.Context, uuid.UUID, uuid.UUID) ([]Earned, error) {
@@ -565,6 +581,42 @@ func TestEvaluateStampsTheTrip(t *testing.T) {
 	if len(repo.trips) != 1 || repo.trips[0] != nil {
 		t.Fatalf("a backfill grant stamped %v", repo.trips)
 	}
+}
+
+// A trip achievement is stamped with the context's trip only when that trip
+// itself earned it; any other achievement keeps the context's trip. The trip
+// is asked once, and only when a trip achievement is due.
+func TestEvaluateStampsATripAchievementOnlyOnItsOwnTrip(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil).WithTripProgress(true)
+	repo.tripEarns = map[uuid.UUID]map[Counter]bool{a: {CountComebackTrips: true, CountSlowTrips: true}}
+	counts := map[Counter]int64{CountComebackTrips: 1, CountSlowTrips: 1, CountCompleteTrips: 1, CountTrips: 1}
+
+	u := repo.user(counts)
+	_, err := s.Evaluate(gamification.WithTrip(context.Background(), b), u)
+	require.NoError(t, err)
+	assert.Nil(t, repo.stamped[Unit{ID: "unfinished-business"}], "earned elsewhere")
+	assert.Nil(t, repo.stamped[Unit{ID: "slow-burn"}], "earned elsewhere")
+	assert.Nil(t, repo.stamped[Unit{ID: "completionist", Tier: TierBronze}], "earned elsewhere")
+	require.NotNil(t, repo.stamped[Unit{ID: "round-trip"}])
+	assert.Equal(t, b, *repo.stamped[Unit{ID: "round-trip"}], "any other achievement keeps the trip")
+	assert.Equal(t, 1, repo.earnsAsks)
+
+	v := repo.user(counts)
+	_, err = s.Evaluate(gamification.WithTrip(context.Background(), a), v)
+	require.NoError(t, err)
+	for _, id := range []string{"unfinished-business", "slow-burn"} {
+		require.NotNil(t, repo.stamped[Unit{ID: id}], id)
+		assert.Equal(t, a, *repo.stamped[Unit{ID: id}], id)
+	}
+	assert.Nil(t, repo.stamped[Unit{ID: "completionist", Tier: TierBronze}], "trip A is not complete")
+
+	repo.earnsAsks = 0
+	w := repo.user(map[Counter]int64{CountTrips: 1})
+	_, err = s.Evaluate(gamification.WithTrip(context.Background(), a), w)
+	require.NoError(t, err)
+	assert.Zero(t, repo.earnsAsks, "no trip achievement due, no question")
 }
 
 func TestEarnedOnTrip(t *testing.T) {

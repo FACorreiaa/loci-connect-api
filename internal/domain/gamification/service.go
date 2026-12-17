@@ -430,6 +430,12 @@ func (s *Service) finishDay(ctx context.Context, userID uuid.UUID, trip *TripSta
 		return DayResult{}, err
 	}
 	out.Result = res
+	// A finish that paid nothing (finished only from history) has no award to
+	// judge achievements, yet it may have earned one; the trip is in ctx.
+	// Achievements are off whenever points are.
+	if s.enabled && res.Points == 0 && (out.DayFinished || out.TripCompleted) {
+		out.Unlocked = append(out.Unlocked, s.evaluate(ctx, userID)...)
+	}
 	return out, nil
 }
 

@@ -55,6 +55,11 @@ type Repository interface {
 	// also marks the user's past evaluated, even with no units. tripID, when
 	// set, is the trip that earned them.
 	Grant(ctx context.Context, userID uuid.UUID, units []Unit, source Source, tripID *uuid.UUID) ([]Unit, error)
+	// TripEarns reports, for each trip achievement's counter, whether
+	// userID's tripID meets that achievement's rule by itself: the same rule
+	// the counter counts trips by. A trip not theirs, deleted or unfinished
+	// meets none.
+	TripEarns(ctx context.Context, userID, tripID uuid.UUID) (map[Counter]bool, error)
 	// EarnedOnTrip lists what userID earned on tripID, newest first.
 	EarnedOnTrip(ctx context.Context, userID, tripID uuid.UUID) ([]Earned, error)
 	// MarkSeen marks the user's units of ids seen; no ids marks all.
@@ -91,6 +96,25 @@ const visitsOfTripSQL = `(SELECT COUNT(*) FROM (
 	FROM (SELECT DISTINCT m.visited_on FROM trip_stop_marks m
 	      WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1 AND m.visited_on IS NOT NULL) o) g
 	WHERE g.prev IS NULL OR g.visited_on - g.prev >= 5)`
+
+// The trip achievements' rules for one finished trip t, shared by their
+// counters and by TripEarns so that a trip is credited by the rule it is
+// counted by.
+var (
+	// Walked over two or more visits.
+	comebackTripSQL = visitsOfTripSQL + ` >= 2`
+	// Five or more stops, every one seen and five walked.
+	completeTripSQL = `(SELECT COUNT(*) FROM trip_stops s JOIN trip_days d ON d.id = s.day_id WHERE d.trip_id = t.id) >= 5
+		  AND NOT EXISTS (
+		      SELECT 1 FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
+		      WHERE d.trip_id = t.id
+		        AND NOT EXISTS (SELECT 1 FROM trip_stop_marks m WHERE m.stop_id = s.id AND m.status = 2))
+		  AND (SELECT COUNT(*) FROM trip_stop_marks m WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 5`
+	// Stamped 90 days or more after its first walk.
+	slowTripSQL = `(t.finished_at AT TIME ZONE 'UTC')::date
+		      - (SELECT MIN(m.visited_on) FROM trip_stop_marks m
+		         WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 90`
+)
 
 // counterSQL counts each counter over the user's own rows; $1 is the user and
 // $2 the Keeper city score. Every query is a scalar so they run as one
@@ -158,21 +182,9 @@ var counterSQL = []struct {
 		GROUP BY lower(btrim(city_name))
 		HAVING COUNT(DISTINCT EXTRACT(YEAR FROM visited_at)) >= 3) h`},
 	{CountKeeperCities, `SELECT COUNT(*) FROM field_city_totals WHERE user_id = $1 AND score >= $2`},
-	// A finished trip walked over two or more visits.
-	{CountComebackTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + visitsOfTripSQL + ` >= 2`},
-	// A finished trip of five or more stops, every one seen and five walked.
-	{CountCompleteTrips, `SELECT COUNT(*) ` + finishedTripSQL + `
-		  AND (SELECT COUNT(*) FROM trip_stops s JOIN trip_days d ON d.id = s.day_id WHERE d.trip_id = t.id) >= 5
-		  AND NOT EXISTS (
-		      SELECT 1 FROM trip_stops s JOIN trip_days d ON d.id = s.day_id
-		      WHERE d.trip_id = t.id
-		        AND NOT EXISTS (SELECT 1 FROM trip_stop_marks m WHERE m.stop_id = s.id AND m.status = 2))
-		  AND (SELECT COUNT(*) FROM trip_stop_marks m WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 5`},
-	// A finished trip whose stamp came 90 days or more after its first walk.
-	{CountSlowTrips, `SELECT COUNT(*) ` + finishedTripSQL + `
-		  AND (t.finished_at AT TIME ZONE 'UTC')::date
-		      - (SELECT MIN(m.visited_on) FROM trip_stop_marks m
-		         WHERE m.trip_id = t.id AND m.status = 2 AND m.via = 1) >= 90`},
+	{CountComebackTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + comebackTripSQL},
+	{CountCompleteTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + completeTripSQL},
+	{CountSlowTrips, `SELECT COUNT(*) ` + finishedTripSQL + ` AND ` + slowTripSQL},
 }
 
 // nightVisitsSQL counts visits made on the spot between midnight and 4 a.m.
@@ -219,6 +231,20 @@ func (r *pgRepository) Counters(ctx context.Context, userID uuid.UUID, keeperSco
 		out[CountNightVisits] = night
 	}
 	return out, nil
+}
+
+func (r *pgRepository) TripEarns(ctx context.Context, userID, tripID uuid.UUID) (map[Counter]bool, error) {
+	var comeback, complete, slow bool
+	err := r.db.QueryRow(ctx, `
+		SELECT COALESCE(`+comebackTripSQL+`, FALSE), COALESCE(`+completeTripSQL+`, FALSE), COALESCE(`+slowTripSQL+`, FALSE)
+		`+finishedTripSQL+` AND t.id = $2`, userID, tripID).Scan(&comeback, &complete, &slow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return map[Counter]bool{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("trip achievements of a trip: %w", err)
+	}
+	return map[Counter]bool{CountComebackTrips: comeback, CountCompleteTrips: complete, CountSlowTrips: slow}, nil
 }
 
 func (r *pgRepository) Earned(ctx context.Context, userID uuid.UUID) ([]Earned, bool, error) {

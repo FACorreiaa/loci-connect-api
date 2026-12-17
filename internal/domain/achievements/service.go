@@ -168,11 +168,7 @@ func (s *Service) Evaluate(ctx context.Context, userID uuid.UUID) ([]*achievemen
 	} else if len(due) == 0 {
 		return nil, nil
 	}
-	var trip *uuid.UUID
-	if id, ok := gamification.TripFrom(ctx); ok && source == SourceLive {
-		trip = &id
-	}
-	granted, err := s.repo.Grant(ctx, userID, due, source, trip)
+	granted, err := s.grant(ctx, userID, due, source)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +206,54 @@ func (s *Service) Evaluate(ctx context.Context, userID uuid.UUID) ([]*achievemen
 	}
 	s.announce(ctx, userID, best, tz)
 	return out, nil
+}
+
+// grant records due. A live grant made on a trip (WithTrip) is stamped with
+// it, except a trip achievement the trip did not earn by itself: that one was
+// earned by another trip, or by several, and is stamped with none.
+func (s *Service) grant(ctx context.Context, userID uuid.UUID, due []Unit, source Source) ([]Unit, error) {
+	id, ok := gamification.TripFrom(ctx)
+	if !ok || source != SourceLive {
+		return s.repo.Grant(ctx, userID, due, source, nil)
+	}
+	var onTrip, elsewhere []Unit
+	var earns map[Counter]bool
+	for _, u := range due {
+		d, _ := ByID(u.ID)
+		if d.TripProgress {
+			if earns == nil {
+				e, err := s.repo.TripEarns(ctx, userID, id)
+				if err != nil {
+					return nil, err
+				}
+				earns = e
+				if earns == nil {
+					earns = map[Counter]bool{}
+				}
+			}
+			if !earns[d.Counter] {
+				elsewhere = append(elsewhere, u)
+				continue
+			}
+		}
+		onTrip = append(onTrip, u)
+	}
+	var granted []Unit
+	if len(onTrip) > 0 {
+		got, err := s.repo.Grant(ctx, userID, onTrip, source, &id)
+		if err != nil {
+			return nil, err
+		}
+		granted = append(granted, got...)
+	}
+	if len(elsewhere) > 0 {
+		got, err := s.repo.Grant(ctx, userID, elsewhere, source, nil)
+		if err != nil {
+			return nil, err
+		}
+		granted = append(granted, got...)
+	}
+	return granted, nil
 }
 
 // rank orders unlocks for the one push a day: a secret, then the highest

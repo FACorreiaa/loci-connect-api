@@ -2,6 +2,7 @@ package gamification
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -332,4 +333,59 @@ func TestMarkStopPutsTheTripInContext(t *testing.T) {
 		t.Fatalf("FinishDayIfDone = %+v, %v; want it to pay", res, err)
 	}
 	held("FinishDayIfDone")
+}
+
+// A finish that stamps a day or the trip but pays nothing (here, a day
+// ticked only from history) still judges achievements, once, on the trip:
+// no award is there to judge them. A finish that pays is judged by its award
+// alone, and one that stamps nothing judges nothing.
+func TestAFinishThatPaysNothingJudgesAchievements(t *testing.T) {
+	repo := newFakeRepo()
+	ach := &fakeAchiever{}
+	s := newTestService(repo, nil, nil).WithAchievements(ach)
+	u := uuid.New()
+	ctx := context.Background()
+	fromHistory := func(trip *TripState) {
+		for i := range repo.trips[trip.ID].state.Days[0].Stops {
+			st := &repo.trips[trip.ID].state.Days[0].Stops[i]
+			st.Status, st.Via = StopDone, ViaHistory
+		}
+	}
+
+	trip := newTrip(repo, u, nil, 2)
+	fromHistory(trip)
+	res, err := s.CompleteTripDay(ctx, u, trip.ID.String(), trip.Days[0].ID.String(), 0, "UTC")
+	if err != nil || res.Points != 0 || !res.DayFinished || !res.TripCompleted {
+		t.Fatalf("CompleteTripDay = %+v, %v; want both stamped and nothing paid", res, err)
+	}
+	if ach.calls != 1 || !slices.Equal(ach.trips, []uuid.UUID{trip.ID}) {
+		t.Fatalf("CompleteTripDay judged achievements %d times on %v; want once, on the trip", ach.calls, ach.trips)
+	}
+	if _, err := s.CompleteTripDay(ctx, u, trip.ID.String(), trip.Days[0].ID.String(), 0, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if ach.calls != 1 {
+		t.Fatalf("a repeat that stamped nothing judged achievements (%d calls)", ach.calls)
+	}
+
+	ach.calls, ach.trips = 0, nil
+	other := newTrip(repo, u, nil, 2)
+	fromHistory(other)
+	day, err := s.FinishDayIfDone(ctx, u, other.ID, other.Days[0].ID)
+	if err != nil || day.Points != 0 || !day.DayFinished {
+		t.Fatalf("FinishDayIfDone = %+v, %v; want the day stamped and nothing paid", day, err)
+	}
+	if ach.calls != 1 || !slices.Equal(ach.trips, []uuid.UUID{other.ID}) {
+		t.Fatalf("FinishDayIfDone judged achievements %d times on %v; want once, on the trip", ach.calls, ach.trips)
+	}
+
+	ach.calls = 0
+	paid := newTrip(repo, u, nil, 2, 1)
+	res, err = s.CompleteTripDay(ctx, u, paid.ID.String(), paid.Days[0].ID.String(), 2, "UTC")
+	if err != nil || res.Points == 0 || !res.DayFinished {
+		t.Fatalf("legacy CompleteTripDay = %+v, %v; want the day paid", res, err)
+	}
+	if ach.calls != 1 {
+		t.Fatalf("a paying finish judged achievements %d times; want once, by its award", ach.calls)
+	}
 }
