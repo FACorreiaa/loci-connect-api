@@ -163,6 +163,14 @@ func (h *Handler) GetSetupInstructions(ctx context.Context, req *connect.Request
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("setup instructions are not configured on this server"))
 	}
 
+	// Muse is a setup to show, not a kind to store, so it is answered before
+	// ParseClientKind, which would reject it. See MuseSetupKind.
+	if req.Msg.GetClientKind() == MuseSetupKind {
+		return connect.NewResponse(&apikeyv1.GetSetupInstructionsResponse{
+			Instructions: setupToProto(h.setup.Muse()),
+		}), nil
+	}
+
 	kind, err := ParseClientKind(req.Msg.GetClientKind())
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)

@@ -312,6 +312,46 @@ func (w *SetupWriter) prompt(token string) string {
 	return strings.Join(lines, "\n")
 }
 
+// MuseSetupKind is the value GetSetupInstructions takes for the message a user
+// sends Muse, an agent app that builds its own connector when asked.
+//
+// It is not a ClientKind and is deliberately missing from ClientKinds: nothing
+// stores it. A key for Muse is minted with ClientOther, so api_keys.client_kind
+// and its CHECK constraint stay as they are, and CreateApiKey still rejects it.
+const MuseSetupKind = "muse"
+
+// AppName is how the Muse message names the connector it asks for.
+const AppName = "Loci"
+
+// Muse renders the message for an agent that builds its own connector: Muse,
+// or any agent with a secure credential prompt.
+//
+// It never contains a key, real or placeholder. The user pastes the key only
+// into the agent's credential prompt, never into a chat, so the message tells
+// the agent to ask for it there. The wording is shared with the other apps'
+// "Connect Muse" cards; only the name and the URL change.
+//
+// The message is in Prompt, the field the clients already read for a
+// paste-this text. Every other field is empty, and Kind is ClientOther because
+// that is the kind the key is created with.
+func (w *SetupWriter) Muse() Setup {
+	return Setup{
+		Kind:     ClientOther,
+		Endpoint: w.endpoint,
+		Prompt:   MuseMessage(AppName, w.endpoint),
+	}
+}
+
+// MuseMessage is the template every app's "Connect Muse" card uses.
+func MuseMessage(app, url string) string {
+	return strings.Join([]string{
+		fmt.Sprintf(`Create a custom connector named %s. It is a remote MCP server using streamable HTTP at %s.`, app, url),
+		`It needs the header "Authorization: Bearer <key>".`,
+		`Ask me for the key through your secure credential prompt, not in this chat.`,
+		`Then list its tools to check that it works.`,
+	}, " ")
+}
+
 // joinNames writes a list the way a person would read it.
 func joinNames(names []string) string {
 	switch len(names) {
