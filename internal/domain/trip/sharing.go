@@ -375,6 +375,17 @@ func (h *Handler) respondShared(ctx context.Context, viewer uuid.UUID, t *Trip) 
 	return redactForViewer(p, t.ShareDetails, h.owner(ctx, t.UserID))
 }
 
+// clearHistoryTicks hides which stops were ticked from the owner's visit
+// history: it says something of their travel history, so no other viewer
+// (stranger, friend or member) is shown it.
+func clearHistoryTicks(p *tripv1.TripDraft) {
+	for _, d := range p.GetDays() {
+		for _, s := range d.GetStops() {
+			s.FromHistory = false
+		}
+	}
+}
+
 func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.PublicUser) *tripv1.TripDraft {
 	// A public trip's link is no secret (the trip is listed on the owner's
 	// profile) and it is how a signed-out visitor opens it. Every other
@@ -386,15 +397,13 @@ func redactForViewer(p *tripv1.TripDraft, shareDetails bool, owner *socialv1.Pub
 	p.SourceSessionId = nil
 	p.Owner = owner
 	// A lock is how the owner is arranging their own day. It is not part of
-	// the trip a viewer is shown, whatever the owner chose to share. A
-	// history tick says something of the owner's travel history, so it is
-	// not shown either.
+	// the trip a viewer is shown, whatever the owner chose to share.
 	for _, d := range p.GetDays() {
 		for _, s := range d.GetStops() {
 			s.Locked = false
-			s.FromHistory = false
 		}
 	}
+	clearHistoryTicks(p)
 	if !shareDetails {
 		for _, d := range p.GetDays() {
 			for _, s := range d.GetStops() {

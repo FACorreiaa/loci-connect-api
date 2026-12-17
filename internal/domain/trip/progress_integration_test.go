@@ -9,9 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
+	tripv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/trip"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/social"
 )
 
 // markWalked ticks a stop DONE the way a walk does, on a civil date.
@@ -169,4 +173,54 @@ func TestACopyStartsUnfinished(t *testing.T) {
 			assert.False(t, s.FromHistory)
 		}
 	}
+}
+
+// A member sees the plan, not the owner's travel history: from_history is
+// cleared on the member's GetTrip and on the member list, kept for the owner.
+func TestMemberReadsHideHistoryTicks(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	socialSvc := social.NewService(social.NewRepository(testTripDB), nil, log)
+	h, repo := trackingHandler()
+	h = h.WithSharing(NewSharingRepository(testTripDB, log), socialSvc).WithMembers(NewMembersRepository(testTripDB, log), socialSvc)
+	ana := newTripUser(t, "prog-mem-ana-"+uuid.NewString()+"@loci.test")
+	rui := newTripUser(t, "prog-mem-rui-"+uuid.NewString()+"@loci.test")
+	a := finishedTrip(t, repo, ana, time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC))
+	_, err := testTripDB.Exec(ctx, `INSERT INTO trip_members (trip_id, user_id, role) VALUES ($1, $2, 'co_planner')`, a.ID, rui)
+	require.NoError(t, err)
+
+	history := func(p *tripv1.TripDraft) int {
+		n := 0
+		for _, d := range p.GetDays() {
+			for _, s := range d.GetStops() {
+				if s.GetFromHistory() {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	get := func(viewer uuid.UUID) *tripv1.TripDraft {
+		resp, err := h.GetTrip(as(viewer), connect.NewRequest(&tripv1.GetTripRequest{TripId: a.ID.String()}))
+		require.NoError(t, err)
+		return resp.Msg
+	}
+	list := func(viewer uuid.UUID) *tripv1.TripDraft {
+		resp, err := h.ListTrips(as(viewer), connect.NewRequest(&tripv1.ListTripsRequest{
+			Pagination: trackingPage, IncludeMember: true,
+		}))
+		require.NoError(t, err)
+		for _, p := range resp.Msg.GetTrips() {
+			if p.GetId() == a.ID.String() {
+				return p
+			}
+		}
+		require.FailNow(t, "trip not in the list")
+		return nil
+	}
+
+	assert.Equal(t, 1, history(get(ana)), "the owner keeps the tick")
+	assert.Equal(t, 1, history(list(ana)))
+	assert.Equal(t, 0, history(get(rui)), "a member's read hides it")
+	assert.Equal(t, 0, history(list(rui)), "a member's list hides it")
 }

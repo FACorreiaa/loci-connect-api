@@ -247,6 +247,7 @@ func (h *Handler) listWithMember(ctx context.Context, uid uuid.UUID, filter List
 		}
 		out[i].ShareCode = ""
 		out[i].SourceSessionId = nil
+		clearHistoryTicks(out[i])
 		out[i].Owner = cards[t.UserID]
 		out[i].ViewerRole = roleToProto(roles[t.ID])
 	}
