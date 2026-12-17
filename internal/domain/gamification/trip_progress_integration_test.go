@@ -101,3 +101,60 @@ func TestMarkStopDatesTheWalk(t *testing.T) {
 	l3.mark(l3.trip, s4, StopDone, "UTC", nil)
 	l3.wantMark(s4, 2, 1, "2026-10-01")
 }
+
+// finishedAt is the trip's finished stamp; nil when it has none.
+func (l *live) finishedAt() *time.Time {
+	l.t.Helper()
+	var at *time.Time
+	if err := l.pool.QueryRow(context.Background(), `SELECT finished_at FROM trips WHERE id = $1`, l.trip).Scan(&at); err != nil {
+		l.t.Fatal(err)
+	}
+	return at
+}
+
+func TestTripFinishesOnceAndWithPointsOff(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		name := "points on"
+		if !enabled {
+			name = "points off"
+		}
+		t.Run(name, func(t *testing.T) {
+			l := newLive(t, enabled)
+			ctx := context.Background()
+			a, b, c := l.stop(l.day, "Sé", "", nil), l.stop(l.day, "Ribeira", "", nil), l.stop(l.day, "Bolhão", "", nil)
+
+			if res := l.mark(l.trip, a, StopDone, "UTC", nil); res.TripFinished {
+				t.Fatal("a done finished the trip")
+			}
+			if res := l.mark(l.trip, b, StopSkipped, "UTC", nil); res.TripFinished {
+				t.Fatal("b skipped finished the trip")
+			}
+			if res := l.mark(l.trip, c, StopDone, "UTC", nil); !res.TripFinished || !res.DayFinished {
+				t.Fatalf("c done = %+v; want the day and the trip finished", res)
+			}
+			first := l.finishedAt()
+			if first == nil {
+				t.Fatal("finished_at is not set")
+			}
+
+			// The skipped stop, walked later as a leftover.
+			l.now = noon.Add(72 * time.Hour)
+			if res := l.mark(l.trip, b, StopDone, "UTC", nil); res.TripFinished || res.DayFinished {
+				t.Fatalf("leftover b done = %+v; want no finish", res)
+			}
+			if again := l.finishedAt(); again == nil || !again.Equal(*first) {
+				t.Fatalf("finished_at moved from %v to %v", first, again)
+			}
+			wrote, err := NewRepository(l.pool).FinishTrip(ctx, l.trip, l.now)
+			if err != nil || wrote {
+				t.Fatalf("FinishTrip again = %v, %v; want false", wrote, err)
+			}
+
+			if !enabled {
+				if n := l.count(`SELECT COUNT(*) FROM points_events WHERE user_id = $1`, l.user); n != 0 {
+					t.Fatalf("points off wrote %d ledger rows", n)
+				}
+			}
+		})
+	}
+}

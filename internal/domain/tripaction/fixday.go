@@ -1102,7 +1102,7 @@ func (r *fixRun) result(ctx context.Context, t, saved *trip.Trip, p *fixPlanned)
 		switch {
 		case err != nil:
 			r.s.d.Logger.WarnContext(ctx, "fix day: day-finished check failed", slog.Any("error", err))
-		case f.DayFinished:
+		case f.DayFinished || f.TripFinished || f.PointsAwarded > 0:
 			res.Finish = &f
 		}
 	}

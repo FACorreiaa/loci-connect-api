@@ -834,6 +834,13 @@ func TestFixRunsTheDayFinishCheckOnlyAfterASkip(t *testing.T) {
 		require.Equal(t, []uuid.UUID{f.days[0]}, f.finisher.calls)
 		require.Equal(t, &trip.DayFinish{PointsAwarded: 40, DayFinished: true}, res.Finish)
 	})
+	t.Run("a skip that pays a day finished before", func(t *testing.T) {
+		f := newFixFixture(t, threeStops())
+		f.finisher.res = trip.DayFinish{PointsAwarded: 15}
+		res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne})
+		require.NotNil(t, res.Finish)
+		require.Equal(t, &trip.DayFinish{PointsAwarded: 15}, res.Finish)
+	})
 	t.Run("a skip that does not", func(t *testing.T) {
 		f := newFixFixture(t, threeStops())
 		res := f.mustFix(t, trip.DayFixRequest{Reason: trip.FixCutOne})

@@ -70,6 +70,9 @@ type Repository interface {
 	SetMark(ctx context.Context, tripID, stopID uuid.UUID, status StopStatus, visitedOn *time.Time) error
 	// CompleteDay stamps a day finished; false when it already was.
 	CompleteDay(ctx context.Context, dayID uuid.UUID) (bool, error)
+	// FinishTrip stamps the trip finished at at, once. It reports whether
+	// this call wrote the stamp.
+	FinishTrip(ctx context.Context, tripID uuid.UUID, at time.Time) (bool, error)
 
 	// CityByName finds a city row by name; nil when there is none.
 	CityByName(ctx context.Context, name string) (*uuid.UUID, error)
@@ -136,7 +139,10 @@ type TripState struct {
 	// TypedCity is the city's name as the trip stores it (trips.city_name),
 	// which CityName replaces with the city row's own when one is found.
 	TypedCity string
-	Days      []DayState
+	// FinishedAt is when every day with stops was first finished
+	// (trips.finished_at). It stays when a later edit reopens the trip.
+	FinishedAt *time.Time
+	Days       []DayState
 }
 
 // DayState is one day of a trip.
@@ -197,6 +203,34 @@ func (d DayState) Finished() bool {
 		}
 	}
 	return done
+}
+
+// HistoryOnly reports whether the day has a done stop and every done stop
+// was ticked from the traveller's visit history (ViaHistory): nothing on it
+// was walked.
+func (d DayState) HistoryOnly() bool {
+	done := false
+	for _, s := range d.Stops {
+		if s.Status != StopDone {
+			continue
+		}
+		if s.Via != ViaHistory {
+			return false
+		}
+		done = true
+	}
+	return done
+}
+
+// Walked reports whether some stamped day with stops is not HistoryOnly:
+// the trip was walked, not only remembered.
+func (t TripState) Walked() bool {
+	for _, d := range t.Days {
+		if d.CompletedAt != nil && len(d.Stops) > 0 && !d.HistoryOnly() {
+			return true
+		}
+	}
+	return false
 }
 
 // Done reports whether every day with stops is finished. Days without stops
@@ -656,10 +690,11 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	// missing or points nowhere; without it nothing walked there counts on
 	// the city's board.
 	err := r.db.QueryRow(ctx, `
-		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name), COALESCE(t.city_name, '')
+		SELECT t.title, c.id, COALESCE(NULLIF(c.name, ''), t.city_name), COALESCE(t.city_name, ''), t.finished_at
 		FROM trips t
 		LEFT JOIN LATERAL (`+cityRowFor("t.city_id", "t.city_name")+`) c ON TRUE
-		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).Scan(&t.Title, &t.CityID, &t.CityName, &t.TypedCity)
+		WHERE t.id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL`, tripID, userID).
+		Scan(&t.Title, &t.CityID, &t.CityName, &t.TypedCity, &t.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -743,6 +778,15 @@ func (r *pgRepository) CompleteDay(ctx context.Context, dayID uuid.UUID) (bool, 
 		return false, fmt.Errorf("complete day: %w", err)
 	}
 	return n == 1, nil
+}
+
+func (r *pgRepository) FinishTrip(ctx context.Context, tripID uuid.UUID, at time.Time) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE trips SET finished_at = $2 WHERE id = $1 AND finished_at IS NULL AND deleted_at IS NULL`, tripID, at)
+	if err != nil {
+		return false, fmt.Errorf("finish trip: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (r *pgRepository) CityByName(ctx context.Context, name string) (*uuid.UUID, error) {

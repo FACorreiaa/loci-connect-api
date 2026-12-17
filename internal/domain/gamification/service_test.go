@@ -275,6 +275,17 @@ func (r *fakeRepo) CompleteDay(_ context.Context, dayID uuid.UUID) (bool, error)
 	return false, nil
 }
 
+func (r *fakeRepo) FinishTrip(_ context.Context, tripID uuid.UUID, at time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.trips[tripID]
+	if !ok || t.state.FinishedAt != nil {
+		return false, nil
+	}
+	t.state.FinishedAt = &at
+	return true, nil
+}
+
 func (r *fakeRepo) CityByName(_ context.Context, name string) (*uuid.UUID, error) {
 	if id, ok := r.cities[strings.ToLower(name)]; ok {
 		return &id, nil

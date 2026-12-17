@@ -82,7 +82,7 @@ func newFixForecast(build func(baseURL, apiKey string) *localcontext.OpenMeteoAd
 	return a
 }
 
-// dayFinisher pays for a day a fix's skip finished. gamification and trip do
+// dayFinisher finishes, and pays for, a day a fix's skip finished. gamification and trip do
 // not import each other, so the mapping lives here.
 type dayFinisher struct{ g *gamification.Service }
 
@@ -95,11 +95,12 @@ func (f dayFinisher) FinishDayIfDone(ctx context.Context, userID, tripID, dayID 
 }
 
 // dayFinishOf maps a day's result as MarkStop does (gamification field.go):
-// the day counts as finished only when it paid.
+// the day and the trip are finished on the call that stamped them, with
+// points off too, and apart from what was paid.
 func dayFinishOf(res gamification.DayResult) trip.DayFinish {
 	return trip.DayFinish{
 		PointsAwarded: res.Points,
-		DayFinished:   res.Points > 0,
+		DayFinished:   res.DayFinished,
 		TripFinished:  res.TripCompleted,
 		Unlocked:      res.Unlocked,
 	}
