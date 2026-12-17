@@ -1501,8 +1501,14 @@ type DaysCard struct {
 	// Day number with the most stops done; 0 when none.
 	BusiestDayNumber int32  `protobuf:"varint,4,opt,name=busiest_day_number,json=busiestDayNumber,proto3" json:"busiest_day_number,omitempty"`
 	Headline         string `protobuf:"bytes,5,opt,name=headline,proto3" json:"headline,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Local date (YYYY-MM-DD) the trip was first finished; empty while it is not.
+	FinishedOn string `protobuf:"bytes,6,opt,name=finished_on,json=finishedOn,proto3" json:"finished_on,omitempty"`
+	// Separate visits in which stops were walked, as TripDraft.walk_visits.
+	Visits int32 `protobuf:"varint,7,opt,name=visits,proto3" json:"visits,omitempty"`
+	// True when every stop of the finished trip is done.
+	EveryStop     bool `protobuf:"varint,8,opt,name=every_stop,json=everyStop,proto3" json:"every_stop,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DaysCard) Reset() {
@@ -1568,6 +1574,27 @@ func (x *DaysCard) GetHeadline() string {
 		return x.Headline
 	}
 	return ""
+}
+
+func (x *DaysCard) GetFinishedOn() string {
+	if x != nil {
+		return x.FinishedOn
+	}
+	return ""
+}
+
+func (x *DaysCard) GetVisits() int32 {
+	if x != nil {
+		return x.Visits
+	}
+	return 0
+}
+
+func (x *DaysCard) GetEveryStop() bool {
+	if x != nil {
+		return x.EveryStop
+	}
+	return false
 }
 
 type DayStub struct {
@@ -4089,14 +4116,20 @@ const file_loci_recap_recap_proto_rawDesc = "" +
 	"RoutePoint\x12\x1a\n" +
 	"\blatitude\x18\x01 \x01(\x01R\blatitude\x12\x1c\n" +
 	"\tlongitude\x18\x02 \x01(\x01R\tlongitude\x12\x14\n" +
-	"\x05label\x18\x03 \x01(\tR\x05label\"\xc3\x01\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\"\xad\x02\n" +
 	"\bDaysCard\x12\x1d\n" +
 	"\n" +
 	"days_total\x18\x01 \x01(\x05R\tdaysTotal\x12%\n" +
 	"\x0edays_completed\x18\x02 \x01(\x05R\rdaysCompleted\x12'\n" +
 	"\x04days\x18\x03 \x03(\v2\x13.loci.recap.DayStubR\x04days\x12,\n" +
 	"\x12busiest_day_number\x18\x04 \x01(\x05R\x10busiestDayNumber\x12\x1a\n" +
-	"\bheadline\x18\x05 \x01(\tR\bheadline\"\xb7\x01\n" +
+	"\bheadline\x18\x05 \x01(\tR\bheadline\x12(\n" +
+	"\vfinished_on\x18\x06 \x01(\tB\a\xbaH\x04r\x02\x18\n" +
+	"R\n" +
+	"finishedOn\x12\x1f\n" +
+	"\x06visits\x18\a \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\x06visits\x12\x1d\n" +
+	"\n" +
+	"every_stop\x18\b \x01(\bR\teveryStop\"\xb7\x01\n" +
 	"\aDayStub\x12\x1d\n" +
 	"\n" +
 	"day_number\x18\x01 \x01(\x05R\tdayNumber\x12\x12\n" +

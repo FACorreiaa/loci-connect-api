@@ -69,7 +69,11 @@ type Entitlements struct {
 	AdvancedFilters bool  `protobuf:"varint,6,opt,name=advanced_filters,json=advancedFilters,proto3" json:"advanced_filters,omitempty"`
 	ExportFull      bool  `protobuf:"varint,7,opt,name=export_full,json=exportFull,proto3" json:"export_full,omitempty"` // multi-day PDF + Markdown
 	// "Fix my day" is switched on for this deployment.
-	FixMyDay      bool `protobuf:"varint,8,opt,name=fix_my_day,json=fixMyDay,proto3" json:"fix_my_day,omitempty"`
+	FixMyDay bool `protobuf:"varint,8,opt,name=fix_my_day,json=fixMyDay,proto3" json:"fix_my_day,omitempty"`
+	// Trip progress is switched on for this deployment: progress and the
+	// Finished stamp on trips, Pick up where you left off, places seen before,
+	// and the achievements a trip earned (GetTripProgress, MarkSeenStops).
+	TripProgress  bool `protobuf:"varint,9,opt,name=trip_progress,json=tripProgress,proto3" json:"trip_progress,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -160,12 +164,19 @@ func (x *Entitlements) GetFixMyDay() bool {
 	return false
 }
 
+func (x *Entitlements) GetTripProgress() bool {
+	if x != nil {
+		return x.TripProgress
+	}
+	return false
+}
+
 var File_loci_entitlement_v1_entitlement_proto protoreflect.FileDescriptor
 
 const file_loci_entitlement_v1_entitlement_proto_rawDesc = "" +
 	"\n" +
 	"%loci/entitlement/v1/entitlement.proto\x12\x13loci.entitlement.v1\"\x18\n" +
-	"\x16GetEntitlementsRequest\"\x92\x02\n" +
+	"\x16GetEntitlementsRequest\"\xb7\x02\n" +
 	"\fEntitlements\x12\x12\n" +
 	"\x04plan\x18\x01 \x01(\tR\x04plan\x12\x1d\n" +
 	"\n" +
@@ -178,7 +189,8 @@ const file_loci_entitlement_v1_entitlement_proto_rawDesc = "" +
 	"\vexport_full\x18\a \x01(\bR\n" +
 	"exportFull\x12\x1c\n" +
 	"\n" +
-	"fix_my_day\x18\b \x01(\bR\bfixMyDay2w\n" +
+	"fix_my_day\x18\b \x01(\bR\bfixMyDay\x12#\n" +
+	"\rtrip_progress\x18\t \x01(\bR\ftripProgress2w\n" +
 	"\x12EntitlementService\x12a\n" +
 	"\x0fGetEntitlements\x12+.loci.entitlement.v1.GetEntitlementsRequest\x1a!.loci.entitlement.v1.EntitlementsBVZTgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/entitlement/v1;entitlementv1b\x06proto3"
 
