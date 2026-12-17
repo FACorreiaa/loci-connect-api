@@ -3,6 +3,7 @@ package recap
 import (
 	"strings"
 	"testing"
+	"time"
 
 	recapv1 "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/recap"
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,8 @@ import (
 func TestPublicViewLeaksNothingPrivate(t *testing.T) {
 	f := lisbon()
 	f.Highlights = append(f.Highlights, HighlightFact{POIID: "secret", Name: "My Secret Bar", Reason: HighlightFavorited})
+	finished := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	f.FinishedAt = &finished
 	rec, _, ok := NewBuilder().BuildTrip(f)
 	require.True(t, ok)
 	rec.Id = "r1"
@@ -33,6 +36,8 @@ func TestPublicViewLeaksNothingPrivate(t *testing.T) {
 	} {
 		assert.NotContains(t, js, private, "public view leaks %q", private)
 	}
+
+	assert.Equal(t, "2026-10-20", card(pub, CardDays).GetDays().GetFinishedOn(), "the Finished stamp's date is public")
 
 	assert.False(t, pub.GetIsOwner())
 	assert.Equal(t, "Fernando", pub.GetOwner().GetDisplayName(), "first name only")

@@ -282,3 +282,31 @@ func TestRepositoryUndatedTripIsNotACandidate(t *testing.T) {
 	_, _, ended := c.Ended(now)
 	assert.False(t, ended)
 }
+
+func TestLoadTripFactsReadsTheStamp(t *testing.T) {
+	ctx := context.Background()
+	repo := NewRepository(testDB)
+	end := midnightUTC(time.Now().AddDate(0, 0, -2))
+	s := seedTrip(t, end)
+	finished := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	exec(t, `UPDATE trips SET finished_at = $2 WHERE id = $1`, s.trip, finished)
+
+	var day uuid.UUID
+	require.NoError(t, testDB.QueryRow(ctx, `SELECT id FROM trip_days WHERE trip_id = $1 AND day_number = 1`, s.trip).Scan(&day))
+	stopC := uuid.New()
+	exec(t, `INSERT INTO trip_stops (id, day_id, poi_id, name, order_index) VALUES ($1, $2, $3, 'Tasca', 1)`,
+		stopC, day, s.poiA.String())
+	// seedTrip marked two stops done with no date: walk them on 1 and 9
+	// October (two visits), then add a history tick, which is no visit.
+	exec(t, `UPDATE trip_stop_marks SET via = 1, visited_on = '2026-10-01' WHERE trip_id = $1 AND stop_id IN
+		(SELECT id FROM trip_stops WHERE name = 'Miradouro' AND day_id = $2)`, s.trip, day)
+	exec(t, `UPDATE trip_stop_marks SET via = 1, visited_on = '2026-10-09' WHERE trip_id = $1 AND visited_on IS NULL`, s.trip)
+	exec(t, `INSERT INTO trip_stop_marks (stop_id, trip_id, status, via, marked_at) VALUES ($1, $2, 2, 2, now())`, stopC, s.trip)
+
+	f, err := repo.LoadTripFacts(ctx, s.user, s.trip, midnightUTC(end.AddDate(0, 0, -4)), end)
+	require.NoError(t, err)
+	require.NotNil(t, f.FinishedAt)
+	assert.True(t, f.FinishedAt.Equal(finished))
+	assert.Equal(t, 2, f.Visits)
+	assert.Equal(t, 3, f.StopsDone, "the history tick counts as done")
+}

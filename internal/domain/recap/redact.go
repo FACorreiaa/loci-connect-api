@@ -11,7 +11,9 @@ import (
 const AnonymousName = "A Loci traveller"
 
 // PublicView is what a stranger with the share link sees: cities and counts.
-// No place names, no exact dates, no friend identities, no evidence behind
+// No place names, no exact dates (the one exception is the days card's
+// finished_on, the date on the Finished stamp, which the owner decided share
+// pages show), no friend identities, no evidence behind
 // the taste traits, no highlights. It works on a copy; r is not changed.
 //
 // The rule is "keep only what is listed", so a field added to a card later
