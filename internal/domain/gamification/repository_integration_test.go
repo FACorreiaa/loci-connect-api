@@ -288,10 +288,10 @@ func TestRepositoryTripMarksAndDays(t *testing.T) {
 	if _, err := repo.Trip(ctx, other, tripID); err != ErrNotFound {
 		t.Fatalf("someone else's trip: %v", err)
 	}
-	if err := repo.SetMark(ctx, tripID, s1, StopDone); err != nil {
+	if err := repo.SetMark(ctx, tripID, s1, StopDone, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SetMark(ctx, tripID, s2, StopSkipped); err != nil {
+	if err := repo.SetMark(ctx, tripID, s2, StopSkipped, nil); err != nil {
 		t.Fatal(err)
 	}
 	trip, err := repo.Trip(ctx, owner, tripID)
@@ -307,7 +307,7 @@ func TestRepositoryTripMarksAndDays(t *testing.T) {
 	if len(trip.Days[1].Stops) != 0 {
 		t.Fatalf("day 2 has no stops: %+v", trip.Days[1])
 	}
-	if err := repo.SetMark(ctx, tripID, s2, StopOpen); err != nil {
+	if err := repo.SetMark(ctx, tripID, s2, StopOpen, nil); err != nil {
 		t.Fatal(err)
 	}
 	if trip, _ = repo.Trip(ctx, owner, tripID); trip.Days[0].Stops[1].Status != StopOpen {
@@ -497,6 +497,14 @@ func TestMigrationRescoresTheOldLedger(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, up); err != nil {
 		t.Fatalf("up: %v", err)
+	}
+	// 0116 recreated trip_stop_marks as it was then; the shared database goes
+	// on to serve other tests, so give it back the columns 0149 added.
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE trip_stop_marks
+			ADD COLUMN via SMALLINT NOT NULL DEFAULT 1 CHECK (via IN (1, 2)),
+			ADD COLUMN visited_on DATE`); err != nil {
+		t.Fatalf("restore 0149 columns: %v", err)
 	}
 
 	repo := NewRepository(pool)
@@ -724,13 +732,13 @@ func TestRepositoryMarkAndFinishKeepTheTrip(t *testing.T) {
 		}
 	}
 
-	if err := repo.SetMark(ctx, marked, markedStop, StopDone); err != nil {
+	if err := repo.SetMark(ctx, marked, markedStop, StopDone, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !kept(marked) {
 		t.Fatalf("marking a stop did not keep the trip")
 	}
-	if err := repo.SetMark(ctx, cleared, clearedStop, StopOpen); err != nil {
+	if err := repo.SetMark(ctx, cleared, clearedStop, StopOpen, nil); err != nil {
 		t.Fatal(err)
 	}
 	if kept(cleared) {
@@ -753,7 +761,7 @@ func TestRepositoryMarkAndFinishKeepTheTrip(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT saved_at FROM trips WHERE id = $1`, marked).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SetMark(ctx, marked, markedStop, StopSkipped); err != nil {
+	if err := repo.SetMark(ctx, marked, markedStop, StopSkipped, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT saved_at FROM trips WHERE id = $1`, marked).Scan(&again); err != nil {

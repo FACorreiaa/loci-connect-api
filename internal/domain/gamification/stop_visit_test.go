@@ -396,3 +396,38 @@ func TestMarkStopVisitTime(t *testing.T) {
 		})
 	}
 }
+
+func TestWalkTime(t *testing.T) {
+	const lat, lon = 41.8986, 12.4769
+	at := func(d time.Duration) *time.Time { v := noon.Add(d); return &v }
+	here := func(d time.Duration) *Fix {
+		return &Fix{Latitude: lat, Longitude: lon, AccuracyM: 20, ObservedAt: noon.Add(d)}
+	}
+	away := func(d time.Duration) *Fix {
+		return &Fix{Latitude: 41.9029, Longitude: 12.4534, AccuracyM: 20, ObservedAt: noon.Add(d)}
+	}
+	zero := time.Time{}
+	tests := []struct {
+		name     string
+		fix      *Fix
+		markedAt *time.Time
+		located  bool
+		want     time.Time
+	}{
+		{"no fix, no marked_at", nil, nil, true, noon},
+		{"marked a day ago", nil, at(-26 * time.Hour), true, noon.Add(-26 * time.Hour)},
+		{"marked in the future", nil, at(time.Minute), true, noon},
+		{"marked too long ago", nil, at(-8 * 24 * time.Hour), true, noon},
+		{"marked at the zero time", nil, &zero, true, noon},
+		{"a fix at the stop beats marked_at", here(-3 * time.Hour), at(-26 * time.Hour), true, noon.Add(-3 * time.Hour)},
+		{"a fix across town does not", away(-3 * time.Hour), at(-26 * time.Hour), true, noon.Add(-26 * time.Hour)},
+		{"a stop with no position ignores the fix", here(-3 * time.Hour), at(-26 * time.Hour), false, noon.Add(-26 * time.Hour)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := walkTime(tt.fix, tt.markedAt, noon, lat, lon, tt.located); !got.Equal(tt.want) {
+				t.Fatalf("walkTime = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

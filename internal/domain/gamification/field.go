@@ -45,6 +45,14 @@ type StopResult struct {
 // skipping the stop takes that visit back. The visit earns nothing of its
 // own.
 func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix) (StopResult, error) {
+	return s.MarkStopAt(ctx, userID, tripID, stopID, status, tz, fix, nil)
+}
+
+// MarkStopAt is MarkStop for a stop walked earlier: markedAt, when the device
+// sent one, is when the stop was ticked on the device, and dates the walk
+// (walkTime) unless a fix at the stop dates it better. A done stop records the
+// local day it was walked on; a walk already recorded keeps its day.
+func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stopID string, status StopStatus, tz string, fix *Fix, markedAt *time.Time) (StopResult, error) {
 	if status != StopOpen && status != StopDone && status != StopSkipped {
 		return StopResult{}, fmt.Errorf("%w: unknown stop status %d", ErrInvalid, status)
 	}
@@ -73,13 +81,8 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 	if di < 0 {
 		return StopResult{}, ErrNotFound
 	}
-	if err := s.repo.SetMark(ctx, tid, sid, status); err != nil {
-		return StopResult{}, err
-	}
 	day := &trip.Days[di]
 	stop := &day.Stops[si]
-	stop.Status = status
-	out := StopResult{Status: status}
 
 	// The stop's place, read once for the visit and for the neighborhood.
 	var (
@@ -94,9 +97,25 @@ func (s *Service) MarkStop(ctx context.Context, userID uuid.UUID, tripID, stopID
 			place, placeOK = p, true
 		}
 	}
+	lat, lon, located := stop.position(place)
+	at := walkTime(fix, markedAt, s.now(), lat, lon, located)
+	var visitedOn *time.Time
+	if status == StopDone {
+		d := LocalDate(at, s.timezone(ctx, userID))
+		visitedOn = &d
+	}
+	if err := s.repo.SetMark(ctx, tid, sid, status, visitedOn); err != nil {
+		return StopResult{}, err
+	}
+	stop.Status = status
+	if status == StopDone {
+		stop.Via = ViaWalked
+	}
+	out := StopResult{Status: status}
+
 	// Before the kill switch, because history is not points, and before the
 	// award, so the achievements judged after it see the place.
-	out.VisitRecorded = s.logVisit(ctx, userID, trip, day, stop, status, place, fix)
+	out.VisitRecorded = s.logVisit(ctx, userID, trip, day, stop, status, place, fix, at)
 	if !s.enabled {
 		return out, nil
 	}

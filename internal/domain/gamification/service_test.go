@@ -33,6 +33,7 @@ type fakeRepo struct {
 	saved       []Keep
 	closed      map[int]bool
 	pushLog     map[string]bool
+	visitedOn   map[uuid.UUID]*time.Time // by stop
 }
 
 type fakeTrip struct {
@@ -53,6 +54,7 @@ func newFakeRepo() *fakeRepo {
 		notes:       map[string][]string{},
 		closed:      map[int]bool{},
 		pushLog:     map[string]bool{},
+		visitedOn:   map[uuid.UUID]*time.Time{},
 	}
 }
 
@@ -236,13 +238,19 @@ func (r *fakeRepo) Trip(_ context.Context, userID, tripID uuid.UUID) (*TripState
 	return &out, nil
 }
 
-func (r *fakeRepo) SetMark(_ context.Context, tripID, stopID uuid.UUID, status StopStatus) error {
+func (r *fakeRepo) SetMark(_ context.Context, tripID, stopID uuid.UUID, status StopStatus, visitedOn *time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for di := range r.trips[tripID].state.Days {
 		for si := range r.trips[tripID].state.Days[di].Stops {
 			if s := &r.trips[tripID].state.Days[di].Stops[si]; s.ID == stopID {
 				s.Status = status
+				s.Via = ViaWalked
+				if status == StopOpen {
+					delete(r.visitedOn, stopID)
+				} else {
+					r.visitedOn[stopID] = visitedOn
+				}
 			}
 		}
 	}

@@ -364,8 +364,13 @@ func (h *Handler) MarkStop(ctx context.Context, req *connect.Request[gamificatio
 			ObservedAt: d.GetObservedAt().AsTime(),
 		}
 	}
-	res, err := h.svc.MarkStop(ctx, uid, req.Msg.GetTripId(), req.Msg.GetStopId(),
-		StopStatus(req.Msg.GetStatus()), req.Msg.GetTimezone(), fix)
+	var markedAt *time.Time
+	if m := req.Msg.GetMarkedAt(); m != nil {
+		t := m.AsTime()
+		markedAt = &t
+	}
+	res, err := h.svc.MarkStopAt(ctx, uid, req.Msg.GetTripId(), req.Msg.GetStopId(),
+		StopStatus(req.Msg.GetStatus()), req.Msg.GetTimezone(), fix, markedAt)
 	if err != nil {
 		return nil, h.connectErr(err)
 	}

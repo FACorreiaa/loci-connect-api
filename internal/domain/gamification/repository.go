@@ -63,7 +63,11 @@ type Repository interface {
 	// when it is not theirs.
 	Trip(ctx context.Context, userID, tripID uuid.UUID) (*TripState, error)
 	// SetMark records a stop done or skipped, or clears it for StopOpen.
-	SetMark(ctx context.Context, tripID, stopID uuid.UUID, status StopStatus) error
+	//
+	// A mark made here is a walk (ViaWalked): visitedOn is the local day it
+	// was walked, for a done stop, and nil otherwise. An existing walk keeps
+	// its day when marked done again; a history tick (ViaHistory) is replaced.
+	SetMark(ctx context.Context, tripID, stopID uuid.UUID, status StopStatus, visitedOn *time.Time) error
 	// CompleteDay stamps a day finished; false when it already was.
 	CompleteDay(ctx context.Context, dayID uuid.UUID) (bool, error)
 
@@ -147,12 +151,23 @@ type DayState struct {
 	Stops       []StopState
 }
 
+// How a stop's mark came to be (trip_stop_marks.via).
+const (
+	// ViaWalked is a stop the traveller walked and ticked.
+	ViaWalked int16 = 1
+	// ViaHistory is a stop ticked from places already in their visit history.
+	ViaHistory int16 = 2
+)
+
 // StopState is one stop and how the traveller marked it.
 type StopState struct {
 	ID     uuid.UUID
 	POIID  string
 	Name   string
 	Status StopStatus
+	// Via is how the mark came to be: ViaWalked, or ViaHistory for a stop
+	// ticked from the traveller's visit history. ViaWalked when unmarked.
+	Via int16
 	// The stop's own pin, when it has one (trip_stops.lat/lon). Set together
 	// or not at all.
 	Lat, Lon *float64
@@ -654,7 +669,7 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	rows, err := r.db.Query(ctx, `
 		SELECT d.id, d.day_number, dc.id, COALESCE(NULLIF(dc.name, ''), d.city_name, ''), d.completed_at,
 		       s.id, COALESCE(s.poi_id, ''), COALESCE(s.name, ''), COALESCE(m.status, 1::smallint),
-		       s.lat, s.lon, COALESCE(d.city_name, '')
+		       s.lat, s.lon, COALESCE(d.city_name, ''), COALESCE(m.via, 1::smallint)
 		FROM trip_days d
 		LEFT JOIN LATERAL (`+cityRowFor("d.city_id", "d.city_name")+`) dc ON TRUE
 		LEFT JOIN trip_stops s ON s.day_id = d.id
@@ -672,7 +687,7 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 			s      StopState
 		)
 		if err := rows.Scan(&d.ID, &d.Number, &d.CityID, &d.CityName, &d.CompletedAt,
-			&stopID, &s.POIID, &s.Name, &s.Status, &s.Lat, &s.Lon, &d.TypedCity); err != nil {
+			&stopID, &s.POIID, &s.Name, &s.Status, &s.Lat, &s.Lon, &d.TypedCity, &s.Via); err != nil {
 			return nil, fmt.Errorf("scan trip day: %w", err)
 		}
 		if n := len(t.Days); n == 0 || t.Days[n-1].ID != d.ID {
@@ -687,7 +702,7 @@ func (r *pgRepository) Trip(ctx context.Context, userID, tripID uuid.UUID) (*Tri
 	return t, rows.Err()
 }
 
-func (r *pgRepository) SetMark(ctx context.Context, tripID, stopID uuid.UUID, status StopStatus) error {
+func (r *pgRepository) SetMark(ctx context.Context, tripID, stopID uuid.UUID, status StopStatus, visitedOn *time.Time) error {
 	var err error
 	if status == StopOpen {
 		_, err = r.db.Exec(ctx, `DELETE FROM trip_stop_marks WHERE stop_id = $1 AND trip_id = $2`, stopID, tripID)
@@ -699,9 +714,11 @@ func (r *pgRepository) SetMark(ctx context.Context, tripID, stopID uuid.UUID, st
 				UPDATE trips SET saved_at = NOW()
 				WHERE id = $2 AND saved_at IS NULL AND deleted_at IS NULL
 			)
-			INSERT INTO trip_stop_marks (stop_id, trip_id, status) VALUES ($1, $2, $3)
-			ON CONFLICT (stop_id) DO UPDATE SET status = EXCLUDED.status, marked_at = NOW()
-			WHERE trip_stop_marks.status <> EXCLUDED.status`, stopID, tripID, status)
+			INSERT INTO trip_stop_marks (stop_id, trip_id, status, via, visited_on) VALUES ($1, $2, $3, 1, $4::date)
+			ON CONFLICT (stop_id) DO UPDATE
+			SET status = EXCLUDED.status, marked_at = NOW(), via = 1, visited_on = EXCLUDED.visited_on
+			WHERE trip_stop_marks.status <> EXCLUDED.status
+			   OR (EXCLUDED.status = 2 AND trip_stop_marks.via = 2)`, stopID, tripID, status, visitedOn)
 	}
 	if err != nil {
 		return fmt.Errorf("mark stop: %w", err)
