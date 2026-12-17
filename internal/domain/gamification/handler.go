@@ -23,6 +23,9 @@ type Handler struct {
 	gamificationconnect.UnimplementedGamificationServiceHandler
 	svc *Service
 	log *slog.Logger
+	// tripProgress turns on GetTripProgress and MarkSeenStops
+	// (TRIP_PROGRESS_ENABLED); off, they answer Unimplemented.
+	tripProgress bool
 }
 
 // NewHandler wires the handler.
@@ -31,6 +34,12 @@ func NewHandler(svc *Service, log *slog.Logger) *Handler {
 		log = slog.Default()
 	}
 	return &Handler{svc: svc, log: log}
+}
+
+// WithTripProgress turns the trip progress RPCs on or off.
+func (h *Handler) WithTripProgress(on bool) *Handler {
+	h.tripProgress = on
+	return h
 }
 
 func caller(ctx context.Context) (uuid.UUID, error) {

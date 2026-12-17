@@ -68,6 +68,12 @@ type Repository interface {
 	// was walked, for a done stop, and nil otherwise. An existing walk keeps
 	// its day when marked done again; a history tick (ViaHistory) is replaced.
 	SetMark(ctx context.Context, tripID, stopID uuid.UUID, status StopStatus, visitedOn *time.Time) error
+	// SeenBefore lists the trip's open or skipped stops whose place userID
+	// visited outside this trip, in trip order, at most 500.
+	SeenBefore(ctx context.Context, userID, tripID uuid.UUID) ([]SeenStop, error)
+	// MarkSeen marks stops done from history and returns those it marked: stops
+	// with no mark and skipped stops. A done stop is left as it is.
+	MarkSeen(ctx context.Context, tripID uuid.UUID, stopIDs []uuid.UUID) ([]uuid.UUID, error)
 	// CompleteDay stamps a day finished; false when it already was.
 	CompleteDay(ctx context.Context, dayID uuid.UUID) (bool, error)
 	// FinishTrip stamps the trip finished at at, once. It reports whether
@@ -778,6 +784,64 @@ func (r *pgRepository) SetMark(ctx context.Context, tripID, stopID uuid.UUID, st
 		return fmt.Errorf("mark stop: %w", err)
 	}
 	return nil
+}
+
+func (r *pgRepository) SeenBefore(ctx context.Context, userID, tripID uuid.UUID) ([]SeenStop, error) {
+	// One query per trip; the unique index on (user_id, poi_id, visited_at)
+	// serves the join.
+	rows, err := r.db.Query(ctx, `
+		SELECT s.id, MAX(v.visited_at)
+		FROM trip_stops s
+		JOIN trip_days d ON d.id = s.day_id
+		LEFT JOIN trip_stop_marks m ON m.stop_id = s.id
+		JOIN user_visited_pois v
+		  ON v.user_id = $2 AND v.poi_id = s.poi_id AND v.trip_id IS DISTINCT FROM $1
+		WHERE d.trip_id = $1 AND s.poi_id <> '' AND COALESCE(m.status, 1) <> 2
+		GROUP BY s.id, d.day_number, s.order_index
+		ORDER BY d.day_number, s.order_index
+		LIMIT 500`, tripID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("seen before: %w", err)
+	}
+	defer rows.Close()
+	var out []SeenStop
+	for rows.Next() {
+		var st SeenStop
+		if err := rows.Scan(&st.StopID, &st.VisitedAt); err != nil {
+			return nil, fmt.Errorf("scan seen stop: %w", err)
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgRepository) MarkSeen(ctx context.Context, tripID uuid.UUID, stopIDs []uuid.UUID) ([]uuid.UUID, error) {
+	// A history tick keeps the trip, as a walked mark does (SetMark). The
+	// ids must be distinct: one statement cannot update a row twice.
+	rows, err := r.db.Query(ctx, `
+		WITH kept AS (
+			UPDATE trips SET saved_at = NOW()
+			WHERE id = $2 AND saved_at IS NULL AND deleted_at IS NULL
+		)
+		INSERT INTO trip_stop_marks (stop_id, trip_id, status, via, visited_on)
+		SELECT unnest($1::uuid[]), $2, 2, 2, NULL
+		ON CONFLICT (stop_id) DO UPDATE
+		SET status = 2, via = 2, visited_on = NULL, marked_at = NOW()
+		WHERE trip_stop_marks.status = 3
+		RETURNING stop_id`, stopIDs, tripID)
+	if err != nil {
+		return nil, fmt.Errorf("mark seen: %w", err)
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan marked stop: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func (r *pgRepository) CompleteDay(ctx context.Context, dayID uuid.UUID) (bool, error) {

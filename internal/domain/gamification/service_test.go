@@ -3,6 +3,7 @@ package gamification
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type fakeRepo struct {
 	closed      map[int]bool
 	pushLog     map[string]bool
 	visitedOn   map[uuid.UUID]*time.Time // by stop
+	seen        map[uuid.UUID][]SeenStop // by trip: places visited outside it
 }
 
 type fakeTrip struct {
@@ -55,6 +57,7 @@ func newFakeRepo() *fakeRepo {
 		closed:      map[int]bool{},
 		pushLog:     map[string]bool{},
 		visitedOn:   map[uuid.UUID]*time.Time{},
+		seen:        map[uuid.UUID][]SeenStop{},
 	}
 }
 
@@ -255,6 +258,47 @@ func (r *fakeRepo) SetMark(_ context.Context, tripID, stopID uuid.UUID, status S
 		}
 	}
 	return nil
+}
+
+// SeenBefore is what the test said was visited outside the trip, less the
+// stops now done, as the query leaves them out.
+func (r *fakeRepo) SeenBefore(_ context.Context, userID, tripID uuid.UUID) ([]SeenStop, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.trips[tripID]
+	if !ok || t.owner != userID {
+		return nil, nil
+	}
+	var out []SeenStop
+	for _, ss := range r.seen[tripID] {
+		for _, d := range t.state.Days {
+			for _, st := range d.Stops {
+				if st.ID == ss.StopID && st.Status != StopDone {
+					out = append(out, ss)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// MarkSeen ticks open and skipped stops done from history, as the query
+// does, and leaves done ones.
+func (r *fakeRepo) MarkSeen(_ context.Context, tripID uuid.UUID, stopIDs []uuid.UUID) ([]uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []uuid.UUID
+	for di := range r.trips[tripID].state.Days {
+		for si := range r.trips[tripID].state.Days[di].Stops {
+			s := &r.trips[tripID].state.Days[di].Stops[si]
+			if s.Status != StopDone && slices.Contains(stopIDs, s.ID) {
+				s.Status, s.Via = StopDone, ViaHistory
+				r.visitedOn[s.ID] = nil
+				out = append(out, s.ID)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (r *fakeRepo) CompleteDay(_ context.Context, dayID uuid.UUID) (bool, error) {
@@ -867,9 +911,14 @@ func TestKillSwitchAwardsNothing(t *testing.T) {
 
 type fakeAchiever struct {
 	Achiever
-	calls int
-	tier  achievementv1.AchievementTier
-	trips []uuid.UUID
+	calls  int
+	tier   achievementv1.AchievementTier
+	trips  []uuid.UUID
+	earned []*achievementv1.AchievementSummary
+}
+
+func (a *fakeAchiever) EarnedOnTrip(context.Context, uuid.UUID, uuid.UUID) ([]*achievementv1.AchievementSummary, error) {
+	return a.earned, nil
 }
 
 func (a *fakeAchiever) Evaluate(ctx context.Context, _ uuid.UUID) ([]*achievementv1.Achievement, error) {
