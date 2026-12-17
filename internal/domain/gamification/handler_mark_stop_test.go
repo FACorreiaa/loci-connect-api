@@ -116,3 +116,23 @@ func TestMarkStopHandlerCarriesMarkedAt(t *testing.T) {
 		})
 	}
 }
+
+// every_stop reaches the client.
+func TestMarkStopHandlerReportsEveryStop(t *testing.T) {
+	repo := newFakeRepo()
+	h := NewHandler(newTestService(repo, nil, nil), nil)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 1)
+	ctx := context.WithValue(context.Background(), interceptors.UserIDKey, u.String())
+
+	res, err := h.MarkStop(ctx, connect.NewRequest(&gamificationv1.MarkStopRequest{
+		TripId: trip.ID.String(), StopId: trip.Days[0].Stops[0].ID.String(),
+		Status: tripv1.TripStopStatus(StopDone), Timezone: "UTC",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Msg.GetEveryStop() {
+		t.Fatalf("response = %+v; want every_stop", res.Msg)
+	}
+}

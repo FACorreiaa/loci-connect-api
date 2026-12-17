@@ -199,3 +199,97 @@ func refKeys(events []Event) string {
 	}
 	return strings.Join(out, ", ")
 }
+
+// every_stop fires on the call that makes it true: the trip stamped finished
+// and every stop done. It is derived from the marks, not stored, so a stop
+// reopened and ticked again fires it again.
+func TestEveryStopFiresWhenItBecomesTrue(t *testing.T) {
+	repo := newFakeRepo()
+	s := newTestService(repo, nil, nil)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 3)
+	tid := trip.ID.String()
+	a, b, c := trip.Days[0].Stops[0].ID, trip.Days[0].Stops[1].ID, trip.Days[0].Stops[2].ID
+	ctx := context.Background()
+	mark := func(stop uuid.UUID, status StopStatus) StopResult {
+		t.Helper()
+		res, err := s.MarkStop(ctx, u, tid, stop.String(), status, "UTC", nil)
+		if err != nil {
+			t.Fatalf("mark %s %d: %v", stop, status, err)
+		}
+		return res
+	}
+	step := func(name string, stop uuid.UUID, status StopStatus, want bool) StopResult {
+		t.Helper()
+		res := mark(stop, status)
+		if res.EveryStop != want {
+			t.Fatalf("%s = %+v; want every_stop %v", name, res, want)
+		}
+		return res
+	}
+
+	step("a done", a, StopDone, false)
+	step("b skipped", b, StopSkipped, false)
+	step("c done", c, StopDone, false)
+	step("b done", b, StopDone, true)
+	step("b done again", b, StopDone, false)
+
+	// A stop added by an edit: the trip stays stamped, and the new stop is open.
+	fourth := StopState{ID: uuid.New(), Name: "Stop", Status: StopOpen}
+	days := repo.trips[trip.ID].state.Days
+	days[0].Stops = append(days[0].Stops, fourth)
+	step("a open", a, StopOpen, false)
+	step("a done, fourth open", a, StopDone, false)
+	res := step("fourth done", fourth.ID, StopDone, true)
+	if res.TripFinished {
+		t.Fatalf("fourth done = %+v; the trip was stamped long ago", res)
+	}
+	step("b open", b, StopOpen, false)
+	step("b done again", b, StopDone, true)
+}
+
+// Achievements are judged once on a mark that paid nothing but may have
+// changed what they count: a stop walked again after a reopen, or a finish.
+func TestMarkStopJudgesAchievementsWhenNothingPaid(t *testing.T) {
+	repo := newFakeRepo()
+	ach := &fakeAchiever{}
+	s := newTestService(repo, nil, nil).WithAchievements(ach)
+	u := uuid.New()
+	trip := newTrip(repo, u, nil, 2)
+	tid := trip.ID.String()
+	a := trip.Days[0].Stops[0].ID.String()
+	ctx, got := collectUnlocks(context.Background())
+
+	res, err := s.MarkStop(ctx, u, tid, a, StopDone, "UTC", nil)
+	if err != nil || res.Points == 0 {
+		t.Fatalf("a done = %+v, %v; want it to pay", res, err)
+	}
+	if ach.calls < 1 {
+		t.Fatalf("calls = %d after a paying stop", ach.calls)
+	}
+
+	ach.calls = 0
+	if _, err := s.MarkStop(ctx, u, tid, a, StopOpen, "UTC", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.MarkStop(ctx, u, tid, a, StopDone, "UTC", nil)
+	if err != nil || res.Points != 0 {
+		t.Fatalf("a done again = %+v, %v; want nothing paid", res, err)
+	}
+	if ach.calls != 1 {
+		t.Fatalf("calls = %d, want 1 for a done mark that paid nothing", ach.calls)
+	}
+	if len(got.list()) != 1 || got.list()[0].GetId() != "trailhead" {
+		t.Fatalf("unlocks = %v; want the one judged on the tick", got.list())
+	}
+
+	// A skip that finishes nothing judges nothing.
+	ach.calls = 0
+	other := newTrip(repo, u, nil, 2)
+	if _, err := s.MarkStop(ctx, u, other.ID.String(), other.Days[0].Stops[0].ID.String(), StopSkipped, "UTC", nil); err != nil {
+		t.Fatal(err)
+	}
+	if ach.calls != 0 {
+		t.Fatalf("calls = %d after a skip that finished nothing", ach.calls)
+	}
+}

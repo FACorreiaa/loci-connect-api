@@ -31,7 +31,11 @@ type StopResult struct {
 	// paid.
 	DayFinished  bool
 	TripFinished bool
-	WeekScore    int64
+	// EveryStop reports that this call made every stop of the trip done,
+	// the trip being finished: once per time it becomes true, so a reopened
+	// stop ticked again reports it again.
+	EveryStop bool
+	WeekScore int64
 	// VisitRecorded reports whether the traveller's history holds the visit
 	// to the stop's place, so the client need not record it as well.
 	VisitRecorded bool
@@ -75,6 +79,7 @@ func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stop
 	if err != nil {
 		return StopResult{}, err
 	}
+	every := trip.EveryStop()
 	di, si := -1, -1
 	for d := range trip.Days {
 		for i := range trip.Days[d].Stops {
@@ -133,6 +138,7 @@ func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stop
 	}
 	out.DayFinished = slices.Contains(stamped, di)
 	out.TripFinished = tripNow
+	out.EveryStop = !every && trip.EveryStop()
 	if !s.enabled {
 		return out, nil
 	}
@@ -175,6 +181,13 @@ func (s *Service) MarkStopAt(ctx context.Context, userID uuid.UUID, tripID, stop
 		return StopResult{}, err
 	}
 	out.WeekScore = week
+
+	// A tick that paid nothing can still change what achievements count (a
+	// stop walked again, a trip finished from leftovers); an award judges
+	// them itself, so only a mark that paid nothing asks here.
+	if out.Points == 0 && (status == StopDone || out.TripFinished) {
+		s.evaluate(ctx, userID)
+	}
 	return out, nil
 }
 

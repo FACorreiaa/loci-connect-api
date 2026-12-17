@@ -379,6 +379,7 @@ func (h *Handler) MarkStop(ctx context.Context, req *connect.Request[gamificatio
 		PointsAwarded: int32(res.Points),
 		DayFinished:   res.DayFinished,
 		TripFinished:  res.TripFinished,
+		EveryStop:     res.EveryStop,
 		WeekScore:     res.WeekScore,
 		Unlocked:      got.list(),
 		VisitRecorded: res.VisitRecorded,

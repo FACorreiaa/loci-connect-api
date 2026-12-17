@@ -249,6 +249,25 @@ func (t TripState) Done() bool {
 	return any
 }
 
+// EveryStop reports whether the trip is stamped finished, has a stop, and
+// every stop is done: none skipped, none open. It is derived from the marks,
+// so a stop reopened and ticked again makes it true again.
+func (t TripState) EveryStop() bool {
+	if t.FinishedAt == nil {
+		return false
+	}
+	any := false
+	for _, d := range t.Days {
+		for _, st := range d.Stops {
+			if st.Status != StopDone {
+				return false
+			}
+			any = true
+		}
+	}
+	return any
+}
+
 // City is the day's city, falling back to the trip's.
 func (t TripState) City(d DayState) (*uuid.UUID, string) {
 	if d.CityID != nil {
