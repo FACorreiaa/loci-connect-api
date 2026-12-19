@@ -120,15 +120,13 @@ func (h *Handler) deviceBrief(ctx context.Context, d *lcv1.PlaceCoordinates, dev
 	lat2, lon2 := roundCoord(d.GetLatitude()), roundCoord(d.GetLongitude())
 
 	var (
-		wg    sync.WaitGroup
-		cur   *CurrentConditions
-		days  []ForecastDay
-		attr  Attribution
-		place Place
-		city  *ResolvedPlaceCity
+		wg      sync.WaitGroup
+		weather briefWeather
+		place   Place
+		city    *ResolvedPlaceCity
 	)
 	wg.Go(func() {
-		cur, days, attr = h.placeWeather(ctx, lat2, lon2)
+		weather = h.placeWeather(ctx, lat2, lon2)
 	})
 	wg.Go(func() {
 		place = h.lookupPlace(ctx, lat2, lon2)
@@ -149,7 +147,7 @@ func (h *Handler) deviceBrief(ctx context.Context, d *lcv1.PlaceCoordinates, dev
 	if out.City.TimeZone == "" && usableZone(deviceZone) {
 		out.City.TimeZone = deviceZone
 	}
-	h.setWeather(out, cur, days, attr)
+	h.setWeather(out, weather)
 	h.setPhoto(ctx, out, city)
 	return out
 }
@@ -178,8 +176,7 @@ func (h *Handler) cityBrief(ctx context.Context, city *ResolvedPlaceCity) *lcv1.
 		City: toResolvedCityProto(city),
 	}
 	if city.HasCentre {
-		cur, days, attr := h.placeWeather(ctx, roundCoord(city.Lat), roundCoord(city.Lon))
-		h.setWeather(out, cur, days, attr)
+		h.setWeather(out, h.placeWeather(ctx, roundCoord(city.Lat), roundCoord(city.Lon)))
 	}
 	h.setPhoto(ctx, out, city)
 	return out
@@ -215,36 +212,48 @@ func (h *Handler) setPhoto(ctx context.Context, out *lcv1.PlaceBrief, city *Reso
 	}
 }
 
+// briefWeather is the weather a brief carries and who it is credited to.
+type briefWeather struct {
+	cur  *CurrentConditions
+	days []ForecastDay
+	attr Attribution
+	// borrowedDays is true when the days come from the fallback while the
+	// credit is WeatherKit's, so the credited provider did not forecast them.
+	borrowedDays bool
+}
+
 // placeWeather asks WeatherKit first and falls back to the handler's forecast
 // adapter when WeatherKit is off, has no answer or fails. Errors carry the
 // position in their URL, so they are logged only through redactErr.
 //
 // WeatherKit's *Conditions is shared by every caller of one singleflight, so
 // it is read here and never written: the days are cloned before the cap.
-func (h *Handler) placeWeather(ctx context.Context, lat2, lon2 float64) (cur *CurrentConditions, days []ForecastDay, attr Attribution) {
+func (h *Handler) placeWeather(ctx context.Context, lat2, lon2 float64) briefWeather {
 	if h.hero.Conditions != nil {
 		c, err := h.hero.Conditions.Conditions(ctx, lat2, lon2)
 		if err != nil {
 			h.logger.WarnContext(ctx, "place brief: weatherkit failed; using the fallback forecast", slog.String("error", redactErr(err)))
 		}
 		if err == nil && c != nil && (c.Current != nil || len(c.Daily) > 0) {
+			var cur *CurrentConditions
 			if c.Current != nil {
 				now := *c.Current
 				cur = &now
 			}
 			if len(c.Daily) > 0 {
-				return cur, slices.Clone(c.Daily[:min(len(c.Daily), placeBriefMaxDays)]), c.Attribution
+				return briefWeather{cur: cur, days: slices.Clone(c.Daily[:min(len(c.Daily), placeBriefMaxDays)]), attr: c.Attribution}
 			}
 			// Current conditions without days (T8-M3): the days come from the
 			// fallback, and the hero stays credited to WeatherKit, whose
-			// conditions lead it.
+			// conditions lead it. The fallback goes uncredited, so its days
+			// are marked estimated (owner's call on loci-client #154).
 			fbDays, _ := h.fallbackDays(ctx, lat2, lon2)
-			return cur, fbDays, c.Attribution
+			return briefWeather{cur: cur, days: fbDays, attr: c.Attribution, borrowedDays: len(fbDays) > 0}
 		}
 	}
 
-	days, attr = h.fallbackDays(ctx, lat2, lon2)
-	return nil, days, attr
+	days, attr := h.fallbackDays(ctx, lat2, lon2)
+	return briefWeather{days: days, attr: attr}
 }
 
 // fallbackDays asks the handler's forecast adapter for up to ten days. A
@@ -263,12 +272,14 @@ func (h *Handler) fallbackDays(ctx context.Context, lat2, lon2 float64) ([]Forec
 }
 
 // setWeather writes the conditions into the brief. Estimated describes the
-// fallback: it is the handler's flag, but never when WeatherKit answered.
-func (h *Handler) setWeather(out *lcv1.PlaceBrief, cur *CurrentConditions, days []ForecastDay, attr Attribution) {
-	out.Current = toCurrentConditionsProto(cur)
-	out.Daily = toForecastDaysProto(days)
-	out.Attribution = toAttributionProto(attr)
-	out.WeatherIsEstimated = h.estimated && attr.Provider != "weatherkit"
+// days: the handler's flag when the fallback is credited (never when
+// WeatherKit is), and always when WeatherKit is credited for days the
+// fallback forecast.
+func (h *Handler) setWeather(out *lcv1.PlaceBrief, w briefWeather) {
+	out.Current = toCurrentConditionsProto(w.cur)
+	out.Daily = toForecastDaysProto(w.days)
+	out.Attribution = toAttributionProto(w.attr)
+	out.WeatherIsEstimated = w.borrowedDays || (h.estimated && w.attr.Provider != "weatherkit")
 }
 
 // usableZone is tripaction.validZone's rule: an IANA zone the runtime knows,

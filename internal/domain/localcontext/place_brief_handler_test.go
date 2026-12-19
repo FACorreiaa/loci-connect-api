@@ -249,7 +249,7 @@ func TestGetPlaceBriefStubFallbackIsEstimated(t *testing.T) {
 	}
 }
 
-// F6: the estimated flag describes the fallback. When WeatherKit answers, the
+// F6: the estimated flag describes the fallback. When WeatherKit answers with days, the
 // forecast is real even if the fallback configured beside it is a stub.
 func TestGetPlaceBriefWeatherKitIsNeverEstimated(t *testing.T) {
 	h := NewHandler(StubWeather{}, true, quietLogger()).
@@ -558,14 +558,15 @@ func TestGetPlaceBriefCityLookupHasItsOwnCap(t *testing.T) {
 }
 
 // T8-M3: WeatherKit answered the current conditions but no days. The days come
-// from the fallback; the current conditions and the credit stay WeatherKit's,
-// and the estimated flag follows F6 (WeatherKit credited, so not estimated).
+// from the fallback; the current conditions and the credit stay WeatherKit's.
+// The fallback goes uncredited, so its days are marked estimated, whatever the
+// handler's own flag says (owner's call on loci-client #154).
 func TestGetPlaceBriefCurrentOnlyTakesDaysFromTheFallback(t *testing.T) {
 	t.Run("fallback answers", func(t *testing.T) {
 		w := &countingWeather{days: fallbackDays(5)}
 		fb := attributedWeather{countingWeather: w, attr: Attribution{Provider: "openmeteo", ServiceName: "Open-Meteo"}}
 		cond := &fakeConditions{c: wkConditions(0)}
-		h := NewHandler(fb, true, quietLogger()).
+		h := NewHandler(fb, false, quietLogger()).
 			WithPlaceHero(PlaceHero{Cities: &fakePlaceCities{device: lisbonCity}, Conditions: cond})
 
 		m := placeBrief(t, h, deviceReq(38.72, -9.14))
@@ -582,8 +583,8 @@ func TestGetPlaceBriefCurrentOnlyTakesDaysFromTheFallback(t *testing.T) {
 		if m.GetAttribution().GetProvider() != "weatherkit" {
 			t.Errorf("attribution = %+v, want weatherkit", m.GetAttribution())
 		}
-		if m.GetWeatherIsEstimated() {
-			t.Error("estimated must follow F6: WeatherKit is credited, so false")
+		if !m.GetWeatherIsEstimated() {
+			t.Error("estimated = false; the fallback's days go uncredited, so they must be marked estimated")
 		}
 		if cond.c.Daily != nil {
 			t.Errorf("the shared conditions were written: %d days", len(cond.c.Daily))
@@ -602,6 +603,9 @@ func TestGetPlaceBriefCurrentOnlyTakesDaysFromTheFallback(t *testing.T) {
 		}
 		if m.GetAttribution().GetProvider() != "weatherkit" {
 			t.Errorf("attribution = %+v", m.GetAttribution())
+		}
+		if m.GetWeatherIsEstimated() {
+			t.Error("estimated = true with no days to mark")
 		}
 	})
 }
