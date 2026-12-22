@@ -15,70 +15,110 @@ import (
 // it is fetched and stored.
 type POIImage = locitypes.POIImage
 
-// POIsWithoutImages returns places that have no picture yet, oldest first.
+// ImageCheck is a place whose photo is due to be looked up on Commons. City is
+// part of it because the search needs it: a name alone finds the most famous
+// place that shares it, anywhere.
+type ImageCheck struct {
+	POIID      uuid.UUID
+	Name, City string
+	// HasImage is true when a photo is already stored and this is a second look.
+	HasImage bool
+}
+
+// ImageCheckOutcome is how a look-up went (poi_image_checks.outcome).
+type ImageCheckOutcome string
+
+const (
+	ImageCheckFound  ImageCheckOutcome = "found"
+	ImageCheckNone   ImageCheckOutcome = "none"
+	ImageCheckFailed ImageCheckOutcome = "failed"
+)
+
+// poisDueForImageCheckSQL is the nightly job's queue. $1 is a city or NULL for
+// all, $2 the limit.
 //
-// Oldest first because a place discovered long ago has been shown to more
-// people without one. Limit bounds the batch; the caller runs this repeatedly.
+// A place never looked up comes before any retry, so a place Commons knows
+// nothing about cannot hold up the ones behind it. Among those, one that has a
+// photo comes first: people see it now, and it was found without the city. After
+// that the oldest place, which has been shown to more people.
 //
-// City is filled because the search needs it: a name alone finds the most famous
-// place that shares it, anywhere. It is empty for a place with no city.
-func (r *RepositoryImpl) POIsWithoutImages(ctx context.Context, cityID uuid.UUID, limit int) ([]locitypes.POIDetailedInfo, error) {
+// A failure is due again after 20 hours rather than 24, so that a nightly run
+// starting a little early does not skip it.
+const poisDueForImageCheckSQL = `
+SELECT p.id, p.name, c.name, img.has
+FROM points_of_interest p
+JOIN cities c ON c.id = p.city_id
+LEFT JOIN poi_image_checks k ON k.poi_id = p.id
+CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM poi_images pi WHERE pi.poi_id = p.id) AS has) img
+WHERE ($1::uuid IS NULL OR p.city_id = $1)
+  AND (k.poi_id IS NULL
+       OR (k.outcome = 'failed' AND k.checked_at < NOW() - INTERVAL '20 hours')
+       OR (k.outcome = 'none' AND NOT img.has AND k.checked_at < NOW() - INTERVAL '90 days'))
+ORDER BY k.checked_at NULLS FIRST, img.has DESC, p.created_at, p.id
+LIMIT $2`
+
+// POIsDueForImageCheck returns the places to look up next. uuid.Nil means every
+// city. A place with no city is never due: it cannot be searched for safely.
+func (r *RepositoryImpl) POIsDueForImageCheck(ctx context.Context, cityID uuid.UUID, limit int) ([]ImageCheck, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-
-	// The city filter is optional: uuid.Nil means every city, which is what the
-	// nightly backfill wants and what a targeted re-fetch does not.
 	var cityArg any
 	if cityID != uuid.Nil {
 		cityArg = cityID
 	}
 
-	rows, err := r.pgpool.Query(ctx, `
-		SELECT p.id, p.name, COALESCE(p.category, ''), p.city_id, COALESCE(c.name, '')
-		FROM points_of_interest p
-		LEFT JOIN cities c ON c.id = p.city_id
-		WHERE ($1::uuid IS NULL OR p.city_id = $1)
-		  AND NOT EXISTS (SELECT 1 FROM poi_images pi WHERE pi.poi_id = p.id)
-		ORDER BY p.created_at
-		LIMIT $2`, cityArg, limit)
+	rows, err := r.pgpool.Query(ctx, poisDueForImageCheckSQL, cityArg, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list POIs without images: %w", err)
+		return nil, fmt.Errorf("list POIs due for an image check: %w", err)
 	}
 	defer rows.Close()
 
-	var out []locitypes.POIDetailedInfo
+	var out []ImageCheck
 	for rows.Next() {
-		var poi locitypes.POIDetailedInfo
-		if err := rows.Scan(&poi.ID, &poi.Name, &poi.Category, &poi.CityID, &poi.City); err != nil {
-			return nil, fmt.Errorf("scan POI without images: %w", err)
+		var c ImageCheck
+		if err := rows.Scan(&c.POIID, &c.Name, &c.City, &c.HasImage); err != nil {
+			return nil, fmt.Errorf("scan POI due for an image check: %w", err)
 		}
-		out = append(out, poi)
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
-// SavePOIImages attaches pictures to a place.
+// RecordImageCheck stores how a place's look-up went, with the photos it found.
 //
-// Idempotent by (poi_id, url): re-running the backfill over a place whose
-// images have not changed writes nothing rather than duplicating them.
-func (r *RepositoryImpl) SavePOIImages(ctx context.Context, images []POIImage) error {
-	if len(images) == 0 {
-		return nil
+// New photos replace the Wikimedia ones the place had, in one transaction. With
+// no images nothing is removed: a stored photo only ever gives way to another.
+func (r *RepositoryImpl) RecordImageCheck(ctx context.Context, poiID uuid.UUID, outcome ImageCheckOutcome, images []POIImage) error {
+	tx, err := r.pgpool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin image check for POI %s: %w", poiID, err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	batchQuery := `
-		INSERT INTO poi_images (poi_id, url, source, licence, attribution, source_page_url, position)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (poi_id, url) DO NOTHING`
-
-	for _, img := range images {
-		if _, err := r.pgpool.Exec(ctx, batchQuery,
-			img.POIID, img.URL, img.Source, img.Licence, img.Attribution,
-			img.SourcePageURL, img.Position,
-		); err != nil {
-			return fmt.Errorf("save image for POI %s: %w", img.POIID, err)
+	if len(images) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM poi_images WHERE poi_id = $1 AND source = 'wikimedia'`, poiID); err != nil {
+			return fmt.Errorf("clear old images for POI %s: %w", poiID, err)
 		}
+	}
+	for _, img := range images {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO poi_images (poi_id, url, source, licence, attribution, source_page_url, position)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (poi_id, url) DO NOTHING`,
+			poiID, img.URL, img.Source, img.Licence, img.Attribution, img.SourcePageURL, img.Position,
+		); err != nil {
+			return fmt.Errorf("save image for POI %s: %w", poiID, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO poi_image_checks (poi_id, outcome) VALUES ($1, $2)
+		ON CONFLICT (poi_id) DO UPDATE SET outcome = EXCLUDED.outcome, checked_at = NOW()`,
+		poiID, string(outcome)); err != nil {
+		return fmt.Errorf("record image check for POI %s: %w", poiID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit image check for POI %s: %w", poiID, err)
 	}
 	return nil
 }
