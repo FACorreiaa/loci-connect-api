@@ -171,7 +171,7 @@ func checkPlan(days []*tripv1.TripDay) []placecheck.Day {
 // position for one place can be kilometres off, but the median of a day's
 // worth sits well inside the city the search covers.
 func dayCentre(day *tripv1.TripDay) (transit.LatLon, bool) {
-	if day.CityLat != nil && day.CityLon != nil && (day.GetCityLat() != 0 || day.GetCityLon() != 0) {
+	if hasCityPosition(day) {
 		return transit.LatLon{Lat: day.GetCityLat(), Lon: day.GetCityLon()}, true
 	}
 	var lats, lons []float64

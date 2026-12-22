@@ -55,6 +55,7 @@ func (h *Handler) respondAll(ctx context.Context, trips []*Trip) []*tripv1.TripD
 		p := tripToProto(t)
 		h.hydrateStops(ctx, p)
 		h.checkStops(ctx, p)
+		placeDayCities(p)
 		out = append(out, p)
 	}
 	h.fillStopImages(ctx, out...)
