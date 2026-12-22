@@ -10,7 +10,7 @@ require (
 	connectrpc.com/validate v0.9.0
 	github.com/FACorreiaa/go-genai-sdk/v2 v2.2.0
 	github.com/FACorreiaa/go-utils v1.2.0
-	github.com/FACorreiaa/loci-connect-proto/v5 v5.64.0
+	github.com/FACorreiaa/loci-connect-proto/v5 v5.65.0
 	github.com/Masterminds/squirrel v1.5.4
 	github.com/Netflix/go-env v0.1.2
 	github.com/SherClockHolmes/webpush-go v1.4.0

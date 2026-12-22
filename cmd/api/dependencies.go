@@ -1124,6 +1124,9 @@ func (d *Dependencies) initHandlers() error {
 	d.ItineraryHandler = itineraryhandler.NewItineraryHandler(d.ListSvc, d.ChatService, d.Logger).
 		WithItineraries(d.POIRepo).
 		WithTrips(d.tripTracking, d.Config.BookmarkShimMode)
+	if r, ok := d.ChatService.(itineraryhandler.BookmarkRebuilder); ok {
+		d.ItineraryHandler.WithRebuilder(r)
+	}
 	d.ListHandler = itineraryhandler.NewListHandler(d.ListSvc, d.Logger)
 	d.StatisticsHandler = statistics.NewHandler(d.StatisticsSvc, d.Logger)
 	d.RecentsHandler = recents.NewHandler(d.RecentsSvc, d.Logger)

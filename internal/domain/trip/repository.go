@@ -220,7 +220,8 @@ type Trip struct {
 
 	// What this save is, for the snapshot it writes and for the kept flag.
 	// ChangeSource is one of "chat", "editor", "restore", "rename",
-	// "assistant", "ai_edit", "note", "lock" or FixSource; empty means "save".
+	// "assistant", "ai_edit", "note", "lock", "bookmark" or FixSource; empty
+	// means "save".
 	// Only "chat" leaves a trip a draft; only "note" may change a stop's
 	// stored user note, only "lock" a stop's stored lock, and only FixSource
 	// a stop's mark (SKIPPED).
@@ -273,6 +274,8 @@ type TrackingRepository interface {
 	// TripsForBookmarks is KeepForBookmark inverted: the trip each legacy
 	// bookmark row refers to, or nil.
 	TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []BookmarkRef) ([]*uuid.UUID, error)
+	// AdoptBookmark gives one legacy bookmark its kept trip.
+	AdoptBookmark(ctx context.Context, userID, bookmarkID uuid.UUID, sessionID *uuid.UUID, rebuilt *Trip) (uuid.UUID, AdoptOutcome, error)
 }
 
 type repository struct {
@@ -1712,6 +1715,134 @@ func (r *repository) KeepForBookmark(ctx context.Context, userID uuid.UUID, sess
 		return nil, err
 	}
 	return &id, nil
+}
+
+// stopDone is trip_stop_marks.status for a stop the traveller saw
+// (gamification.StopDone).
+const stopDone = 2
+
+// EveryStop reports whether the trip is stamped finished, has a stop, and
+// every stop is done. It is gamification.TripState.EveryStop for a trip read
+// here.
+func (t *Trip) EveryStop() bool {
+	if t.FinishedAt == nil {
+		return false
+	}
+	seen := false
+	for _, d := range t.Days {
+		for _, s := range d.Stops {
+			if s.Status != stopDone {
+				return false
+			}
+			seen = true
+		}
+	}
+	return seen
+}
+
+// AdoptOutcome is what AdoptBookmark did.
+type AdoptOutcome int
+
+const (
+	// AdoptSourceGone: no trip, and nothing to build one from.
+	AdoptSourceGone AdoptOutcome = iota
+	// AdoptConverted: the rebuilt trip was written.
+	AdoptConverted
+	// AdoptExisting: the bookmark's session already had a trip.
+	AdoptExisting
+	// AdoptTripDeleted: the user deleted that trip, so none is built.
+	AdoptTripDeleted
+)
+
+// AdoptBookmark gives the user's legacy bookmark its kept trip and returns the
+// trip's id (uuid.Nil when it has none).
+//
+// sessionID is the bookmark's chat session and rebuilt the trip built from it;
+// either may be nil. A trip the session already has, matched as
+// LatestForSession matches it, always wins over rebuilt, and a draft among
+// them is kept. A deleted one is respected: opening an old bookmark must not
+// bring back a trip its owner threw away.
+//
+// The new trip carries the session, which is how shipped clients and
+// TripsForBookmarks recognise the bookmark as its twin. The bookmark row stays,
+// so its shares and list entries keep working. saved_at is the bookmark's own
+// date, so the trip takes the bookmark's place in the saved list.
+//
+// ErrNotFound when the bookmark is missing or somebody else's.
+func (r *repository) AdoptBookmark(ctx context.Context, userID, bookmarkID uuid.UUID, sessionID *uuid.UUID, rebuilt *Trip) (uuid.UUID, AdoptOutcome, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// The row lock makes a second open of the same bookmark wait for the first.
+	var bookmarkedAt time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT created_at FROM user_saved_itineraries WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+		bookmarkID, userID).Scan(&bookmarkedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, AdoptSourceGone, ErrNotFound
+	}
+	if err != nil {
+		return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+	}
+	if sessionID == nil {
+		return uuid.Nil, AdoptSourceGone, nil
+	}
+	// One chat can have been bookmarked twice, which two row locks do not order.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"adopt-bookmark:"+userID.String()+":"+sessionID.String()); err != nil {
+		return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+	}
+
+	var (
+		id      uuid.UUID
+		deleted bool
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT t.id, t.deleted_at IS NOT NULL FROM trips t
+		WHERE t.user_id = $1
+		  AND (t.source_session_id = $2
+		       OR EXISTS (SELECT 1 FROM trip_cities c WHERE c.trip_id = t.id AND c.session_id = $3))
+		ORDER BY (t.deleted_at IS NOT NULL), t.updated_at DESC LIMIT 1`,
+		userID, sessionID.String(), *sessionID).Scan(&id, &deleted)
+	outcome := AdoptExisting
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if rebuilt == nil {
+			return uuid.Nil, AdoptSourceGone, nil
+		}
+		if err := CreateTripTx(ctx, tx, rebuilt); err != nil {
+			return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE trips SET saved_at = $2 WHERE id = $1`, rebuilt.ID, bookmarkedAt); err != nil {
+			return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+		}
+		id, outcome = rebuilt.ID, AdoptConverted
+	case err != nil:
+		return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+	case deleted:
+		return uuid.Nil, AdoptTripDeleted, nil
+	default:
+		if _, err := tx.Exec(ctx, `
+			UPDATE trips SET saved_at = $2, updated_at = NOW() WHERE id = $1 AND saved_at IS NULL`, id, bookmarkedAt); err != nil {
+			return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+		}
+	}
+
+	// A bookmark saved without its session is recognised as the trip's twin
+	// only once it has one. The session may be gone while its trip is not.
+	if _, err := tx.Exec(ctx, `
+		UPDATE user_saved_itineraries SET session_id = $2
+		WHERE id = $1 AND session_id IS NULL AND EXISTS (SELECT 1 FROM chat_sessions WHERE id = $2)`,
+		bookmarkID, *sessionID); err != nil {
+		return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return uuid.Nil, AdoptSourceGone, fmt.Errorf("adopt bookmark: %w", err)
+	}
+	return id, outcome, nil
 }
 
 // BookmarkRef is what a legacy bookmark row (user_saved_itineraries) says

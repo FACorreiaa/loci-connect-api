@@ -277,3 +277,58 @@ func TestAcceptKeepsDraft(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, got.SavedAt, "a member joining did not keep the trip")
 }
+
+// An invite shows the Finished stamp of a kept trip, to people the link still
+// works for.
+func TestTripInviteCarriesTheFinishedStamp(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := keptRepo()
+	socialSvc := social.NewService(social.NewRepository(testTripDB), nil, log)
+	h := NewHandler(repo, "https://api.example", nil, nil).
+		WithSharing(NewSharingRepository(testTripDB, log), socialSvc).
+		WithMembers(NewMembersRepository(testTripDB, log), socialSvc)
+	now := time.Now()
+	h.now = func() time.Time { return now }
+
+	ana := newTripUser(t, "stamp-ana-"+uuid.NewString()+"@loci.test")
+	eve := newTripUser(t, "stamp-eve-"+uuid.NewString()+"@loci.test")
+	invite := func(id uuid.UUID) string {
+		resp, err := h.CreateTripInvite(as(ana), connect.NewRequest(&tripv1.CreateTripInviteRequest{
+			TripId: id.String(), Role: tripv1.TripRole_TRIP_ROLE_VIEWER,
+		}))
+		require.NoError(t, err)
+		return resp.Msg.GetCode()
+	}
+	preview := func(ctx context.Context, code string) *tripv1.TripInvitePreview {
+		resp, err := h.GetTripInvite(ctx, connect.NewRequest(&tripv1.GetTripInviteRequest{Code: code}))
+		require.NoError(t, err)
+		return resp.Msg
+	}
+
+	seed := time.Date(2026, 10, 9, 18, 0, 0, 0, time.UTC)
+	done := finishedTrip(t, repo, ana, seed)
+	code := invite(done.ID)
+	got := preview(ctx, code)
+	require.NotNil(t, got.FinishedAt)
+	assert.True(t, seed.Equal(got.FinishedAt.AsTime()))
+	assert.True(t, got.EveryStop)
+	assert.EqualValues(t, 2, got.WalkVisits)
+
+	_, err := testTripDB.Exec(ctx, `UPDATE trip_stop_marks SET status = 3 WHERE stop_id = $1`, done.Days[0].Stops[3].ID)
+	require.NoError(t, err)
+	assert.False(t, preview(ctx, code).EveryStop, "a skipped stop was not seen")
+
+	open := saveTracked(t, repo, ana, []string{"One"}, 0)
+	got = preview(ctx, invite(open.ID))
+	assert.Nil(t, got.FinishedAt)
+	assert.Zero(t, got.WalkVisits)
+
+	now = now.Add(inviteTTL + time.Hour)
+	assert.Nil(t, preview(as(eve), code).FinishedAt, "a dead link says nothing new")
+	assert.NotNil(t, preview(as(ana), code).FinishedAt)
+
+	_, err = testTripDB.Exec(ctx, `UPDATE trips SET saved_at = NULL WHERE id = $1`, done.ID)
+	require.NoError(t, err)
+	assert.Nil(t, preview(as(ana), code).FinishedAt, "a draft has no stamp")
+}

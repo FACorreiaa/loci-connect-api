@@ -33,6 +33,7 @@ type ItineraryHandler struct {
 	itineraries ItineraryReader
 	logger      *slog.Logger
 	trips       TripKeeper
+	rebuilder   BookmarkRebuilder
 	shimMode    string
 }
 
@@ -50,6 +51,13 @@ type TripKeeper interface {
 	GetTrip(ctx context.Context, id, userID uuid.UUID) (*trip.Trip, error)
 	SetKept(ctx context.Context, id, userID uuid.UUID, kept bool) (*trip.Trip, error)
 	TripsForBookmarks(ctx context.Context, userID uuid.UUID, refs []trip.BookmarkRef) ([]*uuid.UUID, error)
+	AdoptBookmark(ctx context.Context, userID, bookmarkID uuid.UUID, sessionID *uuid.UUID, rebuilt *trip.Trip) (uuid.UUID, trip.AdoptOutcome, error)
+}
+
+// BookmarkRebuilder rebuilds the trip a legacy bookmark saved from its chat.
+// A nil trip means the chat has nothing to rebuild from.
+type BookmarkRebuilder interface {
+	TripFromBookmark(ctx context.Context, userID uuid.UUID, it *locitypes.UserSavedItinerary) (*trip.Trip, *uuid.UUID, error)
 }
 
 // WithTrips connects the bookmark RPCs to kept trips. mode is "legacy" (the
@@ -59,6 +67,14 @@ func (h *ItineraryHandler) WithTrips(k TripKeeper, mode string) *ItineraryHandle
 		return h
 	}
 	h.trips, h.shimMode = k, mode
+	return h
+}
+
+// WithRebuilder enables ConvertItineraryToTrip. It also needs WithTrips in a
+// mode other than legacy: only then do clients treat a bookmark and the trip
+// on its session as one save.
+func (h *ItineraryHandler) WithRebuilder(r BookmarkRebuilder) *ItineraryHandler {
+	h.rebuilder = r
 	return h
 }
 
@@ -237,6 +253,70 @@ func (h *ItineraryHandler) GetItinerary(ctx context.Context, req *connect.Reques
 		return nil, connect.NewError(connect.CodeInternal, errors.New("could not read itinerary"))
 	}
 	return connect.NewResponse(&itineraryv1.GetItineraryResponse{Itinerary: itineraryToProto(it)}), nil
+}
+
+// ConvertItineraryToTrip gives one of this user's older saves its kept trip,
+// built from the chat it came from, so its stops can be ticked. A save whose
+// chat is gone, or whose trip was deleted, is an ordinary answer with no trip.
+func (h *ItineraryHandler) ConvertItineraryToTrip(ctx context.Context, req *connect.Request[itineraryv1.ConvertItineraryToTripRequest]) (*connect.Response[itineraryv1.ConvertItineraryToTripResponse], error) {
+	userID, err := h.callerID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if h.rebuilder == nil || h.itineraries == nil || (!h.dualMode() && !h.tripsMode()) {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("older saves cannot be converted here"))
+	}
+	itineraryID, err := uuid.Parse(req.Msg.ItineraryId)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid itinerary ID"))
+	}
+
+	notFound := connect.NewError(connect.CodeNotFound, errors.New("itinerary not found"))
+	fail := func(err error) error {
+		h.logger.ErrorContext(ctx, "could not convert itinerary", slog.String("itinerary_id", itineraryID.String()), slog.Any("error", err))
+		return connect.NewError(connect.CodeInternal, errors.New("could not convert itinerary"))
+	}
+	it, err := h.itineraries.GetItinerary(ctx, userID, itineraryID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && it == nil) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, fail(err)
+	}
+	rebuilt, sessionID, err := h.rebuilder.TripFromBookmark(ctx, userID, it)
+	if err != nil {
+		return nil, fail(err)
+	}
+	tripID, outcome, err := h.trips.AdoptBookmark(ctx, userID, itineraryID, sessionID, rebuilt)
+	if errors.Is(err, trip.ErrNotFound) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, fail(err)
+	}
+
+	resp := &itineraryv1.ConvertItineraryToTripResponse{Outcome: conversionToProto(outcome)}
+	if tripID != uuid.Nil {
+		resp.TripId = tripID.String()
+	}
+	h.logger.InfoContext(ctx, "opened older save", slog.String("itinerary_id", itineraryID.String()),
+		slog.String("outcome", resp.Outcome.String()), slog.String("trip_id", resp.TripId))
+	return connect.NewResponse(resp), nil
+}
+
+func conversionToProto(o trip.AdoptOutcome) itineraryv1.ItineraryConversion {
+	switch o {
+	case trip.AdoptConverted:
+		return itineraryv1.ItineraryConversion_ITINERARY_CONVERSION_CONVERTED
+	case trip.AdoptExisting:
+		return itineraryv1.ItineraryConversion_ITINERARY_CONVERSION_EXISTING
+	case trip.AdoptTripDeleted:
+		return itineraryv1.ItineraryConversion_ITINERARY_CONVERSION_TRIP_DELETED
+	case trip.AdoptSourceGone:
+		return itineraryv1.ItineraryConversion_ITINERARY_CONVERSION_SOURCE_GONE
+	default:
+		return itineraryv1.ItineraryConversion_ITINERARY_CONVERSION_UNSPECIFIED
+	}
 }
 
 // DeleteBookmark removes one of this user's bookmarked itineraries.
