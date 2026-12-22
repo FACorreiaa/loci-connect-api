@@ -125,6 +125,7 @@ type Repository interface {
 	RemoveChatFromBookmark(ctx context.Context, userID, itineraryID uuid.UUID) error
 	GetInteractionByID(ctx context.Context, interactionID uuid.UUID) (*locitypes.LlmInteraction, error)
 	GetLatestInteractionBySessionID(ctx context.Context, sessionID uuid.UUID) (*locitypes.LlmInteraction, error)
+	SessionForInteraction(ctx context.Context, userID, interactionID uuid.UUID) (*uuid.UUID, error)
 
 	// Session methods
 	CreateSession(ctx context.Context, session locitypes.ChatSession) error
@@ -731,6 +732,22 @@ func (r *RepositoryImpl) GetInteractionByID(ctx context.Context, interactionID u
 	)
 	span.SetStatus(codes.Ok, "Interaction retrieved successfully")
 	return &interaction, nil
+}
+
+// SessionForInteraction is the chat session one of the user's interactions
+// belongs to. A missing or foreign interaction, or one with no session, is
+// nil, nil.
+func (r *RepositoryImpl) SessionForInteraction(ctx context.Context, userID, interactionID uuid.UUID) (*uuid.UUID, error) {
+	var sessionID *uuid.UUID
+	err := r.pgpool.QueryRow(ctx,
+		`SELECT session_id FROM llm_interactions WHERE id = $1 AND user_id = $2`, interactionID, userID).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("session for interaction: %w", err)
+	}
+	return sessionID, nil
 }
 
 func (r *RepositoryImpl) GetLatestInteractionBySessionID(ctx context.Context, sessionID uuid.UUID) (*locitypes.LlmInteraction, error) {

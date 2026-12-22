@@ -252,6 +252,12 @@ func (h *Handler) GetTripInvite(ctx context.Context, req *connect.Request[tripv1
 	}
 	p.StartDate = formatOptionalDate(t.StartDate)
 	p.EndDate = formatOptionalDate(t.EndDate)
+	// A dead link still names the trip, but says nothing new about it.
+	if t.SavedAt != nil && t.FinishedAt != nil && (p.Joinable || already) {
+		p.FinishedAt = timestamppb.New(*t.FinishedAt)
+		p.EveryStop = t.EveryStop()
+		p.WalkVisits = t.WalkVisits
+	}
 	return connect.NewResponse(p), nil
 }
 
