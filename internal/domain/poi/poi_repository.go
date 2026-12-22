@@ -111,8 +111,8 @@ type Repository interface {
 
 	// Images (migration 0085). A picture carries its licence and author with
 	// it; see POIImage.
-	POIsWithoutImages(ctx context.Context, cityID uuid.UUID, limit int) ([]locitypes.POIDetailedInfo, error)
-	SavePOIImages(ctx context.Context, images []POIImage) error
+	POIsDueForImageCheck(ctx context.Context, cityID uuid.UUID, limit int) ([]ImageCheck, error)
+	RecordImageCheck(ctx context.Context, poiID uuid.UUID, outcome ImageCheckOutcome, images []POIImage) error
 	ImagesForPOI(ctx context.Context, poiID uuid.UUID) ([]POIImage, error)
 	ImagesForPOIs(ctx context.Context, poiIDs []uuid.UUID) (map[uuid.UUID][]POIImage, error)
 }

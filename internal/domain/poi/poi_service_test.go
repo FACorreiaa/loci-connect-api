@@ -493,16 +493,16 @@ func (m *MockPOIRepository) RemoveLLMPoiFromFavouriteByName(ctx context.Context,
 	return args.Error(0)
 }
 
-func (m *MockPOIRepository) POIsWithoutImages(ctx context.Context, cityID uuid.UUID, limit int) ([]locitypes.POIDetailedInfo, error) {
+func (m *MockPOIRepository) POIsDueForImageCheck(ctx context.Context, cityID uuid.UUID, limit int) ([]ImageCheck, error) {
 	args := m.Called(ctx, cityID, limit)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}
-	return args.Get(0).([]locitypes.POIDetailedInfo), args.Error(1)
+	return args.Get(0).([]ImageCheck), args.Error(1)
 }
 
-func (m *MockPOIRepository) SavePOIImages(ctx context.Context, images []POIImage) error {
-	args := m.Called(ctx, images)
+func (m *MockPOIRepository) RecordImageCheck(ctx context.Context, poiID uuid.UUID, outcome ImageCheckOutcome, images []POIImage) error {
+	args := m.Called(ctx, poiID, outcome, images)
 	return args.Error(0)
 }
 
