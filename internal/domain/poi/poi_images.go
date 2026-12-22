@@ -57,18 +57,20 @@ func (f *ImageFetcher) WithEndpoint(endpoint string) *ImageFetcher {
 // museums and monuments well and restaurants and bars barely at all. A place
 // without a picture renders without one.
 //
+// The search is name and city together, and a place with no city is not searched
+// for: "Castelo de São Jorge" alone finds Elmina Castle in Ghana, and no picture
+// is better than the wrong one.
+//
 // limit caps how many images are returned for a single place.
 func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, cityName string, limit int) ([]POIImage, error) {
 	if limit <= 0 {
 		limit = 1
 	}
-	query := strings.TrimSpace(name)
-	if query == "" {
+	name, cityName = strings.TrimSpace(name), strings.TrimSpace(cityName)
+	if name == "" || cityName == "" {
 		return nil, nil
 	}
-	if city := strings.TrimSpace(cityName); city != "" {
-		query += " " + city
-	}
+	query := name + " " + cityName
 
 	f.limiter.Take()
 
@@ -108,6 +110,18 @@ func (f *ImageFetcher) FetchForPOI(ctx context.Context, poiID uuid.UUID, name, c
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("read commons response: %w", err)
+	}
+
+	// MediaWiki reports a busy search, a rate limit and similar errors with HTTP
+	// 200 and an "error" member. Without this they decode to an empty result and
+	// the place is counted as having no picture.
+	var apiErr struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != nil {
+		return nil, fmt.Errorf("commons api error %q", apiErr.Error.Code)
 	}
 
 	var parsed commons.Response
