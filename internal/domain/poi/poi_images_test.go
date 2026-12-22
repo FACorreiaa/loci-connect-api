@@ -120,7 +120,7 @@ func TestFetchForPOIFallsBackToCredit(t *testing.T) {
 	fetcher, server, _ := fetcherAgainst(commonsReply(t, "CC BY 2.0", "", "Photo by Someone Else"), http.StatusOK)
 	defer server.Close()
 
-	got, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Somewhere", "", 1)
+	got, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Somewhere", "Madeira", 1)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestFetchForPOISurfacesAnUnhappyCommons(t *testing.T) {
 	fetcher, server, _ := fetcherAgainst("upstream is unwell", http.StatusServiceUnavailable)
 	defer server.Close()
 
-	if _, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Cabo Girão", "", 1); err == nil {
+	if _, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Cabo Girão", "Madeira", 1); err == nil {
 		t.Error("a 503 should be reported, not silently treated as no images")
 	}
 }
@@ -176,6 +176,45 @@ func TestFetchForPOISurfacesAnUnhappyCommons(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// MediaWiki reports "too busy", rate limits and read-only mode with HTTP 200 and
+// an error member. Read as an empty result, that says the place has no picture.
+func TestFetchForPOISurfacesAnErrorSentWithStatusOK(t *testing.T) {
+	body := `{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy."}}`
+	fetcher, server, _ := fetcherAgainst(body, http.StatusOK)
+	defer server.Close()
+
+	_, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Cabo Girão", "Madeira", 1)
+	if err == nil || !strings.Contains(err.Error(), "cirrussearch-too-busy-error") {
+		t.Fatalf("expected the API error to surface, got %v", err)
+	}
+}
+
+// A name alone finds the most famous place that shares it, anywhere.
+func TestFetchForPOIWithoutACityAsksNothing(t *testing.T) {
+	fetcher, server, seen := fetcherAgainst(commonsReply(t, "CC0", "Someone", ""), http.StatusOK)
+	defer server.Close()
+
+	got, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Castelo de São Jorge", "  ", 1)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(got) != 0 || len(*seen) != 0 {
+		t.Fatalf("expected no search and no image, got %d requests and %d images", len(*seen), len(got))
+	}
+}
+
+func TestFetchForPOISearchesWithTheCity(t *testing.T) {
+	fetcher, server, seen := fetcherAgainst(commonsReply(t, "CC0", "Someone", ""), http.StatusOK)
+	defer server.Close()
+
+	if _, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Castelo de São Jorge", "Lisbon", 1); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if got := (*seen)[0].URL.Query().Get("gsrsearch"); got != "filetype:bitmap Castelo de São Jorge Lisbon" {
+		t.Errorf("search: %q", got)
+	}
+}
 
 // The gap runs from the start of one request to the start of the next, so a
 // slow reply counts towards it and earlier idle time earns no burst.

@@ -19,6 +19,9 @@ type POIImage = locitypes.POIImage
 //
 // Oldest first because a place discovered long ago has been shown to more
 // people without one. Limit bounds the batch; the caller runs this repeatedly.
+//
+// City is filled because the search needs it: a name alone finds the most famous
+// place that shares it, anywhere. It is empty for a place with no city.
 func (r *RepositoryImpl) POIsWithoutImages(ctx context.Context, cityID uuid.UUID, limit int) ([]locitypes.POIDetailedInfo, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -32,8 +35,9 @@ func (r *RepositoryImpl) POIsWithoutImages(ctx context.Context, cityID uuid.UUID
 	}
 
 	rows, err := r.pgpool.Query(ctx, `
-		SELECT p.id, p.name, COALESCE(p.category, ''), p.city_id
+		SELECT p.id, p.name, COALESCE(p.category, ''), p.city_id, COALESCE(c.name, '')
 		FROM points_of_interest p
+		LEFT JOIN cities c ON c.id = p.city_id
 		WHERE ($1::uuid IS NULL OR p.city_id = $1)
 		  AND NOT EXISTS (SELECT 1 FROM poi_images pi WHERE pi.poi_id = p.id)
 		ORDER BY p.created_at
@@ -46,7 +50,7 @@ func (r *RepositoryImpl) POIsWithoutImages(ctx context.Context, cityID uuid.UUID
 	var out []locitypes.POIDetailedInfo
 	for rows.Next() {
 		var poi locitypes.POIDetailedInfo
-		if err := rows.Scan(&poi.ID, &poi.Name, &poi.Category, &poi.CityID); err != nil {
+		if err := rows.Scan(&poi.ID, &poi.Name, &poi.Category, &poi.CityID, &poi.City); err != nil {
 			return nil, fmt.Errorf("scan POI without images: %w", err)
 		}
 		out = append(out, poi)
