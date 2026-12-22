@@ -299,6 +299,13 @@ type TripInvitePreview struct {
 	Joinable bool `protobuf:"varint,10,opt,name=joinable,proto3" json:"joinable,omitempty"`
 	// The caller already belongs to the trip (owner or member). False signed out.
 	AlreadyMember bool `protobuf:"varint,11,opt,name=already_member,json=alreadyMember,proto3" json:"already_member,omitempty"`
+	// When every day with stops was finished. Set only for a kept trip, and only
+	// while the invite is joinable or for someone already on the trip.
+	FinishedAt *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=finished_at,json=finishedAt,proto3,oneof" json:"finished_at,omitempty"`
+	// Finished, and every stop was seen.
+	EveryStop bool `protobuf:"varint,13,opt,name=every_stop,json=everyStop,proto3" json:"every_stop,omitempty"`
+	// How many visits the trip was walked over. Set with finished_at.
+	WalkVisits    int32 `protobuf:"varint,14,opt,name=walk_visits,json=walkVisits,proto3" json:"walk_visits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -408,6 +415,27 @@ func (x *TripInvitePreview) GetAlreadyMember() bool {
 		return x.AlreadyMember
 	}
 	return false
+}
+
+func (x *TripInvitePreview) GetFinishedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return nil
+}
+
+func (x *TripInvitePreview) GetEveryStop() bool {
+	if x != nil {
+		return x.EveryStop
+	}
+	return false
+}
+
+func (x *TripInvitePreview) GetWalkVisits() int32 {
+	if x != nil {
+		return x.WalkVisits
+	}
+	return 0
 }
 
 type CreateTripInviteRequest struct {
@@ -1782,7 +1810,7 @@ const file_loci_trip_members_proto_rawDesc = "" +
 	"\n" +
 	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x19\n" +
 	"\bmax_uses\x18\x05 \x01(\x05R\amaxUses\x12\x12\n" +
-	"\x04uses\x18\x06 \x01(\x05R\x04uses\"\xd7\x03\n" +
+	"\x04uses\x18\x06 \x01(\x05R\x04uses\"\xf2\x04\n" +
 	"\x11TripInvitePreview\x12 \n" +
 	"\atrip_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x06tripId\x12\x1e\n" +
 	"\x05title\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xac\x02R\x05title\x12%\n" +
@@ -1798,9 +1826,16 @@ const file_loci_trip_members_proto_rawDesc = "" +
 	"\x04role\x18\t \x01(\x0e2\x13.loci.trip.TripRoleR\x04role\x12\x1a\n" +
 	"\bjoinable\x18\n" +
 	" \x01(\bR\bjoinable\x12%\n" +
-	"\x0ealready_member\x18\v \x01(\bR\ralreadyMemberB\r\n" +
+	"\x0ealready_member\x18\v \x01(\bR\ralreadyMember\x12@\n" +
+	"\vfinished_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampH\x02R\n" +
+	"finishedAt\x88\x01\x01\x12\x1d\n" +
+	"\n" +
+	"every_stop\x18\r \x01(\bR\teveryStop\x12(\n" +
+	"\vwalk_visits\x18\x0e \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\n" +
+	"walkVisitsB\r\n" +
 	"\v_start_dateB\v\n" +
-	"\t_end_date\"s\n" +
+	"\t_end_dateB\x0e\n" +
+	"\f_finished_at\"s\n" +
 	"\x17CreateTripInviteRequest\x12!\n" +
 	"\atrip_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06tripId\x125\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x13.loci.trip.TripRoleB\f\xbaH\t\x82\x01\x06\x10\x01\x18\x02\x18\x03R\x04role\"5\n" +
@@ -1952,23 +1987,24 @@ var file_loci_trip_members_proto_depIdxs = []int32{
 	31, // 5: loci.trip.TripInvitePreview.owner:type_name -> loci.social.PublicUser
 	2,  // 6: loci.trip.TripInvitePreview.members:type_name -> loci.trip.TripMember
 	0,  // 7: loci.trip.TripInvitePreview.role:type_name -> loci.trip.TripRole
-	0,  // 8: loci.trip.CreateTripInviteRequest.role:type_name -> loci.trip.TripRole
-	0,  // 9: loci.trip.AcceptTripInviteResponse.role:type_name -> loci.trip.TripRole
-	2,  // 10: loci.trip.ListTripMembersResponse.members:type_name -> loci.trip.TripMember
-	31, // 11: loci.trip.TripComment.author:type_name -> loci.social.PublicUser
-	32, // 12: loci.trip.TripComment.created_at:type_name -> google.protobuf.Timestamp
-	32, // 13: loci.trip.ListTripCommentsRequest.before:type_name -> google.protobuf.Timestamp
-	17, // 14: loci.trip.ListTripCommentsResponse.comments:type_name -> loci.trip.TripComment
-	17, // 15: loci.trip.ReportedTripComment.comment:type_name -> loci.trip.TripComment
-	26, // 16: loci.trip.ReportedTripComment.reasons:type_name -> loci.trip.TripCommentReportReason
-	32, // 17: loci.trip.ReportedTripComment.last_reported_at:type_name -> google.protobuf.Timestamp
-	27, // 18: loci.trip.ListReportedTripCommentsResponse.comments:type_name -> loci.trip.ReportedTripComment
-	1,  // 19: loci.trip.ResolveTripCommentReportRequest.action:type_name -> loci.trip.TripCommentModerationAction
-	20, // [20:20] is the sub-list for method output_type
-	20, // [20:20] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	32, // 8: loci.trip.TripInvitePreview.finished_at:type_name -> google.protobuf.Timestamp
+	0,  // 9: loci.trip.CreateTripInviteRequest.role:type_name -> loci.trip.TripRole
+	0,  // 10: loci.trip.AcceptTripInviteResponse.role:type_name -> loci.trip.TripRole
+	2,  // 11: loci.trip.ListTripMembersResponse.members:type_name -> loci.trip.TripMember
+	31, // 12: loci.trip.TripComment.author:type_name -> loci.social.PublicUser
+	32, // 13: loci.trip.TripComment.created_at:type_name -> google.protobuf.Timestamp
+	32, // 14: loci.trip.ListTripCommentsRequest.before:type_name -> google.protobuf.Timestamp
+	17, // 15: loci.trip.ListTripCommentsResponse.comments:type_name -> loci.trip.TripComment
+	17, // 16: loci.trip.ReportedTripComment.comment:type_name -> loci.trip.TripComment
+	26, // 17: loci.trip.ReportedTripComment.reasons:type_name -> loci.trip.TripCommentReportReason
+	32, // 18: loci.trip.ReportedTripComment.last_reported_at:type_name -> google.protobuf.Timestamp
+	27, // 19: loci.trip.ListReportedTripCommentsResponse.comments:type_name -> loci.trip.ReportedTripComment
+	1,  // 20: loci.trip.ResolveTripCommentReportRequest.action:type_name -> loci.trip.TripCommentModerationAction
+	21, // [21:21] is the sub-list for method output_type
+	21, // [21:21] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_loci_trip_members_proto_init() }

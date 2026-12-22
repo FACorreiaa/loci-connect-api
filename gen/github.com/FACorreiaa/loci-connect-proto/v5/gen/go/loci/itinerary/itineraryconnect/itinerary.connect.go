@@ -67,22 +67,26 @@ const (
 	// ItineraryServiceDeleteBookmarkProcedure is the fully-qualified name of the ItineraryService's
 	// DeleteBookmark RPC.
 	ItineraryServiceDeleteBookmarkProcedure = "/loci.itinerary.ItineraryService/DeleteBookmark"
+	// ItineraryServiceConvertItineraryToTripProcedure is the fully-qualified name of the
+	// ItineraryService's ConvertItineraryToTrip RPC.
+	ItineraryServiceConvertItineraryToTripProcedure = "/loci.itinerary.ItineraryService/ConvertItineraryToTrip"
 )
 
 // These variables are the protoreflect.Descriptor objects for the RPCs defined in this package.
 var (
-	itineraryServiceServiceDescriptor                  = itinerary.File_loci_itinerary_itinerary_proto.Services().ByName("ItineraryService")
-	itineraryServiceCreateListMethodDescriptor         = itineraryServiceServiceDescriptor.Methods().ByName("CreateList")
-	itineraryServiceUpdateListMethodDescriptor         = itineraryServiceServiceDescriptor.Methods().ByName("UpdateList")
-	itineraryServiceGetListMethodDescriptor            = itineraryServiceServiceDescriptor.Methods().ByName("GetList")
-	itineraryServiceGetUserListsMethodDescriptor       = itineraryServiceServiceDescriptor.Methods().ByName("GetUserLists")
-	itineraryServiceAddListItemMethodDescriptor        = itineraryServiceServiceDescriptor.Methods().ByName("AddListItem")
-	itineraryServiceUpdateListItemMethodDescriptor     = itineraryServiceServiceDescriptor.Methods().ByName("UpdateListItem")
-	itineraryServiceGetUserItinerariesMethodDescriptor = itineraryServiceServiceDescriptor.Methods().ByName("GetUserItineraries")
-	itineraryServiceGetItineraryMethodDescriptor       = itineraryServiceServiceDescriptor.Methods().ByName("GetItinerary")
-	itineraryServiceUpdateItineraryMethodDescriptor    = itineraryServiceServiceDescriptor.Methods().ByName("UpdateItinerary")
-	itineraryServiceBookmarkItineraryMethodDescriptor  = itineraryServiceServiceDescriptor.Methods().ByName("BookmarkItinerary")
-	itineraryServiceDeleteBookmarkMethodDescriptor     = itineraryServiceServiceDescriptor.Methods().ByName("DeleteBookmark")
+	itineraryServiceServiceDescriptor                      = itinerary.File_loci_itinerary_itinerary_proto.Services().ByName("ItineraryService")
+	itineraryServiceCreateListMethodDescriptor             = itineraryServiceServiceDescriptor.Methods().ByName("CreateList")
+	itineraryServiceUpdateListMethodDescriptor             = itineraryServiceServiceDescriptor.Methods().ByName("UpdateList")
+	itineraryServiceGetListMethodDescriptor                = itineraryServiceServiceDescriptor.Methods().ByName("GetList")
+	itineraryServiceGetUserListsMethodDescriptor           = itineraryServiceServiceDescriptor.Methods().ByName("GetUserLists")
+	itineraryServiceAddListItemMethodDescriptor            = itineraryServiceServiceDescriptor.Methods().ByName("AddListItem")
+	itineraryServiceUpdateListItemMethodDescriptor         = itineraryServiceServiceDescriptor.Methods().ByName("UpdateListItem")
+	itineraryServiceGetUserItinerariesMethodDescriptor     = itineraryServiceServiceDescriptor.Methods().ByName("GetUserItineraries")
+	itineraryServiceGetItineraryMethodDescriptor           = itineraryServiceServiceDescriptor.Methods().ByName("GetItinerary")
+	itineraryServiceUpdateItineraryMethodDescriptor        = itineraryServiceServiceDescriptor.Methods().ByName("UpdateItinerary")
+	itineraryServiceBookmarkItineraryMethodDescriptor      = itineraryServiceServiceDescriptor.Methods().ByName("BookmarkItinerary")
+	itineraryServiceDeleteBookmarkMethodDescriptor         = itineraryServiceServiceDescriptor.Methods().ByName("DeleteBookmark")
+	itineraryServiceConvertItineraryToTripMethodDescriptor = itineraryServiceServiceDescriptor.Methods().ByName("ConvertItineraryToTrip")
 )
 
 // ItineraryServiceClient is a client for the loci.itinerary.ItineraryService service.
@@ -113,6 +117,9 @@ type ItineraryServiceClient interface {
 	//
 	// Deprecated: do not use.
 	DeleteBookmark(context.Context, *connect.Request[itinerary.DeleteBookmarkRequest]) (*connect.Response[common.Response], error)
+	// Turns one of the caller's older saves into a kept trip, so its stops can be
+	// ticked. Safe to repeat: a save that already has a trip answers with it.
+	ConvertItineraryToTrip(context.Context, *connect.Request[itinerary.ConvertItineraryToTripRequest]) (*connect.Response[itinerary.ConvertItineraryToTripResponse], error)
 }
 
 // NewItineraryServiceClient constructs a client for the loci.itinerary.ItineraryService service. By
@@ -191,22 +198,29 @@ func NewItineraryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(itineraryServiceDeleteBookmarkMethodDescriptor),
 			connect.WithClientOptions(opts...),
 		),
+		convertItineraryToTrip: connect.NewClient[itinerary.ConvertItineraryToTripRequest, itinerary.ConvertItineraryToTripResponse](
+			httpClient,
+			baseURL+ItineraryServiceConvertItineraryToTripProcedure,
+			connect.WithSchema(itineraryServiceConvertItineraryToTripMethodDescriptor),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // itineraryServiceClient implements ItineraryServiceClient.
 type itineraryServiceClient struct {
-	createList         *connect.Client[itinerary.CreateListRequest, common.Response]
-	updateList         *connect.Client[itinerary.UpdateListRequest, common.Response]
-	getList            *connect.Client[itinerary.GetListRequest, itinerary.GetListResponse]
-	getUserLists       *connect.Client[itinerary.GetUserListsRequest, itinerary.GetUserListsResponse]
-	addListItem        *connect.Client[itinerary.AddListItemRequest, common.Response]
-	updateListItem     *connect.Client[itinerary.UpdateListItemRequest, common.Response]
-	getUserItineraries *connect.Client[itinerary.GetUserItinerariesRequest, itinerary.GetUserItinerariesResponse]
-	getItinerary       *connect.Client[itinerary.GetItineraryRequest, itinerary.GetItineraryResponse]
-	updateItinerary    *connect.Client[itinerary.UpdateItineraryRequest, common.Response]
-	bookmarkItinerary  *connect.Client[itinerary.BookmarkRequest, common.Response]
-	deleteBookmark     *connect.Client[itinerary.DeleteBookmarkRequest, common.Response]
+	createList             *connect.Client[itinerary.CreateListRequest, common.Response]
+	updateList             *connect.Client[itinerary.UpdateListRequest, common.Response]
+	getList                *connect.Client[itinerary.GetListRequest, itinerary.GetListResponse]
+	getUserLists           *connect.Client[itinerary.GetUserListsRequest, itinerary.GetUserListsResponse]
+	addListItem            *connect.Client[itinerary.AddListItemRequest, common.Response]
+	updateListItem         *connect.Client[itinerary.UpdateListItemRequest, common.Response]
+	getUserItineraries     *connect.Client[itinerary.GetUserItinerariesRequest, itinerary.GetUserItinerariesResponse]
+	getItinerary           *connect.Client[itinerary.GetItineraryRequest, itinerary.GetItineraryResponse]
+	updateItinerary        *connect.Client[itinerary.UpdateItineraryRequest, common.Response]
+	bookmarkItinerary      *connect.Client[itinerary.BookmarkRequest, common.Response]
+	deleteBookmark         *connect.Client[itinerary.DeleteBookmarkRequest, common.Response]
+	convertItineraryToTrip *connect.Client[itinerary.ConvertItineraryToTripRequest, itinerary.ConvertItineraryToTripResponse]
 }
 
 // CreateList calls loci.itinerary.ItineraryService.CreateList.
@@ -274,6 +288,11 @@ func (c *itineraryServiceClient) DeleteBookmark(ctx context.Context, req *connec
 	return c.deleteBookmark.CallUnary(ctx, req)
 }
 
+// ConvertItineraryToTrip calls loci.itinerary.ItineraryService.ConvertItineraryToTrip.
+func (c *itineraryServiceClient) ConvertItineraryToTrip(ctx context.Context, req *connect.Request[itinerary.ConvertItineraryToTripRequest]) (*connect.Response[itinerary.ConvertItineraryToTripResponse], error) {
+	return c.convertItineraryToTrip.CallUnary(ctx, req)
+}
+
 // ItineraryServiceHandler is an implementation of the loci.itinerary.ItineraryService service.
 type ItineraryServiceHandler interface {
 	CreateList(context.Context, *connect.Request[itinerary.CreateListRequest]) (*connect.Response[common.Response], error)
@@ -302,6 +321,9 @@ type ItineraryServiceHandler interface {
 	//
 	// Deprecated: do not use.
 	DeleteBookmark(context.Context, *connect.Request[itinerary.DeleteBookmarkRequest]) (*connect.Response[common.Response], error)
+	// Turns one of the caller's older saves into a kept trip, so its stops can be
+	// ticked. Safe to repeat: a save that already has a trip answers with it.
+	ConvertItineraryToTrip(context.Context, *connect.Request[itinerary.ConvertItineraryToTripRequest]) (*connect.Response[itinerary.ConvertItineraryToTripResponse], error)
 }
 
 // NewItineraryServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -376,6 +398,12 @@ func NewItineraryServiceHandler(svc ItineraryServiceHandler, opts ...connect.Han
 		connect.WithSchema(itineraryServiceDeleteBookmarkMethodDescriptor),
 		connect.WithHandlerOptions(opts...),
 	)
+	itineraryServiceConvertItineraryToTripHandler := connect.NewUnaryHandler(
+		ItineraryServiceConvertItineraryToTripProcedure,
+		svc.ConvertItineraryToTrip,
+		connect.WithSchema(itineraryServiceConvertItineraryToTripMethodDescriptor),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/loci.itinerary.ItineraryService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ItineraryServiceCreateListProcedure:
@@ -400,6 +428,8 @@ func NewItineraryServiceHandler(svc ItineraryServiceHandler, opts ...connect.Han
 			itineraryServiceBookmarkItineraryHandler.ServeHTTP(w, r)
 		case ItineraryServiceDeleteBookmarkProcedure:
 			itineraryServiceDeleteBookmarkHandler.ServeHTTP(w, r)
+		case ItineraryServiceConvertItineraryToTripProcedure:
+			itineraryServiceConvertItineraryToTripHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -451,4 +481,8 @@ func (UnimplementedItineraryServiceHandler) BookmarkItinerary(context.Context, *
 
 func (UnimplementedItineraryServiceHandler) DeleteBookmark(context.Context, *connect.Request[itinerary.DeleteBookmarkRequest]) (*connect.Response[common.Response], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.itinerary.ItineraryService.DeleteBookmark is not implemented"))
+}
+
+func (UnimplementedItineraryServiceHandler) ConvertItineraryToTrip(context.Context, *connect.Request[itinerary.ConvertItineraryToTripRequest]) (*connect.Response[itinerary.ConvertItineraryToTripResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("loci.itinerary.ItineraryService.ConvertItineraryToTrip is not implemented"))
 }

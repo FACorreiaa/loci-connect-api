@@ -81,6 +81,66 @@ func (ContentType) EnumDescriptor() ([]byte, []int) {
 	return file_loci_itinerary_itinerary_proto_rawDescGZIP(), []int{0}
 }
 
+// ItineraryConversion is what became of an older save.
+type ItineraryConversion int32
+
+const (
+	ItineraryConversion_ITINERARY_CONVERSION_UNSPECIFIED ItineraryConversion = 0
+	// A trip was built from the chat the save came from.
+	ItineraryConversion_ITINERARY_CONVERSION_CONVERTED ItineraryConversion = 1
+	// The save already had a trip.
+	ItineraryConversion_ITINERARY_CONVERSION_EXISTING ItineraryConversion = 2
+	// The chat is gone or holds no stops, so the save stays read only.
+	ItineraryConversion_ITINERARY_CONVERSION_SOURCE_GONE ItineraryConversion = 3
+	// The caller deleted this save's trip. It is not built again.
+	ItineraryConversion_ITINERARY_CONVERSION_TRIP_DELETED ItineraryConversion = 4
+)
+
+// Enum value maps for ItineraryConversion.
+var (
+	ItineraryConversion_name = map[int32]string{
+		0: "ITINERARY_CONVERSION_UNSPECIFIED",
+		1: "ITINERARY_CONVERSION_CONVERTED",
+		2: "ITINERARY_CONVERSION_EXISTING",
+		3: "ITINERARY_CONVERSION_SOURCE_GONE",
+		4: "ITINERARY_CONVERSION_TRIP_DELETED",
+	}
+	ItineraryConversion_value = map[string]int32{
+		"ITINERARY_CONVERSION_UNSPECIFIED":  0,
+		"ITINERARY_CONVERSION_CONVERTED":    1,
+		"ITINERARY_CONVERSION_EXISTING":     2,
+		"ITINERARY_CONVERSION_SOURCE_GONE":  3,
+		"ITINERARY_CONVERSION_TRIP_DELETED": 4,
+	}
+)
+
+func (x ItineraryConversion) Enum() *ItineraryConversion {
+	p := new(ItineraryConversion)
+	*p = x
+	return p
+}
+
+func (x ItineraryConversion) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ItineraryConversion) Descriptor() protoreflect.EnumDescriptor {
+	return file_loci_itinerary_itinerary_proto_enumTypes[1].Descriptor()
+}
+
+func (ItineraryConversion) Type() protoreflect.EnumType {
+	return &file_loci_itinerary_itinerary_proto_enumTypes[1]
+}
+
+func (x ItineraryConversion) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ItineraryConversion.Descriptor instead.
+func (ItineraryConversion) EnumDescriptor() ([]byte, []int) {
+	return file_loci_itinerary_itinerary_proto_rawDescGZIP(), []int{1}
+}
+
 // List represents a list or itinerary
 type List struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1693,6 +1753,105 @@ func (x *DeleteBookmarkRequest) GetItineraryId() string {
 	return ""
 }
 
+// ConvertItineraryToTripRequest names the older save to convert
+type ConvertItineraryToTripRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ItineraryId   string                 `protobuf:"bytes,1,opt,name=itinerary_id,json=itineraryId,proto3" json:"itinerary_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConvertItineraryToTripRequest) Reset() {
+	*x = ConvertItineraryToTripRequest{}
+	mi := &file_loci_itinerary_itinerary_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConvertItineraryToTripRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConvertItineraryToTripRequest) ProtoMessage() {}
+
+func (x *ConvertItineraryToTripRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_itinerary_itinerary_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConvertItineraryToTripRequest.ProtoReflect.Descriptor instead.
+func (*ConvertItineraryToTripRequest) Descriptor() ([]byte, []int) {
+	return file_loci_itinerary_itinerary_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ConvertItineraryToTripRequest) GetItineraryId() string {
+	if x != nil {
+		return x.ItineraryId
+	}
+	return ""
+}
+
+// ConvertItineraryToTripResponse carries the trip to open, when there is one
+type ConvertItineraryToTripResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Empty for SOURCE_GONE and TRIP_DELETED.
+	TripId        string              `protobuf:"bytes,1,opt,name=trip_id,json=tripId,proto3" json:"trip_id,omitempty"`
+	Outcome       ItineraryConversion `protobuf:"varint,2,opt,name=outcome,proto3,enum=loci.itinerary.ItineraryConversion" json:"outcome,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConvertItineraryToTripResponse) Reset() {
+	*x = ConvertItineraryToTripResponse{}
+	mi := &file_loci_itinerary_itinerary_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConvertItineraryToTripResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConvertItineraryToTripResponse) ProtoMessage() {}
+
+func (x *ConvertItineraryToTripResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_loci_itinerary_itinerary_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConvertItineraryToTripResponse.ProtoReflect.Descriptor instead.
+func (*ConvertItineraryToTripResponse) Descriptor() ([]byte, []int) {
+	return file_loci_itinerary_itinerary_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ConvertItineraryToTripResponse) GetTripId() string {
+	if x != nil {
+		return x.TripId
+	}
+	return ""
+}
+
+func (x *ConvertItineraryToTripResponse) GetOutcome() ItineraryConversion {
+	if x != nil {
+		return x.Outcome
+	}
+	return ItineraryConversion_ITINERARY_CONVERSION_UNSPECIFIED
+}
+
 var File_loci_itinerary_itinerary_proto protoreflect.FileDescriptor
 
 const file_loci_itinerary_itinerary_proto_rawDesc = "" +
@@ -1935,13 +2094,24 @@ const file_loci_itinerary_itinerary_proto_rawDesc = "" +
 	"\x14GetItineraryResponse\x12@\n" +
 	"\titinerary\x18\x01 \x01(\v2\".loci.itinerary.UserSavedItineraryR\titinerary\"E\n" +
 	"\x15DeleteBookmarkRequest\x12,\n" +
-	"\fitinerary_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\vitineraryId*\x92\x01\n" +
+	"\fitinerary_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18dR\vitineraryId\"L\n" +
+	"\x1dConvertItineraryToTripRequest\x12+\n" +
+	"\fitinerary_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\vitineraryId\"\x8b\x01\n" +
+	"\x1eConvertItineraryToTripResponse\x12 \n" +
+	"\atrip_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18dR\x06tripId\x12G\n" +
+	"\aoutcome\x18\x02 \x01(\x0e2#.loci.itinerary.ItineraryConversionB\b\xbaH\x05\x82\x01\x02\x10\x01R\aoutcome*\x92\x01\n" +
 	"\vContentType\x12\x1c\n" +
 	"\x18CONTENT_TYPE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10CONTENT_TYPE_POI\x10\x01\x12\x1b\n" +
 	"\x17CONTENT_TYPE_RESTAURANT\x10\x02\x12\x16\n" +
 	"\x12CONTENT_TYPE_HOTEL\x10\x03\x12\x1a\n" +
-	"\x16CONTENT_TYPE_ITINERARY\x10\x042\xb3\a\n" +
+	"\x16CONTENT_TYPE_ITINERARY\x10\x04*\xcf\x01\n" +
+	"\x13ItineraryConversion\x12$\n" +
+	" ITINERARY_CONVERSION_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eITINERARY_CONVERSION_CONVERTED\x10\x01\x12!\n" +
+	"\x1dITINERARY_CONVERSION_EXISTING\x10\x02\x12$\n" +
+	" ITINERARY_CONVERSION_SOURCE_GONE\x10\x03\x12%\n" +
+	"!ITINERARY_CONVERSION_TRIP_DELETED\x10\x042\xac\b\n" +
 	"\x10ItineraryService\x12F\n" +
 	"\n" +
 	"CreateList\x12!.loci.itinerary.CreateListRequest\x1a\x15.loci.common.Response\x12F\n" +
@@ -1955,7 +2125,8 @@ const file_loci_itinerary_itinerary_proto_rawDesc = "" +
 	"\fGetItinerary\x12#.loci.itinerary.GetItineraryRequest\x1a$.loci.itinerary.GetItineraryResponse\"\x03\x88\x02\x01\x12U\n" +
 	"\x0fUpdateItinerary\x12&.loci.itinerary.UpdateItineraryRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01\x12P\n" +
 	"\x11BookmarkItinerary\x12\x1f.loci.itinerary.BookmarkRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01\x12S\n" +
-	"\x0eDeleteBookmark\x12%.loci.itinerary.DeleteBookmarkRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01BMZKgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/itinerary;itineraryb\x06proto3"
+	"\x0eDeleteBookmark\x12%.loci.itinerary.DeleteBookmarkRequest\x1a\x15.loci.common.Response\"\x03\x88\x02\x01\x12w\n" +
+	"\x16ConvertItineraryToTrip\x12-.loci.itinerary.ConvertItineraryToTripRequest\x1a..loci.itinerary.ConvertItineraryToTripResponseBMZKgithub.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/itinerary;itineraryb\x06proto3"
 
 var (
 	file_loci_itinerary_itinerary_proto_rawDescOnce sync.Once
@@ -1969,93 +2140,99 @@ func file_loci_itinerary_itinerary_proto_rawDescGZIP() []byte {
 	return file_loci_itinerary_itinerary_proto_rawDescData
 }
 
-var file_loci_itinerary_itinerary_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_loci_itinerary_itinerary_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_loci_itinerary_itinerary_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_loci_itinerary_itinerary_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_loci_itinerary_itinerary_proto_goTypes = []any{
-	(ContentType)(0),                   // 0: loci.itinerary.ContentType
-	(*List)(nil),                       // 1: loci.itinerary.List
-	(*ListItem)(nil),                   // 2: loci.itinerary.ListItem
-	(*ListItemWithContent)(nil),        // 3: loci.itinerary.ListItemWithContent
-	(*ListWithDetailedItems)(nil),      // 4: loci.itinerary.ListWithDetailedItems
-	(*UserSavedItinerary)(nil),         // 5: loci.itinerary.UserSavedItinerary
-	(*CreateListRequest)(nil),          // 6: loci.itinerary.CreateListRequest
-	(*UpdateListRequest)(nil),          // 7: loci.itinerary.UpdateListRequest
-	(*AddListItemRequest)(nil),         // 8: loci.itinerary.AddListItemRequest
-	(*UpdateListItemRequest)(nil),      // 9: loci.itinerary.UpdateListItemRequest
-	(*UpdateItineraryRequest)(nil),     // 10: loci.itinerary.UpdateItineraryRequest
-	(*BookmarkRequest)(nil),            // 11: loci.itinerary.BookmarkRequest
-	(*GetListRequest)(nil),             // 12: loci.itinerary.GetListRequest
-	(*GetListResponse)(nil),            // 13: loci.itinerary.GetListResponse
-	(*GetUserListsRequest)(nil),        // 14: loci.itinerary.GetUserListsRequest
-	(*GetUserListsResponse)(nil),       // 15: loci.itinerary.GetUserListsResponse
-	(*GetUserItinerariesRequest)(nil),  // 16: loci.itinerary.GetUserItinerariesRequest
-	(*GetUserItinerariesResponse)(nil), // 17: loci.itinerary.GetUserItinerariesResponse
-	(*GetItineraryRequest)(nil),        // 18: loci.itinerary.GetItineraryRequest
-	(*GetItineraryResponse)(nil),       // 19: loci.itinerary.GetItineraryResponse
-	(*DeleteBookmarkRequest)(nil),      // 20: loci.itinerary.DeleteBookmarkRequest
-	(*timestamppb.Timestamp)(nil),      // 21: google.protobuf.Timestamp
-	(*poi.POIDetailedInfo)(nil),        // 22: loci.poi.POIDetailedInfo
-	(*poi.RestaurantDetailedInfo)(nil), // 23: loci.poi.RestaurantDetailedInfo
-	(*poi.HotelDetailedInfo)(nil),      // 24: loci.poi.HotelDetailedInfo
-	(*common.PaginationRequest)(nil),   // 25: loci.common.PaginationRequest
-	(*common.PaginationMetadata)(nil),  // 26: loci.common.PaginationMetadata
-	(*common.Response)(nil),            // 27: loci.common.Response
+	(ContentType)(0),                       // 0: loci.itinerary.ContentType
+	(ItineraryConversion)(0),               // 1: loci.itinerary.ItineraryConversion
+	(*List)(nil),                           // 2: loci.itinerary.List
+	(*ListItem)(nil),                       // 3: loci.itinerary.ListItem
+	(*ListItemWithContent)(nil),            // 4: loci.itinerary.ListItemWithContent
+	(*ListWithDetailedItems)(nil),          // 5: loci.itinerary.ListWithDetailedItems
+	(*UserSavedItinerary)(nil),             // 6: loci.itinerary.UserSavedItinerary
+	(*CreateListRequest)(nil),              // 7: loci.itinerary.CreateListRequest
+	(*UpdateListRequest)(nil),              // 8: loci.itinerary.UpdateListRequest
+	(*AddListItemRequest)(nil),             // 9: loci.itinerary.AddListItemRequest
+	(*UpdateListItemRequest)(nil),          // 10: loci.itinerary.UpdateListItemRequest
+	(*UpdateItineraryRequest)(nil),         // 11: loci.itinerary.UpdateItineraryRequest
+	(*BookmarkRequest)(nil),                // 12: loci.itinerary.BookmarkRequest
+	(*GetListRequest)(nil),                 // 13: loci.itinerary.GetListRequest
+	(*GetListResponse)(nil),                // 14: loci.itinerary.GetListResponse
+	(*GetUserListsRequest)(nil),            // 15: loci.itinerary.GetUserListsRequest
+	(*GetUserListsResponse)(nil),           // 16: loci.itinerary.GetUserListsResponse
+	(*GetUserItinerariesRequest)(nil),      // 17: loci.itinerary.GetUserItinerariesRequest
+	(*GetUserItinerariesResponse)(nil),     // 18: loci.itinerary.GetUserItinerariesResponse
+	(*GetItineraryRequest)(nil),            // 19: loci.itinerary.GetItineraryRequest
+	(*GetItineraryResponse)(nil),           // 20: loci.itinerary.GetItineraryResponse
+	(*DeleteBookmarkRequest)(nil),          // 21: loci.itinerary.DeleteBookmarkRequest
+	(*ConvertItineraryToTripRequest)(nil),  // 22: loci.itinerary.ConvertItineraryToTripRequest
+	(*ConvertItineraryToTripResponse)(nil), // 23: loci.itinerary.ConvertItineraryToTripResponse
+	(*timestamppb.Timestamp)(nil),          // 24: google.protobuf.Timestamp
+	(*poi.POIDetailedInfo)(nil),            // 25: loci.poi.POIDetailedInfo
+	(*poi.RestaurantDetailedInfo)(nil),     // 26: loci.poi.RestaurantDetailedInfo
+	(*poi.HotelDetailedInfo)(nil),          // 27: loci.poi.HotelDetailedInfo
+	(*common.PaginationRequest)(nil),       // 28: loci.common.PaginationRequest
+	(*common.PaginationMetadata)(nil),      // 29: loci.common.PaginationMetadata
+	(*common.Response)(nil),                // 30: loci.common.Response
 }
 var file_loci_itinerary_itinerary_proto_depIdxs = []int32{
-	21, // 0: loci.itinerary.List.created_at:type_name -> google.protobuf.Timestamp
-	21, // 1: loci.itinerary.List.updated_at:type_name -> google.protobuf.Timestamp
+	24, // 0: loci.itinerary.List.created_at:type_name -> google.protobuf.Timestamp
+	24, // 1: loci.itinerary.List.updated_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: loci.itinerary.ListItem.content_type:type_name -> loci.itinerary.ContentType
-	21, // 3: loci.itinerary.ListItem.time_slot:type_name -> google.protobuf.Timestamp
-	21, // 4: loci.itinerary.ListItem.created_at:type_name -> google.protobuf.Timestamp
-	21, // 5: loci.itinerary.ListItem.updated_at:type_name -> google.protobuf.Timestamp
-	2,  // 6: loci.itinerary.ListItemWithContent.list_item:type_name -> loci.itinerary.ListItem
-	22, // 7: loci.itinerary.ListItemWithContent.poi:type_name -> loci.poi.POIDetailedInfo
-	23, // 8: loci.itinerary.ListItemWithContent.restaurant:type_name -> loci.poi.RestaurantDetailedInfo
-	24, // 9: loci.itinerary.ListItemWithContent.hotel:type_name -> loci.poi.HotelDetailedInfo
-	5,  // 10: loci.itinerary.ListItemWithContent.itinerary:type_name -> loci.itinerary.UserSavedItinerary
-	1,  // 11: loci.itinerary.ListWithDetailedItems.list:type_name -> loci.itinerary.List
-	3,  // 12: loci.itinerary.ListWithDetailedItems.items:type_name -> loci.itinerary.ListItemWithContent
-	21, // 13: loci.itinerary.UserSavedItinerary.created_at:type_name -> google.protobuf.Timestamp
-	21, // 14: loci.itinerary.UserSavedItinerary.updated_at:type_name -> google.protobuf.Timestamp
+	24, // 3: loci.itinerary.ListItem.time_slot:type_name -> google.protobuf.Timestamp
+	24, // 4: loci.itinerary.ListItem.created_at:type_name -> google.protobuf.Timestamp
+	24, // 5: loci.itinerary.ListItem.updated_at:type_name -> google.protobuf.Timestamp
+	3,  // 6: loci.itinerary.ListItemWithContent.list_item:type_name -> loci.itinerary.ListItem
+	25, // 7: loci.itinerary.ListItemWithContent.poi:type_name -> loci.poi.POIDetailedInfo
+	26, // 8: loci.itinerary.ListItemWithContent.restaurant:type_name -> loci.poi.RestaurantDetailedInfo
+	27, // 9: loci.itinerary.ListItemWithContent.hotel:type_name -> loci.poi.HotelDetailedInfo
+	6,  // 10: loci.itinerary.ListItemWithContent.itinerary:type_name -> loci.itinerary.UserSavedItinerary
+	2,  // 11: loci.itinerary.ListWithDetailedItems.list:type_name -> loci.itinerary.List
+	4,  // 12: loci.itinerary.ListWithDetailedItems.items:type_name -> loci.itinerary.ListItemWithContent
+	24, // 13: loci.itinerary.UserSavedItinerary.created_at:type_name -> google.protobuf.Timestamp
+	24, // 14: loci.itinerary.UserSavedItinerary.updated_at:type_name -> google.protobuf.Timestamp
 	0,  // 15: loci.itinerary.AddListItemRequest.content_type:type_name -> loci.itinerary.ContentType
-	21, // 16: loci.itinerary.AddListItemRequest.time_slot:type_name -> google.protobuf.Timestamp
+	24, // 16: loci.itinerary.AddListItemRequest.time_slot:type_name -> google.protobuf.Timestamp
 	0,  // 17: loci.itinerary.UpdateListItemRequest.content_type:type_name -> loci.itinerary.ContentType
-	21, // 18: loci.itinerary.UpdateListItemRequest.time_slot:type_name -> google.protobuf.Timestamp
-	4,  // 19: loci.itinerary.GetListResponse.list:type_name -> loci.itinerary.ListWithDetailedItems
-	25, // 20: loci.itinerary.GetUserListsRequest.pagination:type_name -> loci.common.PaginationRequest
-	1,  // 21: loci.itinerary.GetUserListsResponse.lists:type_name -> loci.itinerary.List
-	26, // 22: loci.itinerary.GetUserListsResponse.pagination:type_name -> loci.common.PaginationMetadata
-	25, // 23: loci.itinerary.GetUserItinerariesRequest.pagination:type_name -> loci.common.PaginationRequest
-	5,  // 24: loci.itinerary.GetUserItinerariesResponse.itineraries:type_name -> loci.itinerary.UserSavedItinerary
-	26, // 25: loci.itinerary.GetUserItinerariesResponse.pagination:type_name -> loci.common.PaginationMetadata
-	5,  // 26: loci.itinerary.GetItineraryResponse.itinerary:type_name -> loci.itinerary.UserSavedItinerary
-	6,  // 27: loci.itinerary.ItineraryService.CreateList:input_type -> loci.itinerary.CreateListRequest
-	7,  // 28: loci.itinerary.ItineraryService.UpdateList:input_type -> loci.itinerary.UpdateListRequest
-	12, // 29: loci.itinerary.ItineraryService.GetList:input_type -> loci.itinerary.GetListRequest
-	14, // 30: loci.itinerary.ItineraryService.GetUserLists:input_type -> loci.itinerary.GetUserListsRequest
-	8,  // 31: loci.itinerary.ItineraryService.AddListItem:input_type -> loci.itinerary.AddListItemRequest
-	9,  // 32: loci.itinerary.ItineraryService.UpdateListItem:input_type -> loci.itinerary.UpdateListItemRequest
-	16, // 33: loci.itinerary.ItineraryService.GetUserItineraries:input_type -> loci.itinerary.GetUserItinerariesRequest
-	18, // 34: loci.itinerary.ItineraryService.GetItinerary:input_type -> loci.itinerary.GetItineraryRequest
-	10, // 35: loci.itinerary.ItineraryService.UpdateItinerary:input_type -> loci.itinerary.UpdateItineraryRequest
-	11, // 36: loci.itinerary.ItineraryService.BookmarkItinerary:input_type -> loci.itinerary.BookmarkRequest
-	20, // 37: loci.itinerary.ItineraryService.DeleteBookmark:input_type -> loci.itinerary.DeleteBookmarkRequest
-	27, // 38: loci.itinerary.ItineraryService.CreateList:output_type -> loci.common.Response
-	27, // 39: loci.itinerary.ItineraryService.UpdateList:output_type -> loci.common.Response
-	13, // 40: loci.itinerary.ItineraryService.GetList:output_type -> loci.itinerary.GetListResponse
-	15, // 41: loci.itinerary.ItineraryService.GetUserLists:output_type -> loci.itinerary.GetUserListsResponse
-	27, // 42: loci.itinerary.ItineraryService.AddListItem:output_type -> loci.common.Response
-	27, // 43: loci.itinerary.ItineraryService.UpdateListItem:output_type -> loci.common.Response
-	17, // 44: loci.itinerary.ItineraryService.GetUserItineraries:output_type -> loci.itinerary.GetUserItinerariesResponse
-	19, // 45: loci.itinerary.ItineraryService.GetItinerary:output_type -> loci.itinerary.GetItineraryResponse
-	27, // 46: loci.itinerary.ItineraryService.UpdateItinerary:output_type -> loci.common.Response
-	27, // 47: loci.itinerary.ItineraryService.BookmarkItinerary:output_type -> loci.common.Response
-	27, // 48: loci.itinerary.ItineraryService.DeleteBookmark:output_type -> loci.common.Response
-	38, // [38:49] is the sub-list for method output_type
-	27, // [27:38] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	24, // 18: loci.itinerary.UpdateListItemRequest.time_slot:type_name -> google.protobuf.Timestamp
+	5,  // 19: loci.itinerary.GetListResponse.list:type_name -> loci.itinerary.ListWithDetailedItems
+	28, // 20: loci.itinerary.GetUserListsRequest.pagination:type_name -> loci.common.PaginationRequest
+	2,  // 21: loci.itinerary.GetUserListsResponse.lists:type_name -> loci.itinerary.List
+	29, // 22: loci.itinerary.GetUserListsResponse.pagination:type_name -> loci.common.PaginationMetadata
+	28, // 23: loci.itinerary.GetUserItinerariesRequest.pagination:type_name -> loci.common.PaginationRequest
+	6,  // 24: loci.itinerary.GetUserItinerariesResponse.itineraries:type_name -> loci.itinerary.UserSavedItinerary
+	29, // 25: loci.itinerary.GetUserItinerariesResponse.pagination:type_name -> loci.common.PaginationMetadata
+	6,  // 26: loci.itinerary.GetItineraryResponse.itinerary:type_name -> loci.itinerary.UserSavedItinerary
+	1,  // 27: loci.itinerary.ConvertItineraryToTripResponse.outcome:type_name -> loci.itinerary.ItineraryConversion
+	7,  // 28: loci.itinerary.ItineraryService.CreateList:input_type -> loci.itinerary.CreateListRequest
+	8,  // 29: loci.itinerary.ItineraryService.UpdateList:input_type -> loci.itinerary.UpdateListRequest
+	13, // 30: loci.itinerary.ItineraryService.GetList:input_type -> loci.itinerary.GetListRequest
+	15, // 31: loci.itinerary.ItineraryService.GetUserLists:input_type -> loci.itinerary.GetUserListsRequest
+	9,  // 32: loci.itinerary.ItineraryService.AddListItem:input_type -> loci.itinerary.AddListItemRequest
+	10, // 33: loci.itinerary.ItineraryService.UpdateListItem:input_type -> loci.itinerary.UpdateListItemRequest
+	17, // 34: loci.itinerary.ItineraryService.GetUserItineraries:input_type -> loci.itinerary.GetUserItinerariesRequest
+	19, // 35: loci.itinerary.ItineraryService.GetItinerary:input_type -> loci.itinerary.GetItineraryRequest
+	11, // 36: loci.itinerary.ItineraryService.UpdateItinerary:input_type -> loci.itinerary.UpdateItineraryRequest
+	12, // 37: loci.itinerary.ItineraryService.BookmarkItinerary:input_type -> loci.itinerary.BookmarkRequest
+	21, // 38: loci.itinerary.ItineraryService.DeleteBookmark:input_type -> loci.itinerary.DeleteBookmarkRequest
+	22, // 39: loci.itinerary.ItineraryService.ConvertItineraryToTrip:input_type -> loci.itinerary.ConvertItineraryToTripRequest
+	30, // 40: loci.itinerary.ItineraryService.CreateList:output_type -> loci.common.Response
+	30, // 41: loci.itinerary.ItineraryService.UpdateList:output_type -> loci.common.Response
+	14, // 42: loci.itinerary.ItineraryService.GetList:output_type -> loci.itinerary.GetListResponse
+	16, // 43: loci.itinerary.ItineraryService.GetUserLists:output_type -> loci.itinerary.GetUserListsResponse
+	30, // 44: loci.itinerary.ItineraryService.AddListItem:output_type -> loci.common.Response
+	30, // 45: loci.itinerary.ItineraryService.UpdateListItem:output_type -> loci.common.Response
+	18, // 46: loci.itinerary.ItineraryService.GetUserItineraries:output_type -> loci.itinerary.GetUserItinerariesResponse
+	20, // 47: loci.itinerary.ItineraryService.GetItinerary:output_type -> loci.itinerary.GetItineraryResponse
+	30, // 48: loci.itinerary.ItineraryService.UpdateItinerary:output_type -> loci.common.Response
+	30, // 49: loci.itinerary.ItineraryService.BookmarkItinerary:output_type -> loci.common.Response
+	30, // 50: loci.itinerary.ItineraryService.DeleteBookmark:output_type -> loci.common.Response
+	23, // 51: loci.itinerary.ItineraryService.ConvertItineraryToTrip:output_type -> loci.itinerary.ConvertItineraryToTripResponse
+	40, // [40:52] is the sub-list for method output_type
+	28, // [28:40] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_loci_itinerary_itinerary_proto_init() }
@@ -2081,8 +2258,8 @@ func file_loci_itinerary_itinerary_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_loci_itinerary_itinerary_proto_rawDesc), len(file_loci_itinerary_itinerary_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   20,
+			NumEnums:      2,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
