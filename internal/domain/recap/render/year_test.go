@@ -72,7 +72,7 @@ func yearRecap() *recapv1.Recap {
 			}}},
 			{Id: "percentile", Card: &recapv1.RecapCard_Percentile{Percentile: &recapv1.PercentileCard{
 				TopPercent: 5, Metric: recapv1.PercentileMetric_PERCENTILE_METRIC_PLACES, Value: 87,
-				Headline: "Top 5% of Loci travellers for places kept.",
+				Headline: "Top 5% of Lugarly travellers for places kept.",
 			}}},
 		},
 	}

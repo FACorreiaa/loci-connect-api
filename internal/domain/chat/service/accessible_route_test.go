@@ -234,7 +234,7 @@ func TestEnrichAccessibility(t *testing.T) {
 
 	cn := itinerary[0].AccessibilityNotes
 	if len(cn) != 2 || cn[0].Source != locitypes.AccessibilitySourceVerifiedCrowd ||
-		!strings.Contains(cn[0].Text, "confirmed by 3 Loci travellers") {
+		!strings.Contains(cn[0].Text, "confirmed by 3 Lugarly travellers") {
 		t.Fatalf("castle notes = %+v (verified first, AI estimate kept after, unknown token dropped)", cn)
 	}
 	if cn[1].Source != locitypes.AccessibilitySourceAIEstimate {

@@ -458,7 +458,7 @@ func (b *Builder) taste(f *TripFacts) *recapv1.RecapCard {
 	if fromPeriod {
 		card.Headline = fmt.Sprintf("You kept going back to %s.", lowerFirst(traits[0].Label))
 	} else {
-		card.Headline = "Your taste, as Loci sees it."
+		card.Headline = "Your taste, as Lugarly sees it."
 	}
 	return &recapv1.RecapCard{Id: CardTaste, Card: &recapv1.RecapCard_Taste{Taste: card}}
 }

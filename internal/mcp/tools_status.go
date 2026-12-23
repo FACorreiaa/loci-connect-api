@@ -54,7 +54,7 @@ func registerStatusTools(server *mcp.Server, deps Deps) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "status",
 		Description: "Report what this API key may do, the bounds every tool enforces, " +
-			"and how Loci's results are grounded. Call this first to avoid attempting " +
+			"and how Lugarly's results are grounded. Call this first to avoid attempting " +
 			"tools the key cannot use.",
 	}, guardTool(deps, "status", func(ctx context.Context, _ *mcp.CallToolRequest, _ statusInput) (*mcp.CallToolResult, statusOutput, error) {
 		granted := scopesFromContext(ctx)

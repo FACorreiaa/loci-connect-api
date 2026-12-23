@@ -431,7 +431,7 @@ func drawPercentile(c *canvas, r *recapv1.Recap, p *recapv1.PercentileCard) {
 	acc := accent(r)
 
 	c.setColor(colMuted)
-	c.label("Of every Loci traveller this year", false, 26, contentW, margin, 260, 0)
+	c.label("Of every Lugarly traveller this year", false, 26, contentW, margin, 260, 0)
 
 	ink := withAlpha(acc, 0.92)
 	c.layer(760, 760, 540, 900, 8, func(l *canvas) {

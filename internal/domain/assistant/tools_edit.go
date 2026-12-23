@@ -256,7 +256,7 @@ func editReply(res *tripaction.EditResult) string {
 		for i, u := range res.Unresolved {
 			quoted[i] = fmt.Sprintf("%q", u.Query)
 		}
-		fmt.Fprintf(&b, " Not found among Loci's places by exactly that name, so not added: %s.", strings.Join(quoted, ", "))
+		fmt.Fprintf(&b, " Not found among Lugarly's places by exactly that name, so not added: %s.", strings.Join(quoted, ", "))
 		fmt.Fprintf(&b, " Offer %s with propose_trip_change instead, one add_stop card a place.", strings.Join(quoted, ", "))
 	}
 	if res.AppliedVersion != res.PriorVersion {

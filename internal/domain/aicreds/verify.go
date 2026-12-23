@@ -192,7 +192,7 @@ func (s *Service) VerifyStored(ctx context.Context, userID uuid.UUID) (Verificat
 	entry, _ := providers.ByName(resolved.Provider)
 	if entry.VerifyPath == "" {
 		return Verification{
-			Detail: entry.Label + " has no endpoint Loci can check a key against; " +
+			Detail: entry.Label + " has no endpoint Lugarly can check a key against; " +
 				"the key will be tried on your first request.",
 		}, nil
 	}

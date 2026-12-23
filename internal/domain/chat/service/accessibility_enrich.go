@@ -155,7 +155,7 @@ func crowdNotes(facts []retrieval.VerifiedAccessFact, needs *locitypes.Accessibi
 		}
 		verified := f.VerifiedAt
 		out = append(out, locitypes.AccessibilityNote{
-			Text:       fmt.Sprintf("%s (confirmed by %d Loci travellers)", text, f.ContributorCount),
+			Text:       fmt.Sprintf("%s (confirmed by %d Lugarly travellers)", text, f.ContributorCount),
 			Severity:   severity,
 			Source:     locitypes.AccessibilitySourceVerifiedCrowd,
 			ObservedAt: &verified,

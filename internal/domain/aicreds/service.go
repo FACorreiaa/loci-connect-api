@@ -235,7 +235,7 @@ func (s *Service) Resolve(ctx context.Context, userID uuid.UUID) (Resolved, erro
 		// it was saved, but the rules can tighten between then and now.
 		parsed, err := providers.ParseGatewayURL(c.BaseURL)
 		if err != nil {
-			return Resolved{}, fmt.Errorf("aicreds: the stored gateway URL is no longer one Loci will dial: %w", err)
+			return Resolved{}, fmt.Errorf("aicreds: the stored gateway URL is no longer one Lugarly will dial: %w", err)
 		}
 		baseURL = parsed
 	}

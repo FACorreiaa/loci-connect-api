@@ -117,7 +117,7 @@ func (h *Handler) CreateLinkCode(ctx context.Context, req *connect.Request[messa
 	if err != nil {
 		if platform != PlatformTelegram {
 			// The only way IssueCode refuses on input.
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("that is not a platform Loci links"))
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("that is not a platform Lugarly links"))
 		}
 		h.logger.ErrorContext(ctx, "failed to issue a link code",
 			slog.String("user_id", userID.String()), slog.Any("error", err))

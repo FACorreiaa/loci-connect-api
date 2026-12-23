@@ -324,7 +324,7 @@ type findNearbyInput struct {
 func registerPOITools(server *mcp.Server, deps Deps) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "search_pois",
-		Description: "Search Loci's points-of-interest database near a location. A query runs keyword (full-text and typo-tolerant) and semantic retrieval as separate lanes and fuses them; each result reports which lane matched. Without a query it lists the nearest places.",
+		Description: "Search Lugarly's points-of-interest database near a location. A query runs keyword (full-text and typo-tolerant) and semantic retrieval as separate lanes and fuses them; each result reports which lane matched. Without a query it lists the nearest places.",
 	}, guardTool(deps, "search_pois", func(ctx context.Context, _ *mcp.CallToolRequest, in searchPOIsInput) (*mcp.CallToolResult, poiListOutput, error) {
 		radius := in.RadiusKm
 		if radius <= 0 {
@@ -375,7 +375,7 @@ func registerPOITools(server *mcp.Server, deps Deps) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_poi_details",
-		Description: "Fetch full details for a single point of interest by its Loci id.",
+		Description: "Fetch full details for a single point of interest by its Lugarly id.",
 	}, guardTool(deps, "get_poi_details", func(ctx context.Context, _ *mcp.CallToolRequest, in getPOIDetailsInput) (*mcp.CallToolResult, POIDetail, error) {
 		id, err := uuid.Parse(in.ID)
 		if err != nil {
@@ -393,7 +393,7 @@ func registerPOITools(server *mcp.Server, deps Deps) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_nearby",
-		Description: "Find restaurants, hotels, activities, or attractions near a location. Results come from Loci's database and are AI-enriched on first request for an area.",
+		Description: "Find restaurants, hotels, activities, or attractions near a location. Results come from Lugarly's database and are AI-enriched on first request for an area.",
 	}, guardTool(deps, "find_nearby", func(ctx context.Context, _ *mcp.CallToolRequest, in findNearbyInput) (*mcp.CallToolResult, poiListOutput, error) {
 		userID, err := callerUserID(ctx)
 		if err != nil {

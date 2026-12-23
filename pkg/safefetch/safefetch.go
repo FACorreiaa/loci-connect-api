@@ -36,7 +36,7 @@ const (
 	defaultMaxBytes = 2 << 20
 	defaultTimeout  = 8 * time.Second
 	maxRedirects    = 5
-	userAgent       = "Mozilla/5.0 (compatible; LociBot/1.0; +https://lociai.fyi)"
+	userAgent       = "Mozilla/5.0 (compatible; LugarlyBot/1.0; +https://lugarly.com)"
 )
 
 // Options tune a Fetcher; zero values take the defaults (2 MB, 8 s).

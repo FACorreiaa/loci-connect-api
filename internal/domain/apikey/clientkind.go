@@ -75,7 +75,7 @@ func ParseClientKind(raw string) (ClientKind, error) {
 	}
 	kind := ClientKind(raw)
 	if !kind.Valid() {
-		return "", fmt.Errorf("%q is not a client kind Loci writes setup instructions for", raw)
+		return "", fmt.Errorf("%q is not a client kind Lugarly writes setup instructions for", raw)
 	}
 	return kind, nil
 }

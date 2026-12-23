@@ -527,11 +527,11 @@ type Badge struct {
 
 // Badges is every badge, in the order older apps show them.
 var Badges = []Badge{
-	{ID: "first-city", Title: "First city", Description: "Visit your first city with Loci."},
+	{ID: "first-city", Title: "First city", Description: "Visit your first city with Lugarly."},
 	{ID: "globetrotter", Title: "Globetrotter", Description: "Visit 10 cities."},
 	{ID: "trailblazer", Title: "Trailblazer", Description: "Visit 50 places on the spot."},
-	{ID: "streak-7", Title: "Week streak", Description: "Open Loci 7 days in a row."},
-	{ID: "streak-30", Title: "Month streak", Description: "Open Loci 30 days in a row."},
+	{ID: "streak-7", Title: "Week streak", Description: "Open Lugarly 7 days in a row."},
+	{ID: "streak-30", Title: "Month streak", Description: "Open Lugarly 30 days in a row."},
 	{ID: "trip-finisher", Title: "Trip finisher", Description: "Walk every day of a trip."},
 	{ID: "local-scout", Title: "Local scout", Description: "Have 10 field reports confirmed."},
 }

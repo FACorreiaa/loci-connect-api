@@ -94,7 +94,7 @@ func drawTripOG(c *canvas, t TripCard) {
 	c.dc.Fill()
 	c.use(fMonoBold, 26)
 	c.setColor(colPaper)
-	c.text("LOCI", m+32, 83, 0, 4)
+	c.text("LUGARLY", m+32, 83, 0, 4)
 
 	y := 172.0
 	if facts := tripFacts(t); facts != "" {
@@ -134,7 +134,7 @@ func drawTripOG(c *canvas, t TripCard) {
 
 	c.setColor(withAlpha(colPaper, 0.6))
 	c.use(fMono, 22)
-	c.text("LOCIAI.FYI", m, OGH-24, 0, 4)
+	c.text("LUGARLY.COM", m, OGH-24, 0, 4)
 
 	if xy != nil {
 		c.dc.DrawRoundedRectangle(bx, by, bw, bh, 22)

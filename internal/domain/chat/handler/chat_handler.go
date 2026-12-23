@@ -1094,7 +1094,7 @@ var infrastructureErrorMarkers = []string{
 	"tls:", "x509", "eof", "broken pipe", "does not exist", "relation ",
 }
 
-const infrastructureUserMessage = "Loci is restarting a service. Try again in a minute."
+const infrastructureUserMessage = "Lugarly is restarting a service. Try again in a minute."
 
 // providerErrorMarkers fingerprint an error from the model chain rather than
 // from us: a provider's own prose, a model slug, or genai.APIError's

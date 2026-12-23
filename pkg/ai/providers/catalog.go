@@ -88,7 +88,7 @@ var Catalog = []BYOProvider{
 		Name: "openai", Label: "OpenAI",
 		BaseURL: "https://api.openai.com/v1", DefaultModel: "gpt-4.1",
 		KeyHint: "sk-…", VerifyPath: "/models",
-		Note: "Needs no new code: Loci's OpenRouter client already speaks OpenAI's dialect.",
+		Note: "Needs no new code: Lugarly's OpenRouter client already speaks OpenAI's dialect.",
 	},
 	{
 		Name: "xai", Label: "xAI (Grok)",

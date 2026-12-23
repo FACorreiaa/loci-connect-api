@@ -325,7 +325,7 @@ func TestTickQueuesBuildsAndPushesYear(t *testing.T) {
 	require.Len(t, n.sent, 1)
 	assert.Equal(t, f.UserID, n.sent[0].to)
 	assert.Equal(t, 2026, n.sent[0].year)
-	assert.Equal(t, "Your 2026 in Loci is ready", n.sent[0].title)
+	assert.Equal(t, "Your 2026 in Lugarly is ready", n.sent[0].title)
 	assert.Equal(t, "3 cities · 3 trips · 61 places. Tap to look back on the year.", n.sent[0].body)
 
 	res, err = svc.Tick(ctx)
@@ -357,7 +357,7 @@ func TestTickYearEarlyOnlyForAllowlist(t *testing.T) {
 func TestPushTextYear(t *testing.T) {
 	rec := &recapv1.Recap{Kind: recapv1.RecapKind_RECAP_KIND_YEAR, Year: 2026, Title: "Your 2026"}
 	title, body := PushText(rec)
-	assert.Equal(t, "Your 2026 in Loci is ready", title)
+	assert.Equal(t, "Your 2026 in Lugarly is ready", title)
 	assert.Equal(t, "Tap to look back on the year.", body)
 }
 

@@ -17,7 +17,7 @@ import (
 var ErrSealingUnavailable = errors.New("integrations: connecting a server is unavailable because no encryption key is configured")
 
 // ErrUnknownProvider means the integration is not one Loci knows how to use.
-var ErrUnknownProvider = errors.New("integrations: not an integration Loci supports")
+var ErrUnknownProvider = errors.New("integrations: not an integration Lugarly supports")
 
 // InputError is a validation failure the user can fix: the message names what
 // to change and never contains the token.

@@ -11,7 +11,7 @@ func TestBuildSocialPayload(t *testing.T) {
 	ana := &socialv1.PublicUser{Username: "ana", DisplayName: "Ana Sousa"}
 
 	followed := BuildSocialPayload(socialFollowed, ana)
-	if followed.URL != WebOrigin+"/u/ana" || followed.Body != "Ana Sousa started following you on Loci." {
+	if followed.URL != WebOrigin+"/u/ana" || followed.Body != "Ana Sousa started following you on Lugarly." {
 		t.Errorf("new follower payload = %+v", followed)
 	}
 	if followed.Category != SocialCategory || followed.ThreadID != "friends" {
@@ -19,12 +19,12 @@ func TestBuildSocialPayload(t *testing.T) {
 	}
 
 	back := BuildSocialPayload(socialFollowedBack, ana)
-	if back.URL != WebOrigin+"/u/ana" || back.Title != "New friend on Loci" {
+	if back.URL != WebOrigin+"/u/ana" || back.Title != "New friend on Lugarly" {
 		t.Errorf("followed back payload = %+v", back)
 	}
 
 	req := BuildSocialPayload(socialFollowRequest, ana)
-	if req.URL != WebOrigin+"/friends?tab=requests" || req.Body != "Ana Sousa asked to follow you on Loci." {
+	if req.URL != WebOrigin+"/friends?tab=requests" || req.Body != "Ana Sousa asked to follow you on Lugarly." {
 		t.Errorf("follow request payload = %+v", req)
 	}
 

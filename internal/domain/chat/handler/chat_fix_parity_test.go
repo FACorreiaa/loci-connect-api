@@ -354,7 +354,7 @@ func TestFixFlagsOffIsToday(t *testing.T) {
 		require.Equal(t, connect.CodeUnimplemented, connect.CodeOf(err), "%v", err)
 	})
 
-	t.Run("Ask Loci has no fix_day", func(t *testing.T) {
+	t.Run("Ask Lugarly has no fix_day", func(t *testing.T) {
 		names := p.askTools(t)
 		require.Contains(t, names, "edit_trip", "trip edits are on for this client")
 		require.NotContains(t, names, "fix_day")

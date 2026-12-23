@@ -72,7 +72,7 @@ func layout(heading, body string) string {
     <tr><td align="center">
       <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="max-width:560px;background-color:#FFFDFA;border-radius:16px;padding:32px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:%[2]s;line-height:1.6;">
         <tr><td>
-          <p style="margin:0 0 24px;font-size:20px;font-weight:700;letter-spacing:-0.01em;color:%[2]s;">Loci</p>
+          <p style="margin:0 0 24px;font-size:20px;font-weight:700;letter-spacing:-0.01em;color:%[2]s;">Lugarly</p>
           <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:%[2]s;">%[3]s</h1>
           %[4]s
         </td></tr>
@@ -110,7 +110,7 @@ func fallbackLink(href string) string {
 // for why nothing calls it. Kept whole so that turning verification on is a
 // matter of exposing the RPC and adding the route, not rewriting this.
 func (s *smtpEmailService) SendVerificationEmail(toEmail, toName, token string) error {
-	return s.sendEmail(toEmail, "Confirm your email - Loci",
+	return s.sendEmail(toEmail, "Confirm your email - Lugarly",
 		layout("Confirm your email", s.verifyBody(toName, token)))
 }
 
@@ -119,17 +119,17 @@ func (s *smtpEmailService) verifyBody(toName, token string) string {
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", s.frontendURL, token)
 	return fmt.Sprintf(
 		`<p style="margin:0 0 8px;">Hi %s,</p>`+
-			`<p style="margin:0;">Confirm this address to finish setting up your Loci account.</p>`+
+			`<p style="margin:0;">Confirm this address to finish setting up your Lugarly account.</p>`+
 			`%s%s`+
 			`<p style="margin:24px 0 0;font-size:13px;color:%s;">This link expires in 24 hours. `+
-			`If you didn't create a Loci account, you can ignore this.</p>`,
+			`If you didn't create a Lugarly account, you can ignore this.</p>`,
 		toName, button(link, "Confirm email"), fallbackLink(link), brandMuted,
 	)
 }
 
 // SendPasswordResetEmail sends a password reset link.
 func (s *smtpEmailService) SendPasswordResetEmail(toEmail, toName, token string) error {
-	return s.sendEmail(toEmail, "Reset your password - Loci",
+	return s.sendEmail(toEmail, "Reset your password - Lugarly",
 		layout("Reset your password", s.resetBody(toName, token)))
 }
 
@@ -153,7 +153,7 @@ func (s *smtpEmailService) resetBody(toName, token string) string {
 // cannot complete unless whoever asked for it can read mail at the new
 // address.
 func (s *smtpEmailService) SendEmailChangeConfirmation(toEmail, toName, token string) error {
-	return s.sendEmail(toEmail, "Confirm your new email address - Loci",
+	return s.sendEmail(toEmail, "Confirm your new email address - Lugarly",
 		layout("Confirm your new email address", s.emailChangeBody(toName, token)))
 }
 
@@ -161,7 +161,7 @@ func (s *smtpEmailService) emailChangeBody(toName, token string) string {
 	link := fmt.Sprintf("%s/auth/confirm-email-change?token=%s", s.frontendURL, token)
 	return fmt.Sprintf(
 		`<p style="margin:0 0 8px;">Hi %s,</p>`+
-			`<p style="margin:0;">Confirm this address to finish moving your Loci account to it. `+
+			`<p style="margin:0;">Confirm this address to finish moving your Lugarly account to it. `+
 			`Until you do, your account keeps its current email.</p>`+
 			`%s%s`+
 			`<p style="margin:24px 0 0;font-size:13px;color:%s;">This link expires in one hour. `+
@@ -173,7 +173,7 @@ func (s *smtpEmailService) emailChangeBody(toName, token string) string {
 
 // SendWelcomeEmail sends a welcome email after successful verification.
 func (s *smtpEmailService) SendWelcomeEmail(toEmail, toName string) error {
-	return s.sendEmail(toEmail, "Welcome to Loci", layout("Welcome to Loci", s.welcomeBody(toName)))
+	return s.sendEmail(toEmail, "Welcome to Lugarly", layout("Welcome to Lugarly", s.welcomeBody(toName)))
 }
 
 func (s *smtpEmailService) welcomeBody(toName string) string {
@@ -182,7 +182,7 @@ func (s *smtpEmailService) welcomeBody(toName string) string {
 	link := s.frontendURL + "/discover"
 	return fmt.Sprintf(
 		`<p style="margin:0 0 8px;">Hi %s,</p>`+
-			`<p style="margin:0;">Your account is ready. Tell Loci a city and a mood, and it plots a `+
+			`<p style="margin:0;">Your account is ready. Tell Lugarly a city and a mood, and it plots a `+
 			`route through real places — ordered, mapped, and yours to reshape.</p>`+
 			`%s`+
 			`<p style="margin:24px 0 0;font-size:13px;color:%s;">Search is free. Chat, saved trips and `+

@@ -191,7 +191,7 @@ func TestConnectValidatesBeforeStoring(t *testing.T) {
 				t.Fatal("the endpoint was accepted")
 			}
 			if len(repo.rows) != 0 {
-				t.Error("a row was written for an address Loci will not dial")
+				t.Error("a row was written for an address Lugarly will not dial")
 			}
 		})
 	}

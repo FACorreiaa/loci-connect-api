@@ -178,7 +178,7 @@ func (r *DailyRunner) cityAttachment(ctx context.Context, city SeasonalCity) (*A
 }
 
 func (r *DailyRunner) publishWithCity(ctx context.Context, now time.Time, selected SeasonalCity) error {
-	prompt := fmt.Sprintf(`Write today's Loci editorial travel post about %s, %s, which is especially appealing in %s for %s.
+	prompt := fmt.Sprintf(`Write today's Lugarly editorial travel post about %s, %s, which is especially appealing in %s for %s.
 Return JSON only with exactly two string fields: "title" (short and inviting) and "body" (80-140 words).
 Do not claim live prices, opening hours, or events unless they are timeless. Do not mention that you are an AI.`,
 		selected.Name, selected.Country, now.Month(), selected.Hook)

@@ -100,7 +100,7 @@ flags:
 
 	// 3. Optional write.
 	if *sendTo != "" {
-		if err := client.SendMessage(ctx, *sendTo, "Loci is connected. This is a test message from telegram-check."); err != nil {
+		if err := client.SendMessage(ctx, *sendTo, "Lugarly is connected. This is a test message from telegram-check."); err != nil {
 			return fmt.Errorf("sendMessage to %s failed: %w", *sendTo, err)
 		}
 		fmt.Printf("send ok         a test message was delivered to chat %s\n", *sendTo)
@@ -126,12 +126,12 @@ func reportDeliveryMode(cfg config.MessagingConfig, hook telegram.WebhookInfo) {
 		fmt.Printf("delivery ok     webhook mode, Telegram posts to %s\n", hook.URL)
 
 	case cfg.UsesWebhook() && !hook.Set():
-		fmt.Println("PROBLEM         TELEGRAM_WEBHOOK_SECRET is set, so Loci serves a webhook and does not poll,")
+		fmt.Println("PROBLEM         TELEGRAM_WEBHOOK_SECRET is set, so Lugarly serves a webhook and does not poll,")
 		fmt.Println("                but Telegram has no webhook registered. Nothing will ever arrive.")
 		fmt.Println("                Fix: call setWebhook (see docs/telegram-setup.md).")
 
 	case !cfg.UsesWebhook() && hook.Set():
-		fmt.Printf("PROBLEM         Telegram still has a webhook registered (%s), but Loci is in polling mode.\n", hook.URL)
+		fmt.Printf("PROBLEM         Telegram still has a webhook registered (%s), but Lugarly is in polling mode.\n", hook.URL)
 		fmt.Println("                Telegram refuses getUpdates while a webhook exists, so every poll fails.")
 		fmt.Println("                Fix: call deleteWebhook, or set TELEGRAM_WEBHOOK_SECRET to run in webhook mode.")
 

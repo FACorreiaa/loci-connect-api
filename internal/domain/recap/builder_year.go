@@ -456,7 +456,7 @@ func streak(dates []time.Time, year int) *recapv1.RecapCard {
 	if bestLen > 1 {
 		card.Headline = fmt.Sprintf("%d days in a row in %s, and %s in all.", bestLen, start.Month(), plural(len(days), "active day", "active days"))
 	} else {
-		card.Headline = fmt.Sprintf("%s out with Loci this year.", plural(len(days), "day", "days"))
+		card.Headline = fmt.Sprintf("%s out with Lugarly this year.", plural(len(days), "day", "days"))
 	}
 	return &recapv1.RecapCard{Id: CardStreak, Card: &recapv1.RecapCard_Streak{Streak: card}}
 }
@@ -535,7 +535,7 @@ func percentile(p *Percentile) *recapv1.RecapCard {
 		TopPercent: int32(top),
 		Metric:     recapv1.PercentileMetric_PERCENTILE_METRIC_PLACES,
 		Value:      int32(p.Places),
-		Headline:   fmt.Sprintf("Top %d%% of Loci travellers for places kept.", top),
+		Headline:   fmt.Sprintf("Top %d%% of Lugarly travellers for places kept.", top),
 	}}}
 }
 

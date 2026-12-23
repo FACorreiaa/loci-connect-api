@@ -185,7 +185,7 @@ var Catalogue = []Def{
 	{ID: "on-the-map", Title: "On the Map", Kind: KindMoment, Category: CatCommunity, Icon: "map-pin-plus", Counter: CountSubmissions, Blurb: "Have a place you added accepted."},
 	{ID: "hand-me-down", Title: "Hand-Me-Down", Kind: KindMoment, Category: CatSocial, Icon: "copy", Counter: CountCopied, Blurb: "Copy someone else's trip."},
 	{ID: "well-trodden", Title: "Well-Trodden", Kind: KindMoment, Category: CatSocial, Icon: "users", Counter: CountCopiedByOthers, Blurb: "Have someone copy your trip."},
-	{ID: "plus-one", Title: "Plus One", Kind: KindMoment, Category: CatSocial, Icon: "user-plus", Counter: CountInvited, Blurb: "Have someone join Loci from your invite."},
+	{ID: "plus-one", Title: "Plus One", Kind: KindMoment, Category: CatSocial, Icon: "user-plus", Counter: CountInvited, Blurb: "Have someone join Lugarly from your invite."},
 	{ID: "kindred", Title: "Kindred", Kind: KindMoment, Category: CatSocial, Icon: "handshake", Counter: CountFriends, Blurb: "Follow someone who follows you back."},
 	{ID: "unfinished-business", Title: "Unfinished Business", Kind: KindMoment, Category: CatWalk, Icon: "rotate-ccw", Counter: CountComebackTrips, Blurb: "Come back to a trip on a later visit and finish it.", TripProgress: true},
 

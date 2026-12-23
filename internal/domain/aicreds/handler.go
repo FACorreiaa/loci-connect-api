@@ -148,7 +148,7 @@ func (h *Handler) saveError(ctx context.Context, err error) error {
 		return disabled()
 	case errors.Is(err, ErrUnknownProvider):
 		return connect.NewError(connect.CodeInvalidArgument,
-			errors.New("that is not a provider Loci can use a key for"))
+			errors.New("that is not a provider Lugarly can use a key for"))
 	case errors.Is(err, ErrKeyRejected):
 		return connect.NewError(connect.CodeInvalidArgument,
 			errors.New("the provider rejected this key; check it and try again"))

@@ -358,7 +358,7 @@ func TestABaseURLIsIgnoredForProvidersThatDoNotTakeOne(t *testing.T) {
 func TestResolveReportsNoCredentialRatherThanFailing(t *testing.T) {
 	svc, _ := newService(t)
 	if _, err := svc.Resolve(context.Background(), uuid.New()); !errors.Is(err, ErrNotFound) {
-		t.Errorf("error = %v, want ErrNotFound; most accounts run on Loci's own key", err)
+		t.Errorf("error = %v, want ErrNotFound; most accounts run on Lugarly's own key", err)
 	}
 }
 

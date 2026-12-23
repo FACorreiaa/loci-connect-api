@@ -55,7 +55,7 @@ func drawIntro(c *canvas, r *recapv1.Recap, in *recapv1.IntroCard) {
 		inner := right - left
 		mid := ox + tw/2
 		l.setColor(colMuted)
-		l.label("Loci · Baggage", true, 24, inner/2, left, oy+210, 0)
+		l.label("Lugarly · Baggage", true, 24, inner/2, left, oy+210, 0)
 		if cc := strings.TrimSpace(in.GetCountryCode()); cc != "" {
 			l.label(cc, true, 24, inner/2, right, oy+210, 1)
 		}
@@ -535,8 +535,8 @@ func drawTaste(c *canvas, r *recapv1.Recap, t *recapv1.TasteCard) {
 			}
 		}
 		l.dc.Stroke()
-		l.use(fMonoBold, 18)
-		l.text("LOCI", fx+fw/2, fy+fh-12, 0.5, 2)
+		l.use(fMonoBold, 15)
+		l.text("LUGARLY", fx+fw/2, fy+fh-12, 0.5, 1)
 
 		// Postmark over the stamp's corner, with cancellation waves.
 		mx, my := sx-20, sy+sh+10
@@ -557,7 +557,7 @@ func drawTaste(c *canvas, r *recapv1.Recap, t *recapv1.TasteCard) {
 			}
 		}
 		l.dc.Stroke()
-		l.label("Loci", true, 20, 120, mx, my-12, 0.5)
+		l.label("Lugarly", true, 20, 120, mx, my-12, 0.5)
 		l.label(firstNonEmpty(r.GetPeriodLabel(), "Posted"), false, 16, 118, mx, my+22, 0.5)
 
 		l.setColor(colMuted)
@@ -806,7 +806,7 @@ func drawField(c *canvas, r *recapv1.Recap, f *recapv1.FieldCard) {
 		l.dc.SetLineWidth(3)
 		l.dc.DrawLine(cx-70, cy+120, cx+70, cy+120)
 		l.dc.Stroke()
-		l.label("Loci field", false, 20, 260, cx, cy+160, 0.5)
+		l.label("Lugarly field", false, 20, 260, cx, cy+160, 0.5)
 	})
 
 	stats := []struct {
@@ -893,7 +893,7 @@ func drawOutro(c *canvas, r *recapv1.Recap, o *recapv1.OutroCard) {
 	c.setColor(withAlpha(colPaper, 0.8))
 	c.wrapBlock(o.GetSummaryLine(), fSans, 46, 30, contentW, 4, margin, y+100, 0, 1.3)
 
-	const cta = "Plan your next trip at lociai.fyi"
+	const cta = "Plan your next trip at lugarly.com"
 	t := c.fitLine(cta, fSansBold, 40, 26, contentW-96, 0)
 	w := c.measure(t, 0) + 96
 	c.dc.DrawRoundedRectangle(StoryW/2-w/2, 1600, w, 108, 54)

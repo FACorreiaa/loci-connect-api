@@ -23,7 +23,7 @@ import (
 
 var (
 	// ErrBadURL is a link that is not a public http(s) page.
-	ErrBadURL = errors.New("not a link Loci can open")
+	ErrBadURL = errors.New("not a link Lugarly can open")
 	// ErrUnreadable is a page that could not be fetched or held no text.
 	ErrUnreadable = errors.New("couldn't read that link")
 	// ErrNoPlaces is a readable page that names no places.

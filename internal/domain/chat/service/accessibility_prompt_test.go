@@ -153,12 +153,12 @@ func TestBuildQuestionPromptCarriesNeeds(t *testing.T) {
 		`when a "Verified" line in the evidence says so`,
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("Ask Loci prompt missing %q\n---\n%s", want, got)
+			t.Errorf("Ask Lugarly prompt missing %q\n---\n%s", want, got)
 		}
 	}
 	// The prose answer must not be told to emit JSON notes.
 	if strings.Contains(got, `"accessibility_notes"`) {
-		t.Error("Ask Loci prompt asks for JSON accessibility notes; answers are prose")
+		t.Error("Ask Lugarly prompt asks for JSON accessibility notes; answers are prose")
 	}
 	// The needs block sits before the user's message, like the other context.
 	if strings.Index(got, "ACCESSIBILITY NEEDS") > strings.Index(got, "THE USER'S MESSAGE") {

@@ -200,7 +200,7 @@ func (s *Service) Status(ctx context.Context, userID uuid.UUID, platform string)
 // The code is returned once and only its hash is stored.
 func (s *Service) IssueCode(ctx context.Context, userID uuid.UUID, platform string) (string, time.Time, error) {
 	if platform != PlatformTelegram {
-		return "", time.Time{}, fmt.Errorf("messaging: %q is not a platform Loci links", platform)
+		return "", time.Time{}, fmt.Errorf("messaging: %q is not a platform Lugarly links", platform)
 	}
 
 	code, err := NewCode()
@@ -436,7 +436,7 @@ func (s *Service) spendQuota(ctx context.Context, link Link) (OutboundMessage, b
 	case errors.Is(err, subscription.ErrQuotaExceeded):
 		return OutboundMessage{
 			Text: "That is today's requests used up on your plan. They reset at midnight UTC — " +
-				"or open Loci under Settings › Plan to lift the limit.",
+				"or open Lugarly under Settings › Plan to lift the limit.",
 		}, false
 
 	default:
@@ -472,7 +472,7 @@ func (s *Service) handleUnlinked(ctx context.Context, in InboundMessage, text st
 		switch {
 		case errors.Is(err, ErrBadCode):
 			return OutboundMessage{
-				Text: "That code has expired or was already used. Create a new one in Loci under Settings › Connections.",
+				Text: "That code has expired or was already used. Create a new one in Lugarly under Settings › Connections.",
 			}, nil
 		case err != nil:
 			return OutboundMessage{}, err
@@ -482,7 +482,7 @@ func (s *Service) handleUnlinked(ctx context.Context, in InboundMessage, text st
 			slog.String("platform", in.Platform),
 			slog.String("user_id", link.UserID.String()))
 		return OutboundMessage{
-			Text: "Linked. Ask me for an itinerary — try \"three days in Lisbon\" — and it will carry on in the Loci app.",
+			Text: "Linked. Ask me for an itinerary — try \"three days in Lisbon\" — and it will carry on in the Lugarly app.",
 		}, nil
 	}
 
@@ -494,7 +494,7 @@ func (s *Service) handleUnlinked(ctx context.Context, in InboundMessage, text st
 }
 
 // linkInstructions is what an unlinked chat is told, wherever it is told it.
-const linkInstructions = "This chat is not linked to a Loci account yet. Open Loci, go to Settings › Connections, and send me the code it gives you."
+const linkInstructions = "This chat is not linked to a Lugarly account yet. Open Lugarly, go to Settings › Connections, and send me the code it gives you."
 
 // handleCommand runs a command from a linked chat.
 //
@@ -512,12 +512,12 @@ func (s *Service) handleCommand(ctx context.Context, in InboundMessage, link Lin
 		return OutboundMessage{Text: strings.Join([]string{
 			"Ask me for an itinerary in plain language — \"three days in Lisbon, we like food and old buildings\".",
 			"",
-			"What you ask here and what you ask in the Loci app are the same conversation.",
+			"What you ask here and what you ask in the Lugarly app are the same conversation.",
 			"",
 			"Right after I plan a trip, ask me to change it — dates, hotels by stars, more days, flights — and I'll offer buttons to confirm.",
 			"",
 			"/more — the next few places from your last answer.",
-			"/unlink — disconnect this chat from your Loci account.",
+			"/unlink — disconnect this chat from your Lugarly account.",
 		}, "\n")}, nil
 
 	case cmdMore:

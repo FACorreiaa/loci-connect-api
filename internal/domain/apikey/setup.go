@@ -15,7 +15,7 @@ import (
 const PlaceholderToken = "PASTE_YOUR_KEY_HERE__create_one_below"
 
 // TokenEnvVar is the environment variable the git-safe configurations read.
-const TokenEnvVar = "LOCI_MCP_TOKEN"
+const TokenEnvVar = "LUGARLY_MCP_TOKEN"
 
 // desktopHeaderEnvVar is the variable Claude Desktop's no-space form reads.
 //
@@ -23,7 +23,7 @@ const TokenEnvVar = "LOCI_MCP_TOKEN"
 // mcp-remote splices it into an argument that must contain no space. Named
 // differently from TokenEnvVar so the two cannot be confused: exporting a bare
 // token under this name would send "Authorization: loci_sk_…" and fail.
-const desktopHeaderEnvVar = "LOCI_MCP_AUTH"
+const desktopHeaderEnvVar = "LUGARLY_MCP_AUTH"
 
 // Setup is everything a user needs to point one agent at Loci: the config a
 // person edits, and the prompt a person hands to the agent instead.
@@ -115,7 +115,7 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 		// whole difficulty for someone who has not edited one before.
 		setup.ConfigLabel = "one command"
 		setup.ConfigLang = "bash"
-		setup.Config = fmt.Sprintf(`claude mcp add --transport http loci %s \
+		setup.Config = fmt.Sprintf(`claude mcp add --transport http lugarly %s \
   --header "Authorization: Bearer %s"`, w.endpoint, token)
 
 		setup.SafeLabel = ".mcp.json"
@@ -124,7 +124,7 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 			"the key in your environment — .mcp.json is committed more often than people expect."
 		setup.Safe = fmt.Sprintf(`{
   "mcpServers": {
-    "loci": {
+    "lugarly": {
       "type": "http",
       "url": %q,
       "headers": {
@@ -150,7 +150,7 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 		setup.ConfigLang = "json"
 		setup.Config = fmt.Sprintf(`{
   "mcpServers": {
-    "loci": {
+    "lugarly": {
       "command": "npx",
       "args": [
         "-y", "mcp-remote", %q,
@@ -175,7 +175,7 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 			"macOS ~/Library/Application Support/Claude/, Windows %APPDATA%\\Claude\\."
 		setup.Safe = fmt.Sprintf(`{
   "mcpServers": {
-    "loci": {
+    "lugarly": {
       "command": "npx",
       "args": [
         "-y", "mcp-remote", %q,
@@ -203,7 +203,7 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 		setup.ConfigLang = "json"
 		setup.Config = fmt.Sprintf(`{
   "mcpServers": {
-    "loci": {
+    "lugarly": {
       "url": %q,
       "headers": {
         "Authorization": "Bearer %s"
@@ -219,7 +219,7 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 			"key in your environment."
 		setup.Safe = fmt.Sprintf(`{
   "mcpServers": {
-    "loci": {
+    "lugarly": {
       "url": %q,
       "headers": {
         "Authorization": "Bearer ${env:%s}"
@@ -240,14 +240,14 @@ func (w *SetupWriter) Instructions(kind ClientKind, token string) Setup {
 		// There is no --header option for HTTP servers.
 		setup.ConfigLabel = "one command"
 		setup.ConfigLang = "bash"
-		setup.Config = fmt.Sprintf(`codex mcp add loci --url %s --bearer-token-env-var %s`,
+		setup.Config = fmt.Sprintf(`codex mcp add lugarly --url %s --bearer-token-env-var %s`,
 			w.endpoint, TokenEnvVar)
 
 		setup.SafeLabel = "~/.codex/config.toml"
 		setup.SafeLang = "toml"
 		setup.SafeNote = "That command writes this, which you can also write yourself. Codex reads " +
 			"the key from the environment, so the file never contains it."
-		setup.Safe = fmt.Sprintf(`[mcp_servers.loci]
+		setup.Safe = fmt.Sprintf(`[mcp_servers.lugarly]
 url = %q
 bearer_token_env_var = %q`, w.endpoint, TokenEnvVar)
 		setup.Export = "export " + TokenEnvVar + "=" + token
@@ -287,13 +287,13 @@ func (w *SetupWriter) prompt(token string) string {
 	// The transport block keeps its own lines, because the alignment there is
 	// the point.
 	lines := []string{
-		`Add an MCP server called "loci" to your own configuration, then confirm it works.`,
+		`Add an MCP server called "lugarly" to your own configuration, then confirm it works.`,
 		``,
 		`  Transport: streamable HTTP`,
 		`  URL:       ` + w.endpoint,
 		`  Header:    Authorization: Bearer ` + token,
 		``,
-		`Put the credential in a header, never in the URL — URLs end up in logs. Do not register Loci a second time under another name; duplicate tool names across MCP servers make tool selection unpredictable.`,
+		`Put the credential in a header, never in the URL — URLs end up in logs. Do not register Lugarly a second time under another name; duplicate tool names across MCP servers make tool selection unpredictable. Lugarly used to be called Loci: if you already have a server called "loci" at this address or at api.lociai.fyi, it is the same one, so update it instead of adding a second.`,
 	}
 
 	if len(w.readOnlyTools) > 0 {
@@ -321,7 +321,7 @@ func (w *SetupWriter) prompt(token string) string {
 const MuseSetupKind = "muse"
 
 // AppName is how the Muse message names the connector it asks for.
-const AppName = "Loci"
+const AppName = "Lugarly"
 
 // Muse renders the message for an agent that builds its own connector: Muse,
 // or any agent with a secure credential prompt.

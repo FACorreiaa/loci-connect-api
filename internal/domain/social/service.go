@@ -21,7 +21,7 @@ import (
 const InviteOrigin = "https://lociai.fyi"
 
 // ShareText is the message sent with an invite link, without the url.
-const ShareText = "I'm using Loci to plan places that fit. Join me:"
+const ShareText = "I'm using Lugarly to plan places that fit. Join me:"
 
 // maxInviteCodeLen bounds a code taken from a signup request, which carries
 // no validation so that a bad code never fails the signup.

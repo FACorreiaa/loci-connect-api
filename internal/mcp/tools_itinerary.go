@@ -109,7 +109,7 @@ func summarizeItinerary(it *locitypes.UserSavedItinerary) ItinerarySummary {
 func registerItineraryTools(server *mcp.Server, deps Deps) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_itineraries",
-		Description: "List the user's saved travel itineraries in Loci.",
+		Description: "List the user's saved travel itineraries in Lugarly.",
 	}, guardTool(deps, "list_itineraries", func(ctx context.Context, _ *mcp.CallToolRequest, in listItinerariesInput) (*mcp.CallToolResult, listItinerariesOutput, error) {
 		userID, err := callerUserID(ctx)
 		if err != nil {
