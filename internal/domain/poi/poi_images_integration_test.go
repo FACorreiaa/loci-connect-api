@@ -68,7 +68,35 @@ func TestPOIsDueForImageCheckNamesTheCity(t *testing.T) {
 
 	due, err := repo.POIsDueForImageCheck(context.Background(), cityID, 10)
 	require.NoError(t, err)
-	assert.Equal(t, []ImageCheck{{POIID: bare, Name: "Castelo de São Jorge", City: cityName}}, due)
+	want := ImageCheck{POIID: bare, Name: "Castelo de São Jorge", City: cityName, Latitude: 38.72, Longitude: -9.14}
+	assert.Equal(t, []ImageCheck{want}, due)
+
+	t.Run("and the wikidata item, once the map check has matched it", func(t *testing.T) {
+		_, err := testDB.Exec(context.Background(), `
+			INSERT INTO place_verifications (poi_id, status, wikidata_id, lat, lon, checked_at, expires_at)
+			VALUES ($1, 'matched', 'Q636780', 38.71, -9.13, NOW(), NOW())`, bare.String())
+		require.NoError(t, err)
+		due, err := repo.POIsDueForImageCheck(context.Background(), cityID, 10)
+		require.NoError(t, err)
+		want.WikidataID = "Q636780"
+		assert.Equal(t, []ImageCheck{want}, due)
+	})
+}
+
+// A photo that may show another place is on screen until its look-up works, so a
+// failed one must not wait behind every place that has no photo.
+func TestFailedCheckOfAStoredPhotoComesFirstTheNextNight(t *testing.T) {
+	ctx := context.Background()
+	repo := NewRepository(testDB, nil)
+	cityID, _ := imageCity(t)
+	insertRatedPOI(t, cityID, "Never Looked Up", "bar", 0, false)
+	castle := insertRatedPOI(t, cityID, "Castelo de São Jorge", "castle", 10, false)
+	insertCreditedImage(t, castle, "https://img.example/elmina.jpg", 0)
+	require.NoError(t, repo.RecordImageCheck(ctx, castle, ImageCheckFailed, nil))
+
+	assert.NotContains(t, dueIDs(t, repo, cityID, 10), castle, "not twice in one night")
+	ageImageCheck(t, castle, 24*time.Hour)
+	assert.Equal(t, []uuid.UUID{castle}, dueIDs(t, repo, cityID, 1))
 }
 
 // The job used to take the oldest places without a photo and remember nothing,

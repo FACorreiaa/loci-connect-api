@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -29,7 +28,6 @@ var ErrNoPhoto = errors.New("no usable city photo")
 var ErrPermanent = ErrNoPhoto
 
 const (
-	wikidataEndpoint  = "https://www.wikidata.org/w/api.php"
 	defaultUploadHost = "upload.wikimedia.org"
 	sourceMinInterval = 200 * time.Millisecond
 	// maxJSONBytes bounds every API reply, as poi's image fetcher does.
@@ -63,7 +61,7 @@ const maxRedirects = 3
 // Download only covers the first URL, and a redirect would otherwise leave it.
 func NewSource(client *http.Client) *Source {
 	s := &Source{
-		wikidata:   wikidataEndpoint,
+		wikidata:   commons.WikidataEndpoint,
 		commons:    commons.Endpoint,
 		uploadHost: defaultUploadHost,
 		limiter:    ratelimit.New(1, ratelimit.Per(sourceMinInterval), ratelimit.WithoutSlack),
@@ -125,7 +123,7 @@ func (s *Source) Find(ctx context.Context, geonamesID int64, knownQID string) (*
 	qid := strings.TrimSpace(knownQID)
 	// A stored id that is not a Wikidata item id is ignored, not trusted: the
 	// search below finds the real one.
-	if !qidPattern.MatchString(qid) {
+	if !commons.IsItemID(qid) {
 		var err error
 		if qid, err = s.searchItem(ctx, geonamesID); err != nil {
 			return nil, err
@@ -155,8 +153,6 @@ func (s *Source) Find(ctx context.Context, geonamesID int64, knownQID string) (*
 	return &Candidate{WikidataID: qid, File: file, ThumbURL: thumb, Credit: credit}, nil
 }
 
-var qidPattern = regexp.MustCompile(`^Q[1-9][0-9]*$`)
-
 func (s *Source) searchItem(ctx context.Context, geonamesID int64) (string, error) {
 	var out struct {
 		Query struct {
@@ -181,7 +177,7 @@ func (s *Source) searchItem(ctx context.Context, geonamesID int64) (string, erro
 	title := out.Query.Search[0].Title
 	// The title is third-party data that is stored and sent back as entity=,
 	// so anything but an item id (a "Property:P1" hit, say) is refused.
-	if !qidPattern.MatchString(title) {
+	if !commons.IsItemID(title) {
 		return "", fmt.Errorf("%w: search hit is not a wikidata item", ErrNoPhoto)
 	}
 	return title, nil
@@ -192,14 +188,7 @@ func (s *Source) searchItem(ctx context.Context, geonamesID int64) (string, erro
 func (s *Source) imageFile(ctx context.Context, qid string) (string, error) {
 	var out struct {
 		Claims struct {
-			P18 []struct {
-				Rank     string `json:"rank"`
-				Mainsnak struct {
-					Datavalue struct {
-						Value string `json:"value"`
-					} `json:"datavalue"`
-				} `json:"mainsnak"`
-			} `json:"P18"`
+			P18 []commons.TextClaim `json:"P18"`
 		} `json:"claims"`
 	}
 	err := s.getJSON(ctx, s.wikidata, url.Values{
@@ -211,25 +200,11 @@ func (s *Source) imageFile(ctx context.Context, qid string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	normal := ""
-	for _, c := range out.Claims.P18 {
-		v := c.Mainsnak.Datavalue.Value
-		if v == "" {
-			continue
-		}
-		switch c.Rank {
-		case "preferred":
-			return v, nil
-		case "normal":
-			if normal == "" {
-				normal = v
-			}
-		}
-	}
-	if normal == "" {
+	file := commons.PickText(out.Claims.P18)
+	if file == "" {
 		return "", fmt.Errorf("%w: no P18 image", ErrNoPhoto)
 	}
-	return normal, nil
+	return file, nil
 }
 
 func (s *Source) imageInfo(ctx context.Context, file string) (commons.ImageInfo, error) {

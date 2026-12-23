@@ -45,6 +45,13 @@ func commonsReply(t *testing.T, licence, artist, credit string) string {
 	return string(raw)
 }
 
+// place is one to look up, standing in Lisbon.
+func place(name, city string) ImageCheck {
+	return ImageCheck{POIID: uuid.New(), Name: name, City: city, Latitude: 38.7139, Longitude: -9.1335}
+}
+
+// fetcherAgainst answers every Commons request with body. Its Wikidata knows no
+// place, so what is tested is the Commons search.
 func fetcherAgainst(body string, status int) (*ImageFetcher, *httptest.Server, *[]*http.Request) {
 	var seen []*http.Request
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +59,13 @@ func fetcherAgainst(body string, status int) (*ImageFetcher, *httptest.Server, *
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
-	return NewImageFetcher(server.Client()).WithEndpoint(server.URL), server, &seen
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "wikidata.test" {
+			return reply(http.StatusOK, `{"search":[]}`), nil
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	return NewImageFetcher(client).WithEndpoints(server.URL, "http://wikidata.test"), server, &seen
 }
 
 func TestFetchForPOIReturnsTheImageWithItsCredit(t *testing.T) {
@@ -60,17 +73,18 @@ func TestFetchForPOIReturnsTheImageWithItsCredit(t *testing.T) {
 	fetcher, server, _ := fetcherAgainst(body, http.StatusOK)
 	defer server.Close()
 
-	id := uuid.New()
-	got, err := fetcher.FetchForPOI(context.Background(), id, "Cabo Girão", "Madeira", 1)
+	asked := place("Cabo Girão", "Madeira")
+	lookup, err := fetcher.FetchForPOI(context.Background(), asked, 1)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("expected one image, got %d", len(got))
+	got := lookup.Images
+	if len(got) != 1 || lookup.Via != ImageViaSearch {
+		t.Fatalf("expected one image from the search, got %+v", lookup)
 	}
 
 	img := got[0]
-	if img.POIID != id {
+	if img.POIID != asked.POIID {
 		t.Errorf("image is attached to the wrong place: %v", img.POIID)
 	}
 	if img.URL != "https://upload.wikimedia.org/cabo-girao.jpg" {
@@ -103,11 +117,11 @@ func TestFetchForPOISkipsAnImageItCannotCredit(t *testing.T) {
 			fetcher, server, _ := fetcherAgainst(commonsReply(t, tc.licence, tc.artist, tc.credit), http.StatusOK)
 			defer server.Close()
 
-			got, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Somewhere", "Madeira", 1)
+			got, err := fetcher.FetchForPOI(context.Background(), place("Somewhere", "Madeira"), 1)
 			if err != nil {
 				t.Fatalf("fetch: %v", err)
 			}
-			if len(got) != 0 {
+			if len(got.Images) != 0 {
 				t.Errorf("an uncreditable image was kept: %+v", got)
 			}
 		})
@@ -120,11 +134,11 @@ func TestFetchForPOIFallsBackToCredit(t *testing.T) {
 	fetcher, server, _ := fetcherAgainst(commonsReply(t, "CC BY 2.0", "", "Photo by Someone Else"), http.StatusOK)
 	defer server.Close()
 
-	got, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Somewhere", "Madeira", 1)
+	got, err := fetcher.FetchForPOI(context.Background(), place("Somewhere", "Madeira"), 1)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	if len(got) != 1 || got[0].Attribution != "Photo by Someone Else" {
+	if len(got.Images) != 1 || got.Images[0].Attribution != "Photo by Someone Else" {
 		t.Errorf("credit was not used as the attribution: %+v", got)
 	}
 }
@@ -135,7 +149,7 @@ func TestFetchForPOIIdentifiesItselfToWikimedia(t *testing.T) {
 	fetcher, server, seen := fetcherAgainst(commonsReply(t, "CC BY-SA 4.0", "Someone", ""), http.StatusOK)
 	defer server.Close()
 
-	if _, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Cabo Girão", "Madeira", 1); err != nil {
+	if _, err := fetcher.FetchForPOI(context.Background(), place("Cabo Girão", "Madeira"), 1); err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	if len(*seen) != 1 {
@@ -155,8 +169,8 @@ func TestFetchForPOIWithoutANameAsksNothing(t *testing.T) {
 	fetcher, server, seen := fetcherAgainst("{}", http.StatusOK)
 	defer server.Close()
 
-	got, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "   ", "Madeira", 1)
-	if err != nil || got != nil {
+	got, err := fetcher.FetchForPOI(context.Background(), place("   ", "Madeira"), 1)
+	if err != nil || got.Images != nil {
 		t.Errorf("expected nothing: %+v, %v", got, err)
 	}
 	if len(*seen) != 0 {
@@ -168,7 +182,7 @@ func TestFetchForPOISurfacesAnUnhappyCommons(t *testing.T) {
 	fetcher, server, _ := fetcherAgainst("upstream is unwell", http.StatusServiceUnavailable)
 	defer server.Close()
 
-	if _, err := fetcher.FetchForPOI(context.Background(), uuid.New(), "Cabo Girão", "Madeira", 1); err == nil {
+	if _, err := fetcher.FetchForPOI(context.Background(), place("Cabo Girão", "Madeira"), 1); err == nil {
 		t.Error("a 503 should be reported, not silently treated as no images")
 	}
 }
@@ -177,6 +191,10 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func reply(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
 // MediaWiki reports "too busy", rate limits and read-only mode with HTTP 200 and
 // an error member. Read as an empty result, that says the place has no picture.
 func TestFetchForPOISurfacesAnErrorSentWithStatusOK(t *testing.T) {
@@ -184,7 +202,7 @@ func TestFetchForPOISurfacesAnErrorSentWithStatusOK(t *testing.T) {
 	fetcher, server, _ := fetcherAgainst(body, http.StatusOK)
 	defer server.Close()
 
-	_, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Cabo Girão", "Madeira", 1)
+	_, err := fetcher.FetchForPOI(t.Context(), place("Cabo Girão", "Madeira"), 1)
 	if err == nil || !strings.Contains(err.Error(), "cirrussearch-too-busy-error") {
 		t.Fatalf("expected the API error to surface, got %v", err)
 	}
@@ -195,12 +213,12 @@ func TestFetchForPOIWithoutACityAsksNothing(t *testing.T) {
 	fetcher, server, seen := fetcherAgainst(commonsReply(t, "CC0", "Someone", ""), http.StatusOK)
 	defer server.Close()
 
-	got, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Castelo de São Jorge", "  ", 1)
+	got, err := fetcher.FetchForPOI(t.Context(), place("Castelo de São Jorge", "  "), 1)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	if len(got) != 0 || len(*seen) != 0 {
-		t.Fatalf("expected no search and no image, got %d requests and %d images", len(*seen), len(got))
+	if len(got.Images) != 0 || len(*seen) != 0 {
+		t.Fatalf("expected no search and no image, got %d requests and %d images", len(*seen), len(got.Images))
 	}
 }
 
@@ -208,7 +226,7 @@ func TestFetchForPOISearchesWithTheCity(t *testing.T) {
 	fetcher, server, seen := fetcherAgainst(commonsReply(t, "CC0", "Someone", ""), http.StatusOK)
 	defer server.Close()
 
-	if _, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Castelo de São Jorge", "Lisbon", 1); err != nil {
+	if _, err := fetcher.FetchForPOI(t.Context(), place("Castelo de São Jorge", "Lisbon"), 1); err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	if got := (*seen)[0].URL.Query().Get("gsrsearch"); got != "filetype:bitmap Castelo de São Jorge Lisbon" {
@@ -222,18 +240,18 @@ func TestFetchForPOIKeepsTheGapBetweenRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		began := time.Now()
 		var starts []time.Duration
-		replies := []time.Duration{0, 150 * time.Millisecond, time.Second, 0, 0}
+		replies := []time.Duration{0, 150 * time.Millisecond, time.Second, 0}
 		fetcher := NewImageFetcher(&http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
-			time.Sleep(replies[len(starts)])
-			starts = append(starts, time.Since(began)-replies[len(starts)])
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			starts = append(starts, time.Since(began))
+			time.Sleep(replies[len(starts)-1])
+			return reply(http.StatusOK, `{}`), nil
 		})})
-		for range replies {
-			if _, err := fetcher.FetchForPOI(t.Context(), uuid.New(), "Belém Tower", "Lisbon", 1); err != nil {
+		for range 2 { // each asks Wikidata, then Commons
+			if _, err := fetcher.FetchForPOI(t.Context(), place("Belém Tower", "Lisbon"), 1); err != nil {
 				t.Fatalf("FetchForPOI: %v", err)
 			}
 		}
-		want := []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 1400 * time.Millisecond, 1600 * time.Millisecond}
+		want := []time.Duration{0, 400 * time.Millisecond, 800 * time.Millisecond, 1800 * time.Millisecond}
 		if !slices.Equal(starts, want) {
 			t.Errorf("requests started at %v, want %v", starts, want)
 		}

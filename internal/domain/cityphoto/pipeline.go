@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FACorreiaa/loci-connect-api/pkg/commons"
 	"github.com/FACorreiaa/loci-connect-api/pkg/storage"
 )
 
@@ -185,7 +186,7 @@ func (p *Pipeline) makeReady(ctx context.Context, d Due) error {
 	if cand == nil {
 		return ErrNoPhoto
 	}
-	if !qidPattern.MatchString(cand.WikidataID) {
+	if !commons.IsItemID(cand.WikidataID) {
 		return fmt.Errorf("%w: not a wikidata item id", ErrNoPhoto)
 	}
 	if cand.WikidataID != d.WikidataID {
