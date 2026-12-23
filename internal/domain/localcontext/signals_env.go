@@ -41,20 +41,18 @@ func NewSignalsHTTPClient() *httpx.Client {
 //
 //	SIGNALS_ENABLED=false     disables every source
 //	NAGER_DATE_BASE_URL       override the holiday API (self-host or test)
-//	BIGDATACLOUD_BASE_URL     override the reverse geocoder
+//
+// Holidays are published per country, so country turns the requested
+// coordinates into one.
 //
 // Everything works with no keys and no configuration at all.
-func NewGathererFromEnv(logger *slog.Logger, cache *signalCache) *Gatherer {
+func NewGathererFromEnv(logger *slog.Logger, cache *signalCache, country CountryResolver) *Gatherer {
 	if !envBool("SIGNALS_ENABLED", true) {
 		logf(logger, slog.LevelInfo, "signals: disabled by SIGNALS_ENABLED")
 		return nil
 	}
 
 	client := NewSignalsHTTPClient()
-
-	// Holidays are country-scoped, so they need the geocoder to turn the
-	// requested coordinates into a country.
-	geocoder := NewBigDataCloudGeocoder(os.Getenv("BIGDATACLOUD_BASE_URL"), client, cache)
 
 	radiusKm := envFloat("HAZARD_RADIUS_KM", defaultHazardRadiusKm)
 
@@ -83,7 +81,7 @@ func NewGathererFromEnv(logger *slog.Logger, cache *signalCache) *Gatherer {
 	}
 	logf(logger, slog.LevelInfo, "signals: enabled", slog.String("sources", strings.Join(names, ",")))
 
-	return NewGatherer(geocoder, logger, sources...)
+	return NewGatherer(country, logger, sources...)
 }
 
 func envString(key, def string) string {

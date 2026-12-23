@@ -1,7 +1,7 @@
 // Package geocode turns a typed place name into candidate coordinates.
 //
 // It exists because the server had no forward geocoder at all. The only
-// geocoding here was BigDataCloud's reverse lookup (coordinates -> country),
+// geocoding here was a reverse lookup (coordinates -> country; pkg/geoplace now),
 // and every feature that needed "the user typed a city, where is it?" answered
 // it by searching the `cities` table — a table only ever written as a byproduct
 // of an LLM chat turn. A city nobody had chatted about simply did not exist, and

@@ -96,7 +96,6 @@ const (
 	ttlQuakes     = 10 * time.Minute // genuinely fast-moving
 	ttlHazards    = 30 * time.Minute // GDACS moves slowly
 	ttlHolidays   = 30 * 24 * time.Hour
-	ttlGeocode    = 30 * 24 * time.Hour // the country of a coordinate does not change
-	ttlFx         = 12 * time.Hour      // the ECB publishes once a working day
-	ttlNews       = 20 * time.Minute    // 15-minute upstream cadence
+	ttlFx         = 12 * time.Hour   // the ECB publishes once a working day
+	ttlNews       = 20 * time.Minute // 15-minute upstream cadence
 )

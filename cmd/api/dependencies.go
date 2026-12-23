@@ -102,6 +102,7 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/pkg/db"
 	"github.com/FACorreiaa/loci-connect-api/pkg/flights"
 	"github.com/FACorreiaa/loci-connect-api/pkg/geocode"
+	"github.com/FACorreiaa/loci-connect-api/pkg/geoplace"
 	"github.com/FACorreiaa/loci-connect-api/pkg/pglock"
 	"github.com/FACorreiaa/loci-connect-api/pkg/secret"
 	"github.com/FACorreiaa/loci-connect-api/pkg/speech"
@@ -892,6 +893,36 @@ func (d *Dependencies) RunTripPurger(ctx context.Context) error {
 	return d.tripPurger.Run(ctx)
 }
 
+// geoPlacesRetry is how long to wait after a failed load of the place names.
+const geoPlacesRetry = time.Minute
+
+// RunGeoPlaces fills the town and border tables when this build carries newer
+// ones, and returns once they are in. It runs beside the server because the
+// first load takes seconds; until then positions have no name.
+func (d *Dependencies) RunGeoPlaces(ctx context.Context) error {
+	if d.DB == nil {
+		return nil
+	}
+	places := geoplace.New(d.DB.Pool)
+	for {
+		start := time.Now()
+		loaded, err := places.Sync(ctx)
+		if err == nil {
+			d.Logger.InfoContext(ctx, "place names ready", slog.Bool("loaded", loaded), slog.Duration("took", time.Since(start)))
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		d.Logger.ErrorContext(ctx, "place names not loaded; trying again", slog.Any("error", err))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(geoPlacesRetry):
+		}
+	}
+}
+
 // RunJournalSweeper cleans up journal photos until ctx is cancelled.
 // Returns immediately when there is no database.
 func (d *Dependencies) RunJournalSweeper(ctx context.Context) error {
@@ -1227,8 +1258,9 @@ func (d *Dependencies) initHandlers() error {
 		// Rankings are friends-only, checked against the same graph.
 		d.rankings = ranking.NewService(ranking.NewRepository(d.DB.Pool), socialSvc, d.PreferenceRecorder, d.TasteRefresher, d.Logger)
 		d.RankingHandler = ranking.NewHandler(d.rankings, d.Logger)
-		// The field score rides on the friends graph for its friends board, and
-		// on the reverse geocoder for neighborhoods.
+		// The field score rides on the friends graph for its friends board. It
+		// has no source of neighborhoods, so none are looked up; those already
+		// stored still count.
 		overallRanks, err := gamification.ParseThresholds(d.Config.Social.FieldRanksOverall, gamification.DefaultOverallThresholds)
 		if err != nil {
 			d.Logger.Warn("FIELD_RANK_THRESHOLDS_OVERALL ignored", slog.Any("error", err))
@@ -1241,7 +1273,6 @@ func (d *Dependencies) initHandlers() error {
 			gamification.NewRepository(d.DB.Pool), socialSvc, progressNotifier, d.Logger,
 			d.Config.Social.GamificationEnabled,
 		).WithRanks(overallRanks, cityRanks).
-			WithNeighborhoods(localcontext.NewBigDataCloudGeocoder(os.Getenv("BIGDATACLOUD_BASE_URL"), localcontext.NewSignalsHTTPClient(), nil)).
 			WithPlans(d.SubscriptionService)
 		// Achievements are judged after every award and listed through the
 		// gamification service; a private account's are its followers' only.
@@ -1557,7 +1588,7 @@ func (d *Dependencies) initHandlers() error {
 	// Live alert sources (holidays, hazards, air quality). Nil when
 	// SIGNALS_ENABLED=false, which every consumer treats as "no alerts" rather
 	// than as an error.
-	signals := localcontext.NewGathererFromEnv(d.Logger, signalCache)
+	signals := localcontext.NewGathererFromEnv(d.Logger, signalCache, geoplace.New(d.DB.Pool))
 
 	// Exchange rates and the fuel assumptions behind a drive-cost estimate.
 	// Shares the signals HTTP client so the same outbound rate limit and
@@ -1908,7 +1939,7 @@ func (d *Dependencies) newStopChecks() *placecheck.Planner {
 	signals := localcontext.NewSignalCacheFromEnv(d.AppCache, d.Logger)
 	client := localcontext.NewSignalsHTTPClient()
 	calendar := localcontext.NewHolidayCalendar(
-		localcontext.NewBigDataCloudGeocoder(os.Getenv("BIGDATACLOUD_BASE_URL"), client, signals),
+		geoplace.New(d.DB.Pool),
 		localcontext.NewHolidaySource(os.Getenv("NAGER_DATE_BASE_URL"), client, signals),
 	)
 	store := placecheck.NewRepository(d.DB.Pool)

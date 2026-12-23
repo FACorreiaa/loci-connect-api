@@ -147,9 +147,9 @@ func TestGetHereBriefSlowGeocoderDoesNotHoldWeather(t *testing.T) {
 func TestGetHereBriefLogsNoCoordinates(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
-	leak := &url.Error{Op: "Get", URL: "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=41.690000&longitude=-8.830000", Err: errors.New("i/o timeout")}
+	leak := &url.Error{Op: "Get", URL: "https://geocoder.example/reverse?latitude=41.690000&longitude=-8.830000", Err: errors.New("i/o timeout")}
 	h := NewHandler(&countingWeather{err: fmt.Errorf("open-meteo request: %w", &url.Error{Op: "Get", URL: "https://api.open-meteo.com/v1/forecast?latitude=41.69&longitude=-8.83", Err: errors.New("i/o timeout")})}, false, logger).
-		WithPlaces(&fakePlaces{err: fmt.Errorf("bigdatacloud request: %w", leak)})
+		WithPlaces(&fakePlaces{err: fmt.Errorf("geocoder request: %w", leak)})
 	if _, err := h.GetHereBrief(authed(), connect.NewRequest(&lcv1.GetHereBriefRequest{Latitude: 41.69, Longitude: -8.83})); err != nil {
 		t.Fatal(err)
 	}

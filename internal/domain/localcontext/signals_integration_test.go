@@ -2,6 +2,7 @@ package localcontext
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestSignals_EverySourceUnreachable(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(discard{}, nil))
 
 	g := NewGatherer(
-		NewBigDataCloudGeocoder(deadURL, client, cache),
+		&fakeCountry{err: errors.New("database unreachable")},
 		logger,
 		NewHolidaySource(deadURL, client, cache),
 		NewGDACSSource(deadURL, client, 500, cache),

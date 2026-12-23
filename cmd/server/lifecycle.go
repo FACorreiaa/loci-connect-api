@@ -70,7 +70,7 @@ func newLoops(logger *slog.Logger) *loops { return &loops{logger: logger} }
 // A panic restarts it after a delay, since until now one panic ended the loop
 // until the next deploy. An error is the loop's own decision to stop, such as a
 // rejected bot token, so it stays stopped. A nil return means it is switched off
-// by configuration. No outcome takes the API down: the app still answers without
+// by configuration, or has nothing left to do. No outcome takes the API down: the app still answers without
 // them.
 func (l *loops) start(ctx context.Context, name string, run func(context.Context) error) {
 	l.wg.Go(func() {

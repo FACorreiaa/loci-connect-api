@@ -15,7 +15,6 @@ import (
 // carried on an Alert, so they are part of the observable contract — renaming
 // one breaks a dashboard.
 const (
-	SourceGeocode    = "bigdatacloud"
 	SourceHolidays   = "nager"
 	SourceOpenMeteo  = "open-meteo"
 	SourceGDACS      = "gdacs"

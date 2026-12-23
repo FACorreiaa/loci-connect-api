@@ -8,14 +8,13 @@ import (
 	"time"
 )
 
-// TestLiveHolidaySignals makes REAL calls to BigDataCloud and Nager.Date.
-// Neither needs a key and neither is billed, but both reach the public
-// internet, so normal `go test ./...` skips this.
+// TestLiveHolidaySignals makes REAL calls to Nager.Date. It needs no key
+// and is not billed, but it reaches the public internet, so normal `go test ./...` skips this.
 //
 // Run: LOCI_LIVE_WEATHER=1 go test ./internal/domain/localcontext/ -run TestLiveHoliday -v
 //
-// It proves the one thing fixtures cannot: that the live reverse geocoder still
-// returns the country code the holiday API still accepts.
+// It proves the one thing fixtures cannot: that the holiday API still
+// accepts our country codes.
 func TestLiveHolidaySignals(t *testing.T) {
 	if os.Getenv("LOCI_LIVE_WEATHER") != "1" {
 		t.Skip("set LOCI_LIVE_WEATHER=1 to run the live signals test")
@@ -25,18 +24,7 @@ func TestLiveHolidaySignals(t *testing.T) {
 	defer cancel()
 
 	client := NewSignalsHTTPClient()
-	geo := NewBigDataCloudGeocoder("", client, nil)
-
-	// Lisbon.
-	country, err := geo.CountryCode(ctx, 38.722252, -9.139337)
-	if err != nil {
-		t.Fatalf("live country lookup failed: %v", err)
-	}
-	if country != "PT" {
-		t.Fatalf("country: got %q, want PT", country)
-	}
-
-	g := NewGatherer(geo, nil, NewHolidaySource("", client, nil))
+	g := NewGatherer(&fakeCountry{code: "PT"}, nil, NewHolidaySource("", client, nil))
 
 	// A window around Portugal's Republic Day, which is fixed to 5 October.
 	start := time.Date(time.Now().UTC().Year(), 10, 3, 9, 0, 0, 0, time.UTC)
