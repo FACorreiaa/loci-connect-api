@@ -21,7 +21,7 @@ func toolError(err error) error {
 	case errors.Is(err, subscription.ErrQuotaExceeded):
 		var qerr *subscription.QuotaExceededError
 		if errors.As(err, &qerr) && qerr.Plan == subscription.PlanFree {
-			return errors.New("daily free quota exhausted; it resets at midnight UTC — upgrade to Pro for a higher limit")
+			return errors.New("daily free quota exhausted; it resets at midnight UTC")
 		}
 		return errors.New("daily fair-use quota exhausted; it resets at midnight UTC")
 	case errors.Is(err, llmerrors.ErrRateLimited):

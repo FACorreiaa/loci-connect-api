@@ -26,13 +26,14 @@ type planItineraryOutput struct {
 	Itinerary *locitypes.AiCityResponse `json:"itinerary,omitempty"`
 }
 
-// registerChatTools adds the LLM-in-the-loop planning tool. It is Pro-only:
-// each call runs a full itinerary generation on Loci's Gemini quota and the
-// result is saved to the user's account like a web chat session.
+// registerChatTools adds the LLM-in-the-loop planning tool. It is open to every
+// plan (owner decision, 2026-12-23) and spends one request of the same daily
+// quota as a web or Telegram plan: each call runs a full itinerary generation
+// and saves the result to the user's account like a web chat session.
 func registerChatTools(server *mcp.Server, deps Deps) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "plan_itinerary",
-		Description: "Generate and save a personalized itinerary for a city using Lugarly's travel AI (Pro plan required). The itinerary is stored in the user's Lugarly account.",
+		Description: "Generate and save a personalized itinerary for a city using Lugarly's travel AI. Each call spends one of the user's daily AI requests, shared with the Lugarly apps. The itinerary is stored in the user's Lugarly account.",
 	}, guardTool(deps, "plan_itinerary", func(ctx context.Context, _ *mcp.CallToolRequest, in planItineraryInput) (*mcp.CallToolResult, planItineraryOutput, error) {
 		userID, err := callerUserID(ctx)
 		if err != nil {
@@ -42,19 +43,13 @@ func registerChatTools(server *mcp.Server, deps Deps) {
 			return nil, planItineraryOutput{}, errors.New("both city and request are required")
 		}
 
-		plan, err := deps.Subscription.EffectivePlan(ctx, userID)
-		if err != nil {
-			return nil, planItineraryOutput{}, toolError(err)
-		}
-		if !subscription.IsProPlan(plan) {
-			return nil, planItineraryOutput{}, errors.New("plan_itinerary requires a Lugarly Pro subscription — upgrade at the Lugarly pricing page; data tools (search_pois, find_nearby, lists, favorites) remain available on the free plan")
-		}
-
-		// Chat generation does not flow through the poi metering choke
-		// point, so spend the quota unit here.
+		// The plan is paid for here, once. A "near me" plan goes on to the poi
+		// service, which would charge the same request again, so the context
+		// is marked as paid.
 		if err := subscription.ConsumeQuotaFromContext(ctx); err != nil {
 			return nil, planItineraryOutput{}, toolError(err)
 		}
+		ctx = subscription.WithQuotaPaid(ctx)
 
 		var loc *locitypes.UserLocation
 		if in.Lat != nil && in.Lon != nil {
