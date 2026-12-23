@@ -86,7 +86,7 @@ func main() {
 }
 
 func printReport(s *health.CorpusStatus) {
-	fmt.Printf("Loci corpus: %s\n\n", s.Status)
+	fmt.Printf("Lugarly corpus: %s\n\n", s.Status)
 
 	fmt.Printf("  POIs                 %d\n", s.POICount)
 	fmt.Printf("  without embedding    %d\n", s.POIsMissingEmbedding)

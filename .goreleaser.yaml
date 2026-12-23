@@ -44,8 +44,8 @@ release:
   header: |
     ## loci-mcp {{ .Version }}
 
-    Local stdio proxy for Loci's hosted MCP endpoint. Set `LOCI_API_KEY`
-    (create one in Loci → Settings → API Keys) and run `loci-mcp`.
+    Local stdio proxy for Lugarly's hosted MCP endpoint. Set `LOCI_API_KEY`
+    (create one in Lugarly → Settings → API Keys) and run `loci-mcp`.
 
 changelog:
   use: github

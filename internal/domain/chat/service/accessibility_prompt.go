@@ -52,7 +52,7 @@ func accessibilityAnswerPrompt(needs *locitypes.AccessibilityNeeds) string {
 // accessibilityEvidenceRules are the guardrails both prompts share: only
 // evidence may assert access, and only the router may assert distances.
 const accessibilityEvidenceRules = `    2. Only say a place is step-free, has a lift or ramp, or has an accessible toilet when a "Verified" line in the evidence says so. Otherwise say its access is unknown and suggest calling ahead. Never infer access from the kind of place.
-    3. Do not state walking times or distances between places as fact. Loci works those out separately.
+    3. Do not state walking times or distances between places as fact. Lugarly works those out separately.
     4. Warn about hills, cobbles, stairs, lift-only access and busy times when you know of them.`
 
 // accessibilityNeedLines renders one bullet per stated need.

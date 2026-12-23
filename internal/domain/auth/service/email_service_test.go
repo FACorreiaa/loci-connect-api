@@ -10,7 +10,7 @@ import (
 // while nothing left the process and nothing said so.
 func TestUnconfiguredMailerFailsInProduction(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
-	svc := &smtpEmailService{fromName: "Loci"}
+	svc := &smtpEmailService{fromName: "Lugarly"}
 
 	err := svc.SendPasswordResetEmail("someone@example.com", "Someone", "tok")
 	if err == nil {

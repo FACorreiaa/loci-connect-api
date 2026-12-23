@@ -23,7 +23,7 @@ const Endpoint = "https://commons.wikimedia.org/w/api.php"
 // Required, not polite: Wikimedia blocks requests with a generic or absent
 // User-Agent, and their policy asks for a contact address so they can reach an
 // operator whose client misbehaves rather than silently banning it.
-const UserAgent = "LociBot/1.0 (https://lociai.fyi; contact via https://lociai.fyi) Go-http-client"
+const UserAgent = "LugarlyBot/1.0 (https://lugarly.com; contact via https://lugarly.com) Go-http-client"
 
 // ImageInfo is one file's imageinfo entry, with the fields consumers need.
 type ImageInfo struct {

@@ -205,7 +205,7 @@ func ConfirmationText(w Watch) string {
 
 func runPrompt(w Watch, city string, now time.Time) string {
 	var b strings.Builder
-	b.WriteString("You are Loci, a travel companion. The user set up a standing task and it is due now.\n")
+	b.WriteString("You are Lugarly, a travel companion. The user set up a standing task and it is due now.\n")
 	fmt.Fprintf(&b, "Task: %s\n", w.Spec)
 	fmt.Fprintf(&b, "Schedule: %s\n", w.ScheduleHuman)
 	if city != "" {

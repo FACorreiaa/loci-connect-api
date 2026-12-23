@@ -95,7 +95,7 @@ func (l *ServiceImpl) compareHotels(cc common.ChatContext) bool {
 	case errors.Is(err, hotelcompare.ErrDailyLimit):
 		l.sendEvent(cc.Ctx, cc.EventCh, locitypes.StreamEvent{
 			Type: locitypes.EventTypeError, IsFinal: true,
-			Error: "You've compared as many hotels as Loci can check in a day. Try again tomorrow.",
+			Error: "You've compared as many hotels as Lugarly can check in a day. Try again tomorrow.",
 		}, 3)
 		return true
 	case err != nil:

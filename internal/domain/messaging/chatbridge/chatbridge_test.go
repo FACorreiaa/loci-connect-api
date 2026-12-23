@@ -235,7 +235,7 @@ func TestAPlanWithoutProseIsSentAsText(t *testing.T) {
 			t.Errorf("the reply does not carry %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "open Loci") {
+	if strings.Contains(got, "open Lugarly") {
 		t.Errorf("a rendered plan should not fall back to the pointer text:\n%s", got)
 	}
 }
@@ -309,7 +309,7 @@ func TestAPlanLongerThanTheCapOffersTheRest(t *testing.T) {
 
 	got, next := reply(&locitypes.ChatResponse{UpdatedItinerary: plan, SessionID: sessionID})
 
-	if strings.Contains(got, "more in Loci") {
+	if strings.Contains(got, "more in Lugarly") {
 		t.Errorf("the reply still points at the app instead of offering the rest:\n%s", got)
 	}
 	if strings.Contains(got, fmt.Sprintf("Place %d", maxRenderedPOIs)) {

@@ -184,7 +184,7 @@ func readTools(src Sources) []tool {
 			tool{
 				def: anthropic.ToolDef{
 					Name:        "search_pois",
-					Description: "Search Loci's places near a point. Needs coordinates: from the context, from a trip, or the well-known ones of a named city. An empty query lists what is nearest.",
+					Description: "Search Lugarly's places near a point. Needs coordinates: from the context, from a trip, or the well-known ones of a named city. An empty query lists what is nearest.",
 					Properties: map[string]any{
 						"query":     objectProp("string", "What to look for, or empty for whatever is nearest."),
 						"category":  objectProp("string", "A category to limit to, or empty for any."),
@@ -212,7 +212,7 @@ func readTools(src Sources) []tool {
 		tools = append(tools, tool{
 			def: anthropic.ToolDef{
 				Name:        "get_memory",
-				Description: "What Loci has learned the user likes and avoids. Use it to tailor a suggestion.",
+				Description: "What Lugarly has learned the user likes and avoids. Use it to tailor a suggestion.",
 			},
 			status: "Remembering what you like",
 			run:    src.getMemory,
@@ -222,7 +222,7 @@ func readTools(src Sources) []tool {
 		tools = append(tools, tool{
 			def: anthropic.ToolDef{
 				Name:        "list_friends",
-				Description: "List the user's friends on Loci, by display name and username.",
+				Description: "List the user's friends on Lugarly, by display name and username.",
 			},
 			status: "Checking your friends",
 			run:    src.listFriends,
@@ -242,7 +242,7 @@ func readTools(src Sources) []tool {
 		tools = append(tools, tool{
 			def: anthropic.ToolDef{
 				Name:        "list_recents",
-				Description: "The user's recent activity in Loci: what they asked for, saved and planned.",
+				Description: "The user's recent activity in Lugarly: what they asked for, saved and planned.",
 			},
 			status: "Checking what you've been up to",
 			run:    src.listRecents,

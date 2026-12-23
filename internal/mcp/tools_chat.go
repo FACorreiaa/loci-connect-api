@@ -32,7 +32,7 @@ type planItineraryOutput struct {
 func registerChatTools(server *mcp.Server, deps Deps) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "plan_itinerary",
-		Description: "Generate and save a personalized itinerary for a city using Loci's travel AI (Pro plan required). The itinerary is stored in the user's Loci account.",
+		Description: "Generate and save a personalized itinerary for a city using Lugarly's travel AI (Pro plan required). The itinerary is stored in the user's Lugarly account.",
 	}, guardTool(deps, "plan_itinerary", func(ctx context.Context, _ *mcp.CallToolRequest, in planItineraryInput) (*mcp.CallToolResult, planItineraryOutput, error) {
 		userID, err := callerUserID(ctx)
 		if err != nil {
@@ -47,7 +47,7 @@ func registerChatTools(server *mcp.Server, deps Deps) {
 			return nil, planItineraryOutput{}, toolError(err)
 		}
 		if !subscription.IsProPlan(plan) {
-			return nil, planItineraryOutput{}, errors.New("plan_itinerary requires a Loci Pro subscription — upgrade at the Loci pricing page; data tools (search_pois, find_nearby, lists, favorites) remain available on the free plan")
+			return nil, planItineraryOutput{}, errors.New("plan_itinerary requires a Lugarly Pro subscription — upgrade at the Lugarly pricing page; data tools (search_pois, find_nearby, lists, favorites) remain available on the free plan")
 		}
 
 		// Chat generation does not flow through the poi metering choke

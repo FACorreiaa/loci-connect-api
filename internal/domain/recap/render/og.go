@@ -88,7 +88,7 @@ func drawOG(c *canvas, r *recapv1.Recap) {
 	c.dc.Fill()
 	c.use(fMonoBold, 26)
 	c.setColor(colInk)
-	c.text("LOCI", m+32, 83, 0, 4)
+	c.text("LUGARLY", m+32, 83, 0, 4)
 
 	c.setColor(colInk)
 	title := firstNonEmpty(r.GetTitle(), intro.GetPrimaryCity(), "A trip, kept")
@@ -115,7 +115,7 @@ func drawOG(c *canvas, r *recapv1.Recap) {
 	}
 	c.setColor(colMuted)
 	c.use(fMono, 22)
-	c.text("LOCIAI.FYI", OGW-m, OGH-24, 1, 4)
+	c.text("LUGARLY.COM", OGW-m, OGH-24, 1, 4)
 
 	if xy != nil {
 		c.dc.DrawRoundedRectangle(bx, by, bw, bh, 22)

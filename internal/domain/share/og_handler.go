@@ -54,8 +54,8 @@ func generateOGHTML(entry *Share, baseURL, code string) string {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     
     <!-- Primary Meta Tags -->
-    <title>{{.Title}} | Loci</title>
-    <meta name="title" content="{{.Title}} | Loci">
+    <title>{{.Title}} | Lugarly</title>
+    <meta name="title" content="{{.Title}} | Lugarly">
     <meta name="description" content="{{.Description}}">
     
     <!-- Open Graph / Facebook -->
@@ -64,7 +64,7 @@ func generateOGHTML(entry *Share, baseURL, code string) string {
     <meta property="og:title" content="{{.Title}}">
     <meta property="og:description" content="{{.Description}}">
     <meta property="og:image" content="{{.ImageURL}}">
-    <meta property="og:site_name" content="Loci">
+    <meta property="og:site_name" content="Lugarly">
     
     <!-- Twitter -->
     <meta property="twitter:card" content="summary_large_image">
@@ -117,7 +117,7 @@ func generateOGHTML(entry *Share, baseURL, code string) string {
         <div class="type">{{.ContentType}}</div>
         <h1>{{.Title}}</h1>
         <p>{{.Description}}</p>
-        <div class="loader">Opening in Loci...</div>
+        <div class="loader">Opening in Lugarly...</div>
     </div>
 </body>
 </html>`

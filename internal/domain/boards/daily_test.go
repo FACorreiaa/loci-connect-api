@@ -207,7 +207,7 @@ func TestDailyRunnerPostsWithoutAPageAndStillRemembersTheCity(t *testing.T) {
 type echoGen struct{ cities []string }
 
 func (g *echoGen) GenerateText(_ context.Context, prompt string) (string, error) {
-	city, _, _ := strings.Cut(strings.TrimPrefix(prompt, "Write today's Loci editorial travel post about "), ",")
+	city, _, _ := strings.Cut(strings.TrimPrefix(prompt, "Write today's Lugarly editorial travel post about "), ",")
 	g.cities = append(g.cities, city)
 	return `{"title":"Autumn in ` + city + `","body":"Go to ` + city + `."}`, nil
 }

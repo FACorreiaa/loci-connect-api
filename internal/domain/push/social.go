@@ -51,18 +51,18 @@ func BuildSocialPayload(kind socialKind, other *socialv1.PublicUser) Payload {
 	p := Payload{Category: SocialCategory, ThreadID: "friends", Origin: string(kind)}
 	switch kind {
 	case socialFollowedBack:
-		p.Title = "New friend on Loci"
+		p.Title = "New friend on Lugarly"
 		p.Body = name + " followed you back. You're friends now: see their trips."
 	case socialFollowRequest:
 		p.Title = "Follow request"
-		p.Body = name + " asked to follow you on Loci."
+		p.Body = name + " asked to follow you on Lugarly."
 		path = "/friends?tab=requests"
 	case socialFollowApproved:
 		p.Title = "Request approved"
 		p.Body = name + " approved your follow request."
 	default:
 		p.Title = "New follower"
-		p.Body = name + " started following you on Loci."
+		p.Body = name + " started following you on Lugarly."
 	}
 	p.URL = WebOrigin + path
 	return p

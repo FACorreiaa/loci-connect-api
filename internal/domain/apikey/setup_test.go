@@ -127,7 +127,7 @@ func TestTheClaudeCodeSafeFormIsValidJSON(t *testing.T) {
 		t.Fatalf(".mcp.json is not valid JSON: %v", err)
 	}
 	servers, ok := parsed["mcpServers"].(map[string]any)
-	if !ok || servers["loci"] == nil {
+	if !ok || servers["lugarly"] == nil {
 		t.Fatalf("the snippet does not register a server called loci: %v", parsed)
 	}
 }
@@ -145,7 +145,7 @@ func TestTheCursorAndClaudeDesktopFormsAreValidJSON(t *testing.T) {
 					t.Fatalf("%s is not valid JSON: %v", label, err)
 				}
 				servers, ok := parsed["mcpServers"].(map[string]any)
-				if !ok || servers["loci"] == nil {
+				if !ok || servers["lugarly"] == nil {
 					t.Fatalf("%s does not register a server called loci: %v", label, parsed)
 				}
 			}
@@ -178,7 +178,7 @@ func TestClaudeDesktopGoesThroughMcpRemote(t *testing.T) {
 	if err := json.Unmarshal([]byte(setup.Safe), &parsed); err != nil {
 		t.Fatalf("the alternative form is not valid JSON: %v", err)
 	}
-	loci := parsed.Servers["loci"]
+	loci := parsed.Servers["lugarly"]
 
 	var headerArg string
 	for i, arg := range loci.Args {
@@ -291,7 +291,7 @@ func TestParseClientKind(t *testing.T) {
 // not a drift.
 func TestTheMuseMessageIsTheSharedTemplate(t *testing.T) {
 	got := testWriter().Muse().Prompt
-	want := `Create a custom connector named Loci. It is a remote MCP server using streamable HTTP at https://api.loci.example/mcp. ` +
+	want := `Create a custom connector named Lugarly. It is a remote MCP server using streamable HTTP at https://api.loci.example/mcp. ` +
 		`It needs the header "Authorization: Bearer <key>". ` +
 		`Ask me for the key through your secure credential prompt, not in this chat. ` +
 		`Then list its tools to check that it works.`
@@ -305,7 +305,7 @@ func TestTheMuseMessageIsTheSharedTemplate(t *testing.T) {
 func TestTheMuseMessageCarriesNoKey(t *testing.T) {
 	setup := testWriter().Muse()
 
-	for _, must := range []string{"Loci", "https://api.loci.example/mcp", "secure credential prompt"} {
+	for _, must := range []string{"Lugarly", "https://api.loci.example/mcp", "secure credential prompt"} {
 		if !strings.Contains(setup.Prompt, must) {
 			t.Errorf("message lacks %q", must)
 		}

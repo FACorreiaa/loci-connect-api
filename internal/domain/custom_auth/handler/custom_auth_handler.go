@@ -78,7 +78,7 @@ func (h *CustomAuthHandler) AttachVerifiedPhone(
 	}
 	if err := h.links.AttachPhone(ctx, uid, req.Msg.GetPhoneNumber()); err != nil {
 		if errors.Is(err, service.ErrLinkedElsewhere) {
-			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("that number is verified on another Loci account"))
+			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("that number is verified on another Lugarly account"))
 		}
 		slog.ErrorContext(ctx, "attach phone failed", slog.String("error", err.Error()))
 		return nil, connect.NewError(connect.CodeInternal, errors.New("something went wrong, try again"))
@@ -109,7 +109,7 @@ func (h *CustomAuthHandler) LinkFacebook(
 	}
 	if err := h.links.LinkFacebook(ctx, uid, claims.Subject, claims.FriendIDs); err != nil {
 		if errors.Is(err, service.ErrLinkedElsewhere) {
-			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("that Facebook account is linked to another Loci account"))
+			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("that Facebook account is linked to another Lugarly account"))
 		}
 		slog.ErrorContext(ctx, "link facebook failed", slog.String("error", err.Error()))
 		return nil, connect.NewError(connect.CodeInternal, errors.New("something went wrong, try again"))

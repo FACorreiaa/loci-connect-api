@@ -108,7 +108,7 @@ func lisbonRecap() *recapv1.Recap {
 				},
 			}),
 			card("progress", &recapv1.ProgressCard{
-				Points: 1240, StreakDays: 5, Headline: "Your best week on Loci so far.",
+				Points: 1240, StreakDays: 5, Headline: "Your best week on Lugarly so far.",
 				Badges: []*recapv1.EarnedBadge{
 					{BadgeId: "b1", Label: "First trip"}, {BadgeId: "b2", Label: "Hill walker"}, {BadgeId: "b3", Label: "Night owl"},
 				},

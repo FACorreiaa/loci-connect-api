@@ -312,13 +312,13 @@ func Verify(p *ContextPacket, text string) Verification {
 // the instruction to cite is unambiguous. Everything else is presentation.
 func Render(p *ContextPacket) string {
 	if p.IsEmpty() {
-		return "**VERIFIED PLACES:** none found in Loci's database for this request. " +
+		return "**VERIFIED PLACES:** none found in Lugarly's database for this request. " +
 			"Say so plainly rather than inventing places, and keep any general " +
 			"suggestions clearly marked as unverified.\n" + renderHistory(p.History)
 	}
 
 	var b strings.Builder
-	b.WriteString("**VERIFIED PLACES FROM LOCI'S DATABASE**\n")
+	b.WriteString("**VERIFIED PLACES FROM LUGARLY'S DATABASE**\n")
 	b.WriteString("These are real, stored places. Prefer them over anything you recall.\n\n")
 
 	for _, e := range p.Evidence {

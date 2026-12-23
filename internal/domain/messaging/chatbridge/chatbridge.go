@@ -133,7 +133,7 @@ func (a *Answerer) latestSession(ctx context.Context, userID uuid.UUID) (uuid.UU
 // costs extra messages rather than a truncated plan.
 func reply(response *locitypes.ChatResponse) (text, next string) {
 	if response == nil {
-		return "Done — open Loci to see it.", ""
+		return "Done — open Lugarly to see it.", ""
 	}
 
 	// A multi-city trip: the route, then every city's plan in order. Prose
@@ -158,7 +158,7 @@ func reply(response *locitypes.ChatResponse) (text, next string) {
 		return itinerary, next
 	}
 	// Nothing to render: the turn produced neither prose nor a plan.
-	return "Done — open Loci to see it.", ""
+	return "Done — open Lugarly to see it.", ""
 }
 
 // planPOIs and planSection mirror the service's own rule for "which list is
@@ -376,7 +376,7 @@ func renderMultiCity(response *locitypes.ChatResponse) string {
 		b.WriteString("\n")
 	}
 	if b.Len() == 0 {
-		return "Done — open Loci to see it."
+		return "Done — open Lugarly to see it."
 	}
 	return strings.TrimSpace(b.String())
 }

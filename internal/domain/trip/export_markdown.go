@@ -38,7 +38,7 @@ func buildTripMarkdown(t *Trip) string {
 	if len(t.Constraints.Interests) > 0 {
 		fmt.Fprintf(&b, "**Interests:** %s\n", strings.Join(t.Constraints.Interests, ", "))
 	}
-	fmt.Fprintf(&b, "\n*Exported from Loci · %s*\n\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "\n*Exported from Lugarly · %s*\n\n", time.Now().UTC().Format(time.RFC3339))
 
 	for _, d := range t.Days {
 		fmt.Fprintf(&b, "## Day %d", d.DayNumber)

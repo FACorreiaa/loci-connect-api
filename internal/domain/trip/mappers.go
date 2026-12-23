@@ -470,7 +470,7 @@ func buildICS(t *Trip) string {
 	var b strings.Builder
 	b.WriteString("BEGIN:VCALENDAR\r\n")
 	b.WriteString("VERSION:2.0\r\n")
-	b.WriteString("PRODID:-//Loci//Trip//EN\r\n")
+	b.WriteString("PRODID:-//Lugarly//Trip//EN\r\n")
 	b.WriteString("CALSCALE:GREGORIAN\r\n")
 
 	for _, d := range t.Days {

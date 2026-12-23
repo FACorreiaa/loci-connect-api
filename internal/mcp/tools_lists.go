@@ -53,7 +53,7 @@ type addFavoriteInput struct {
 func registerListTools(server *mcp.Server, deps Deps) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_user_lists",
-		Description: "List the user's saved place lists (and itinerary lists) in Loci.",
+		Description: "List the user's saved place lists (and itinerary lists) in Lugarly.",
 	}, guardTool(deps, "list_user_lists", func(ctx context.Context, _ *mcp.CallToolRequest, in listUserListsInput) (*mcp.CallToolResult, listUserListsOutput, error) {
 		userID, err := callerUserID(ctx)
 		if err != nil {

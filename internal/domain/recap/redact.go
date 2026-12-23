@@ -8,7 +8,7 @@ import (
 )
 
 // AnonymousName stands in for an owner with no display name.
-const AnonymousName = "A Loci traveller"
+const AnonymousName = "A Lugarly traveller"
 
 // PublicView is what a stranger with the share link sees: cities and counts.
 // No place names, no exact dates (the one exception is the days card's

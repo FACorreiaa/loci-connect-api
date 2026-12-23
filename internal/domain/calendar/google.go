@@ -15,7 +15,13 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/trip"
 )
 
-const lociCalendarSummary = "Loci"
+// calendarSummary names the calendar trips are written to. It is found again by
+// this name, so calendars made while the app was still called Loci are matched
+// under the old one too; otherwise those users would get a second calendar.
+const (
+	calendarSummary       = "Lugarly"
+	legacyCalendarSummary = "Loci"
+)
 
 type googleAPI struct {
 	cfg OAuthConfig
@@ -120,7 +126,7 @@ func (g googleAPI) pushTrip(ctx context.Context, ts oauth2.TokenSource, t *trip.
 		start, end := dayWindow(d)
 		title := t.Title
 		if title == "" {
-			title = "Loci trip"
+			title = "Lugarly trip"
 		}
 		loc := d.CityName
 		if loc == "" {
@@ -129,7 +135,7 @@ func (g googleAPI) pushTrip(ctx context.Context, ts oauth2.TokenSource, t *trip.
 		ev := &gcal.Event{
 			Summary:     title,
 			Location:    loc,
-			Description: fmt.Sprintf("Day %d · Loci", d.DayNumber),
+			Description: fmt.Sprintf("Day %d · Lugarly", d.DayNumber),
 			Start:       &gcal.EventDateTime{DateTime: start.Format(time.RFC3339)},
 			End:         &gcal.EventDateTime{DateTime: end.Format(time.RFC3339)},
 		}
@@ -142,17 +148,28 @@ func (g googleAPI) pushTrip(ctx context.Context, ts oauth2.TokenSource, t *trip.
 	return ids, nil
 }
 
+// findCalendar returns the id of the app's calendar, preferring the current
+// name over the old one, or "" when there is none.
+func findCalendar(items []*gcal.CalendarListEntry) string {
+	for _, name := range []string{calendarSummary, legacyCalendarSummary} {
+		for _, c := range items {
+			if c.Summary == name {
+				return c.Id
+			}
+		}
+	}
+	return ""
+}
+
 func ensureLociCalendar(ctx context.Context, svc *gcal.Service) (string, error) {
 	list, err := svc.CalendarList.List().Context(ctx).Do()
 	if err != nil {
 		return "", err
 	}
-	for _, c := range list.Items {
-		if c.Summary == lociCalendarSummary {
-			return c.Id, nil
-		}
+	if id := findCalendar(list.Items); id != "" {
+		return id, nil
 	}
-	created, err := svc.Calendars.Insert(&gcal.Calendar{Summary: lociCalendarSummary}).Context(ctx).Do()
+	created, err := svc.Calendars.Insert(&gcal.Calendar{Summary: calendarSummary}).Context(ctx).Do()
 	if err != nil {
 		return "", err
 	}

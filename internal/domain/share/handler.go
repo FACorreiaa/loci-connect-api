@@ -48,7 +48,7 @@ func (h *Handler) toMetadata(s *Share) *sharev1.ShareMetadata {
 		Description:  s.Description,
 		ImageUrl:     s.ImageURL,
 		CanonicalUrl: h.shareURL(s.Code),
-		SiteName:     "Loci",
+		SiteName:     "Lugarly",
 		CreatedAt:    timestamppb.New(s.CreatedAt),
 		ViewCount:    s.ViewCount,
 	}

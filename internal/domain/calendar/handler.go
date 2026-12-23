@@ -435,7 +435,7 @@ func (h *Handler) FeedHandler() http.Handler {
 			return
 		}
 		var b strings.Builder
-		b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Loci//Trip Feed//EN\r\nCALSCALE:GREGORIAN\r\n")
+		b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Lugarly//Trip Feed//EN\r\nCALSCALE:GREGORIAN\r\n")
 		for _, t := range trips {
 			ics := trip.BuildICS(t)
 			body := strings.TrimPrefix(ics, "BEGIN:VCALENDAR\r\n")

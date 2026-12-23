@@ -29,7 +29,7 @@ const defaultEndpoint = "http://localhost:8080/mcp"
 var version = "dev"
 
 func main() {
-	endpoint := flag.String("endpoint", envOr("LOCI_MCP_ENDPOINT", defaultEndpoint), "remote Loci MCP endpoint URL")
+	endpoint := flag.String("endpoint", envOr("LOCI_MCP_ENDPOINT", defaultEndpoint), "remote Lugarly MCP endpoint URL")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -40,7 +40,7 @@ func main() {
 
 	apiKey := os.Getenv("LOCI_API_KEY")
 	if apiKey == "" {
-		log.Fatal("LOCI_API_KEY is required (create one in Loci settings)")
+		log.Fatal("LOCI_API_KEY is required (create one in Lugarly settings)")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -105,7 +105,7 @@ func buildQuestionPrompt(
 ) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, `You are Loci, a travel assistant. Answer the user's question or request about their trip to %s.
+	fmt.Fprintf(&b, `You are Lugarly, a travel assistant. Answer the user's question or request about their trip to %s.
 
 `, session.SessionContext.CityName)
 

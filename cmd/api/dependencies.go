@@ -1775,7 +1775,7 @@ func newHotelRates(cache cachestore.Store, logger *slog.Logger) hotelrates.Provi
 		MaxRetries:    1,
 		RatePerSecond: 5,
 		Burst:         10,
-		UserAgent:     "loci/1.0 (+https://lociai.fyi)",
+		UserAgent:     "lugarly/1.0 (+https://lugarly.com)",
 	}).WithObserver(func(source, outcome string, d time.Duration) {
 		observability.ExternalRequestsTotal.WithLabelValues(source, outcome).Inc()
 		observability.ExternalRequestDuration.WithLabelValues(source).Observe(d.Seconds())
@@ -1823,7 +1823,7 @@ func newPedestrianRouter(cache cachestore.Store, logger *slog.Logger, dailyBudge
 		MaxRetries:    1,
 		RatePerSecond: float64(perMinute) / 60,
 		Burst:         min(10, perMinute),
-		UserAgent:     "loci/1.0 (+https://lociai.fyi)",
+		UserAgent:     "lugarly/1.0 (+https://lugarly.com)",
 	}).WithObserver(func(source, outcome string, d time.Duration) {
 		observability.ExternalRequestsTotal.WithLabelValues(source, outcome).Inc()
 		observability.ExternalRequestDuration.WithLabelValues(source).Observe(d.Seconds())
@@ -1870,7 +1870,7 @@ func newMapClient(cache cachestore.Store, dailyBudget int) *transit.Overpass {
 		MaxRetries:    1,
 		RatePerSecond: 1,
 		Burst:         2,
-		UserAgent:     "loci/1.0 (+https://lociai.fyi)",
+		UserAgent:     "lugarly/1.0 (+https://lugarly.com)",
 	}).WithObserver(func(source, outcome string, d time.Duration) {
 		observability.ExternalRequestsTotal.WithLabelValues(source, outcome).Inc()
 		observability.ExternalRequestDuration.WithLabelValues(source).Observe(d.Seconds())

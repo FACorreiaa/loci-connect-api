@@ -297,7 +297,7 @@ func (c *ChatClient) setHeaders(req *http.Request) {
 	// is not ours to do.
 	if c.name == "openrouter" {
 		req.Header.Set("HTTP-Referer", "https://loci.dev")
-		req.Header.Set("X-Title", "Loci")
+		req.Header.Set("X-Title", "Lugarly")
 	}
 }
 

@@ -54,7 +54,7 @@ func chrome(c *canvas, r *recapv1.Recap, dark bool) {
 	c.dc.Fill()
 	c.use(fMonoBold, 32)
 	c.setColor(ink)
-	c.text("LOCI", margin+38, 129, 0, 5)
+	c.text("LUGARLY", margin+38, 129, 0, 5)
 	if p := strings.TrimSpace(r.GetPeriodLabel()); p != "" {
 		c.setColor(muted)
 		c.fitText(strings.ToUpper(p), fMono, 26, 16, 560, StoryW-margin, 127, 1, 3)
@@ -65,7 +65,7 @@ func chrome(c *canvas, r *recapv1.Recap, dark bool) {
 	c.dc.Stroke()
 	c.setColor(muted)
 	c.use(fMono, 28)
-	c.text("LOCIAI.FYI", StoryW/2, 1848, 0.5, 6)
+	c.text("LUGARLY.COM", StoryW/2, 1848, 0.5, 6)
 }
 
 // label draws Space Mono caps with tracking proportional to size, shrinking

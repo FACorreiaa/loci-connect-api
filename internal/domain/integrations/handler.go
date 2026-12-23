@@ -112,7 +112,7 @@ func (h *Handler) Connect(ctx context.Context, req *connect.Request[integrations
 			return nil, disabled()
 		case errors.Is(err, ErrUnknownProvider):
 			return nil, connect.NewError(connect.CodeInvalidArgument,
-				errors.New("that is not an integration Loci supports"))
+				errors.New("that is not an integration Lugarly supports"))
 		case errors.As(err, &input):
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(userText(err)))
 		}

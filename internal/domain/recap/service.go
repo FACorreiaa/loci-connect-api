@@ -529,7 +529,7 @@ func (s *Service) earlyOnly(year int, now time.Time) []uuid.UUID {
 func PushText(rec *recapv1.Recap) (title, body string) {
 	title, tail := "Your "+rec.GetTitle()+" recap is ready", "Tap to relive the trip."
 	if rec.GetKind() == recapv1.RecapKind_RECAP_KIND_YEAR {
-		title, tail = fmt.Sprintf("Your %d in Loci is ready", rec.GetYear()), "Tap to look back on the year."
+		title, tail = fmt.Sprintf("Your %d in Lugarly is ready", rec.GetYear()), "Tap to look back on the year."
 	}
 	body = tail
 	for _, c := range rec.GetCards() {

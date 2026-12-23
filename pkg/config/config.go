@@ -1151,7 +1151,7 @@ func checkWeatherKit(raw *rawEnv) error {
 
 const (
 	openMeteoLicenceErr = "WEATHER_PROVIDER=openmeteo needs OPENMETEO_API_KEY in production: " +
-		"Open-Meteo's free tier is non-commercial and Loci sells subscriptions"
+		"Open-Meteo's free tier is non-commercial and Lugarly sells subscriptions"
 	openWeatherKeyErr = "WEATHER_PROVIDER=openweather needs OPENWEATHER_API_KEY in production: " +
 		"without it the adapter falls back to Open-Meteo, whose free tier is non-commercial"
 	airQualityLicenceErr = "AIR_QUALITY_ENABLED must be false in production with this weather " +

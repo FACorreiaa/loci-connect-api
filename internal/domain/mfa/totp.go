@@ -15,7 +15,7 @@ import (
 
 const (
 	// Issuer is the label authenticator apps show next to the account.
-	Issuer = "Loci"
+	Issuer = "Lugarly"
 
 	// Period is the TOTP time-step, in seconds. 30 is what every authenticator
 	// app assumes by default; changing it would silently break enrolments.
