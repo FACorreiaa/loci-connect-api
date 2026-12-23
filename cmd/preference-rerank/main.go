@@ -151,7 +151,7 @@ func main() {
 				// kept_unconfirmed is a stored photo the search could not
 				// match again: it may show another place.
 				logger.Info("POI image backfill complete",
-					"found", counts.found, "no_image_on_commons", counts.missing,
+					"found", counts.found, "found_by_search", counts.viaSearch, "no_image_on_commons", counts.missing,
 					"kept_unconfirmed", counts.unconfirmed, "failed", counts.failed)
 			}
 		}

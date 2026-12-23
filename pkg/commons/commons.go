@@ -48,14 +48,20 @@ type ImageInfo struct {
 // Response is the slice of the API's reply (formatversion=1) consumers need.
 type Response struct {
 	Query struct {
-		Pages map[string]struct {
-			Title     string      `json:"title"`
-			ImageInfo []ImageInfo `json:"imageinfo"`
-			// Missing is present (as an empty string under formatversion=1)
-			// when the file does not exist; test len(Missing) > 0.
-			Missing json.RawMessage `json:"missing,omitempty"`
-		} `json:"pages"`
+		Pages map[string]Page `json:"pages"`
 	} `json:"query"`
+}
+
+// Page is one file in a Response.
+type Page struct {
+	Title string `json:"title"`
+	// Index is the rank of a search result, from 1. Pages is a map, so the
+	// reply's own order is lost. Zero when nothing was searched for.
+	Index     int         `json:"index"`
+	ImageInfo []ImageInfo `json:"imageinfo"`
+	// Missing is present (as an empty string under formatversion=1)
+	// when the file does not exist; test len(Missing) > 0.
+	Missing json.RawMessage `json:"missing,omitempty"`
 }
 
 var htmlTagRE = regexp.MustCompile(`<[^>]*>`)

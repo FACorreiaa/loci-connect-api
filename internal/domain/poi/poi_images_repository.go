@@ -21,6 +21,12 @@ type POIImage = locitypes.POIImage
 type ImageCheck struct {
 	POIID      uuid.UUID
 	Name, City string
+	// WikidataID is the item OpenStreetMap links the place to, when the place
+	// check matched it there. Often empty.
+	WikidataID string
+	// Latitude and Longitude tell namesakes in different cities apart. They can
+	// be off by kilometres.
+	Latitude, Longitude float64
 	// HasImage is true when a photo is already stored and this is a second look.
 	HasImage bool
 }
@@ -37,24 +43,28 @@ const (
 // poisDueForImageCheckSQL is the nightly job's queue. $1 is a city or NULL for
 // all, $2 the limit.
 //
-// A place never looked up comes before any retry, so a place Commons knows
-// nothing about cannot hold up the ones behind it. Among those, one that has a
-// photo comes first: people see it now, and it was found without the city. After
-// that the oldest place, which has been shown to more people.
+// A place that has a photo comes first, retries included: people see it now, and
+// it may show another place. That part of the queue empties, because a place with
+// a photo is due only until one look-up works.
+//
+// Among the rest, a place never looked up comes before any retry, so one Commons
+// knows nothing about cannot hold up those behind it. After that the oldest
+// place, which has been shown to more people.
 //
 // A failure is due again after 20 hours rather than 24, so that a nightly run
 // starting a little early does not skip it.
 const poisDueForImageCheckSQL = `
-SELECT p.id, p.name, c.name, img.has
+SELECT p.id, p.name, c.name, COALESCE(v.wikidata_id, ''), ST_Y(p.location), ST_X(p.location), img.has
 FROM points_of_interest p
 JOIN cities c ON c.id = p.city_id
 LEFT JOIN poi_image_checks k ON k.poi_id = p.id
+LEFT JOIN place_verifications v ON v.poi_id = p.id::text AND v.status = 'matched'
 CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM poi_images pi WHERE pi.poi_id = p.id) AS has) img
 WHERE ($1::uuid IS NULL OR p.city_id = $1)
   AND (k.poi_id IS NULL
        OR (k.outcome = 'failed' AND k.checked_at < NOW() - INTERVAL '20 hours')
        OR (k.outcome = 'none' AND NOT img.has AND k.checked_at < NOW() - INTERVAL '90 days'))
-ORDER BY k.checked_at NULLS FIRST, img.has DESC, p.created_at, p.id
+ORDER BY img.has DESC, k.checked_at NULLS FIRST, p.created_at, p.id
 LIMIT $2`
 
 // POIsDueForImageCheck returns the places to look up next. uuid.Nil means every
@@ -77,7 +87,7 @@ func (r *RepositoryImpl) POIsDueForImageCheck(ctx context.Context, cityID uuid.U
 	var out []ImageCheck
 	for rows.Next() {
 		var c ImageCheck
-		if err := rows.Scan(&c.POIID, &c.Name, &c.City, &c.HasImage); err != nil {
+		if err := rows.Scan(&c.POIID, &c.Name, &c.City, &c.WikidataID, &c.Latitude, &c.Longitude, &c.HasImage); err != nil {
 			return nil, fmt.Errorf("scan POI due for an image check: %w", err)
 		}
 		out = append(out, c)
