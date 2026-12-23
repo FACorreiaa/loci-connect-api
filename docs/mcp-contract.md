@@ -109,7 +109,7 @@ search centred on a town to reach the coast around it.
 
 | Tool | Effect |
 |---|---|
-| `plan_itinerary` | Creates a chat session, generates an itinerary, saves it. Pro plan only; spends one quota unit. |
+| `plan_itinerary` | Creates a chat session, generates an itinerary, saves it. Open to every plan; spends one unit of the daily quota shared with the apps. |
 
 ## Bounds
 

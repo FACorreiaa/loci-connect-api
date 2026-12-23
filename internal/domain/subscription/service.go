@@ -142,8 +142,8 @@ func (s *service) ConsumeQuota(ctx context.Context, userID uuid.UUID, email stri
 	return nil
 }
 
-// EffectivePlan exposes the cached plan lookup for channels (MCP) that gate
-// features by tier rather than by quota.
+// EffectivePlan exposes the cached plan lookup for callers that choose
+// by tier, such as model routing, rather than by quota.
 func (s *service) EffectivePlan(ctx context.Context, userID uuid.UUID) (string, error) {
 	return s.userPlan(ctx, userID)
 }

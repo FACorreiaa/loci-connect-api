@@ -435,8 +435,7 @@ func (s *Service) spendQuota(ctx context.Context, link Link) (OutboundMessage, b
 
 	case errors.Is(err, subscription.ErrQuotaExceeded):
 		return OutboundMessage{
-			Text: "That is today's requests used up on your plan. They reset at midnight UTC — " +
-				"or open Lugarly under Settings › Plan to lift the limit.",
+			Text: "That is today's requests used up on your plan. They reset at midnight UTC.",
 		}, false
 
 	default:

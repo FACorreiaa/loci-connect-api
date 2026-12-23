@@ -15,6 +15,12 @@ func WithQuotaConsumer(ctx context.Context, fn QuotaConsumerFunc) context.Contex
 	return context.WithValue(ctx, quotaConsumerKey{}, fn)
 }
 
+// WithQuotaPaid marks work whose quota unit is already spent, so that metered
+// call sites further down do not charge the same request twice.
+func WithQuotaPaid(ctx context.Context) context.Context {
+	return WithQuotaConsumer(ctx, nil)
+}
+
 // ConsumeQuotaFromContext spends one quota unit when the context carries a
 // consumer, and is a no-op otherwise. Call it immediately before expensive
 // LLM/embedding work so cache and database hits stay free.
