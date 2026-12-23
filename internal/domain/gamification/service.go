@@ -41,7 +41,8 @@ const (
 )
 
 // Neighborhoods names the neighborhood a coordinate sits in ("" when there
-// is none). localcontext.BigDataCloudGeocoder satisfies it.
+// is none). Nothing satisfies it since December 2026: GeoNames, which names the
+// towns, has no usable neighborhoods.
 type Neighborhoods interface {
 	Neighborhood(ctx context.Context, lat, lon float64) (string, error)
 }

@@ -143,8 +143,8 @@ func run() error {
 	// started unconditionally.
 	background.start(ctx, "watches", deps.RunWatches)
 
-	// Close finished field-score weeks, pay places kept a week, and look up
-	// neighborhoods. Returns immediately when switched off.
+	// Close finished field-score weeks and pay places kept a week. Returns
+	// immediately when switched off.
 	background.start(ctx, "field", deps.RunField)
 
 	// Trip-day briefs (morning brief, weather turn). Returns immediately when off.
@@ -153,6 +153,9 @@ func run() error {
 	// Renew the map's answers for trips in the coming week. Returns
 	// immediately when off.
 	background.start(ctx, "stop_checks", deps.RunStopChecks)
+
+	// Load the town and border tables when this build has newer ones, then end.
+	background.start(ctx, "geo_places", deps.RunGeoPlaces)
 
 	// Sweep abandoned journal uploads and deleted photos' objects.
 	background.start(ctx, "journal_sweeper", deps.RunJournalSweeper)
