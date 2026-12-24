@@ -337,6 +337,9 @@ func (h *CustomAuthHandler) toConnectError(err error) error {
 	switch {
 	case errors.Is(err, authservice.ErrAccountInactive):
 		return connect.NewError(connect.CodePermissionDenied, err)
+	case errors.Is(err, authservice.ErrOAuthEmailMissing):
+		// The web client answers this code with "use your email and password instead".
+		return connect.NewError(connect.CodeFailedPrecondition, err)
 	default:
 		return connect.NewError(connect.CodeInternal, err)
 	}

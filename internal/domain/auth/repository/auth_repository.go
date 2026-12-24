@@ -14,6 +14,9 @@ import (
 	"github.com/FACorreiaa/loci-connect-api/internal/domain/auth/common"
 )
 
+// uniqueViolation is Postgres's code for a broken unique constraint.
+const uniqueViolation = "23505"
+
 // PgxPool abstracts the subset of pgxpool.Pool used by the repository to allow mocking in tests.
 type PgxPool interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
@@ -44,7 +47,24 @@ type userSessionInsertRow struct {
 	CreatedAt time.Time `db:"created_at"`
 }
 
-// CreateUser creates a new user
+// createUserError names the unique column an insert into users collided on.
+func createUserError(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+		return err
+	}
+	switch pgErr.ConstraintName {
+	case "users_username_key":
+		return common.ErrUsernameTaken
+	case "users_email_key":
+		return common.ErrUserAlreadyExists
+	default:
+		return err
+	}
+}
+
+// CreateUser creates a new user. It returns common.ErrUsernameTaken or
+// common.ErrUserAlreadyExists when the username or email belongs to someone.
 func (r *PostgresAuthRepository) CreateUser(ctx context.Context, email, username, hashedPassword, displayName string) (*User, error) {
 	user := &User{
 		ID:             uuid.New(),
@@ -75,7 +95,7 @@ func (r *PostgresAuthRepository) CreateUser(ctx context.Context, email, username
 
 	dbRow, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[userInsertRow])
 	if err != nil {
-		return nil, err
+		return nil, createUserError(err)
 	}
 
 	user.ID = dbRow.ID
