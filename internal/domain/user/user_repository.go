@@ -220,7 +220,10 @@ func (r *PostgresUserRepo) UpdateProfile(ctx context.Context, userID uuid.UUID, 
 		span.SetAttributes(attribute.Bool("update.username", true)) // Add trace attribute
 	}
 	if params.Email != nil {
-		setClauses = append(setClauses, fmt.Sprintf("email = $%d", argID))
+		// Nobody has proved the new address yet, and a verified email decides
+		// whose account an OAuth sign-in opens.
+		setClauses = append(setClauses, fmt.Sprintf(
+			"email = $%[1]d, email_verified_at = CASE WHEN email = $%[1]d THEN email_verified_at END", argID))
 		args = append(args, *params.Email)
 		argID++
 		span.SetAttributes(attribute.Bool("update.email", true))
