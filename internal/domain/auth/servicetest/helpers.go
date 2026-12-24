@@ -142,6 +142,8 @@ type MockAuthRepo struct {
 	Users    map[string]*repository.User
 	Sessions map[string]*repository.UserSession
 	Tokens   map[string]*repository.UserToken
+	// Linked OAuth accounts: "provider:subject" to user id.
+	Identities map[string]uuid.UUID
 	// Staged email changes, keyed by user id.
 	pendingEmails map[uuid.UUID]string
 }
@@ -151,6 +153,7 @@ func NewMockAuthRepo() *MockAuthRepo {
 		Users:         make(map[string]*repository.User),
 		Sessions:      make(map[string]*repository.UserSession),
 		Tokens:        make(map[string]*repository.UserToken),
+		Identities:    make(map[string]uuid.UUID),
 		pendingEmails: make(map[uuid.UUID]string),
 	}
 }
@@ -158,6 +161,11 @@ func NewMockAuthRepo() *MockAuthRepo {
 func (m *MockAuthRepo) CreateUser(_ context.Context, email, username, hashedPassword, displayName string) (*repository.User, error) {
 	if _, exists := m.Users[email]; exists {
 		return nil, common.ErrUserAlreadyExists
+	}
+	for _, u := range m.Users {
+		if strings.EqualFold(u.Username, username) {
+			return nil, common.ErrUsernameTaken
+		}
 	}
 	user := &repository.User{
 		ID:             uuid.New(),
@@ -296,11 +304,15 @@ func (m *MockAuthRepo) UpdateEmail(_ context.Context, userID uuid.UUID, email st
 	return common.ErrUserNotFound
 }
 
-func (m *MockAuthRepo) CreateOrUpdateOAuthIdentity(_ context.Context, _, _ string, _ uuid.UUID, _, _ *string) error {
+func (m *MockAuthRepo) CreateOrUpdateOAuthIdentity(_ context.Context, provider, subject string, userID uuid.UUID, _, _ *string) error {
+	m.Identities[provider+":"+subject] = userID
 	return nil
 }
 
-func (m *MockAuthRepo) GetUserByOAuthIdentity(_ context.Context, _, _ string) (*repository.User, error) {
+func (m *MockAuthRepo) GetUserByOAuthIdentity(ctx context.Context, provider, subject string) (*repository.User, error) {
+	if id, ok := m.Identities[provider+":"+subject]; ok {
+		return m.GetUserByID(ctx, id)
+	}
 	return nil, common.ErrUserNotFound
 }
 

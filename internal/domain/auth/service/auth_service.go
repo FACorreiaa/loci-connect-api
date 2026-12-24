@@ -29,6 +29,10 @@ const (
 // ErrAccountInactive is returned when a user has been disabled.
 var ErrAccountInactive = errors.New("account is deactivated")
 
+// ErrOAuthEmailMissing is returned when a provider shares no email for someone
+// who has no account yet.
+var ErrOAuthEmailMissing = errors.New("the provider shared no email address")
+
 // SessionMetadata captures client information useful for audit trails.
 type SessionMetadata struct {
 	UserAgent string
@@ -674,17 +678,17 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, provider string,
 	// Try to find existing user by OAuth identity
 	user, err := s.repo.GetUserByOAuthIdentity(ctx, provider, gothUser.UserID)
 	if errors.Is(err, common.ErrUserNotFound) {
+		// Without an email there is nothing to match on: the blank one would
+		// sign everybody who has none in to the same account. Apple sends none
+		// for some managed accounts.
+		if strings.TrimSpace(gothUser.Email) == "" {
+			return nil, false, ErrOAuthEmailMissing
+		}
+
 		// No OAuth identity found, check if user exists by email
 		user, err = s.repo.GetUserByEmail(ctx, gothUser.Email)
 		if errors.Is(err, common.ErrUserNotFound) {
-			// Create new user
-			username := generateUsername(gothUser.NickName, gothUser.Email)
-			displayName := gothUser.Name
-			if displayName == "" {
-				displayName = username
-			}
-
-			user, err = s.repo.CreateUser(ctx, gothUser.Email, username, "", displayName)
+			user, err = s.createOAuthUser(ctx, gothUser)
 			if err != nil {
 				return nil, false, fmt.Errorf("failed to create user: %w", err)
 			}
@@ -720,6 +724,25 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, provider string,
 	_ = s.repo.UpdateLastLogin(ctx, user.ID)
 
 	return &LoginResult{User: user, Tokens: tokens}, isNewUser, nil
+}
+
+// createOAuthUser creates the account for a first OAuth sign-in.
+//
+// The username is derived from the profile, not chosen, so somebody may already
+// have it (john@gmail.com and john@icloud.com are both "john"). The person
+// cannot fix that, so a taken name gets a short random ending.
+func (s *AuthService) createOAuthUser(ctx context.Context, gothUser *goth.User) (*repository.User, error) {
+	username := generateUsername(gothUser.NickName, gothUser.Email)
+	displayName := gothUser.Name
+	if displayName == "" {
+		displayName = username
+	}
+
+	user, err := s.repo.CreateUser(ctx, gothUser.Email, username, "", displayName)
+	if errors.Is(err, common.ErrUsernameTaken) {
+		return s.repo.CreateUser(ctx, gothUser.Email, username+"_"+generateShortID(), "", displayName)
+	}
+	return user, err
 }
 
 // LoginOrRegisterPhone handles phone authentication - finds existing user or creates new one
