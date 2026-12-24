@@ -33,6 +33,10 @@ var ErrAccountInactive = errors.New("account is deactivated")
 // who has no account yet.
 var ErrOAuthEmailMissing = errors.New("the provider shared no email address")
 
+// ErrOAuthEmailUnverified is returned when the provider says the email is not
+// verified, so it cannot be used to find or create an account.
+var ErrOAuthEmailUnverified = errors.New("the provider has not verified this email address")
+
 // SessionMetadata captures client information useful for audit trails.
 type SessionMetadata struct {
 	UserAgent string
@@ -550,6 +554,8 @@ func (s *AuthService) ConfirmEmailChange(ctx context.Context, changeToken string
 	if err := s.repo.UpdateEmail(ctx, userToken.UserID, pending); err != nil {
 		return err
 	}
+	// The address stays unverified. The token is not tied to it: one sent for an
+	// earlier request also confirms whatever address is staged now.
 	if err := s.repo.SetPendingEmail(ctx, userToken.UserID, ""); err != nil {
 		return err
 	}
@@ -685,6 +691,13 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, provider string,
 			return nil, false, ErrOAuthEmailMissing
 		}
 
+		// The email decides whose account this is, so the provider has to vouch
+		// for it. Google says so in its profile reply; Apple only sends verified
+		// ones, and the native route checks the token's own claim.
+		if verified, ok := gothUser.RawData["verified_email"].(bool); ok && !verified {
+			return nil, false, ErrOAuthEmailUnverified
+		}
+
 		// No OAuth identity found, check if user exists by email
 		user, err = s.repo.GetUserByEmail(ctx, gothUser.Email)
 		if errors.Is(err, common.ErrUserNotFound) {
@@ -692,9 +705,23 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, provider string,
 			if err != nil {
 				return nil, false, fmt.Errorf("failed to create user: %w", err)
 			}
+			if err := s.repo.VerifyEmail(ctx, user.ID); err != nil {
+				return nil, false, fmt.Errorf("failed to mark email verified: %w", err)
+			}
 			isNewUser = true
 		} else if err != nil {
 			return nil, false, err
+		} else if !user.IsActive {
+			return nil, false, ErrAccountInactive
+		} else if user.EmailVerifiedAt == nil {
+			// Anyone can register an address they do not own, with a password
+			// they know, and wait for its owner to arrive here. The owner has now
+			// proved who they are, so whoever made the account loses their way in.
+			if err := s.repo.ReclaimUnverifiedAccount(ctx, user.ID); err != nil {
+				return nil, false, fmt.Errorf("failed to reclaim unverified account: %w", err)
+			}
+			s.logger.InfoContext(ctx, "unverified account reclaimed by oauth sign-in",
+				slog.String("user_id", user.ID.String()), slog.String("provider", provider))
 		}
 
 		// Link OAuth identity to user

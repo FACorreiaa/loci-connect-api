@@ -79,6 +79,11 @@ type AuthRepository interface {
 	DeleteUserToken(ctx context.Context, tokenHash string) error
 
 	VerifyEmail(ctx context.Context, userID uuid.UUID) error
+	// ReclaimUnverifiedAccount hands an account whose email was never verified
+	// to somebody who has just proved the address is theirs: it marks the email
+	// verified and removes everything that could let anyone else in. Saved
+	// trips and other content stay. A verified account is left alone.
+	ReclaimUnverifiedAccount(ctx context.Context, userID uuid.UUID) error
 	UpdatePassword(ctx context.Context, userID uuid.UUID, hashedPassword string) error
 	UpdateEmail(ctx context.Context, userID uuid.UUID, email string) error
 	// SetPendingEmail stages an address change until the new address confirms

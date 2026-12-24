@@ -302,6 +302,40 @@ func (r *PostgresAuthRepository) UpdateEmail(ctx context.Context, userID uuid.UU
 	return err
 }
 
+// ReclaimUnverifiedAccount implements AuthRepository.
+//
+// One statement, so it happens completely or not at all. A new table that lets
+// somebody into an account, or sends its data somewhere, belongs in this list.
+func (r *PostgresAuthRepository) ReclaimUnverifiedAccount(ctx context.Context, userID uuid.UUID) error {
+	query := `
+		WITH reclaimed AS (
+			UPDATE users
+			SET hashed_password = '', phone = NULL, phone_verified_at = NULL,
+			    pending_email = NULL, email_verified_at = NOW(), updated_at = NOW()
+			WHERE id = $1 AND email_verified_at IS NULL
+			RETURNING id
+		),
+		sessions AS (DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM reclaimed)),
+		tokens AS (DELETE FROM user_tokens WHERE user_id IN (SELECT id FROM reclaimed)),
+		identities AS (DELETE FROM user_oauth_identities WHERE user_id IN (SELECT id FROM reclaimed)),
+		mfa AS (DELETE FROM user_mfa WHERE user_id IN (SELECT id FROM reclaimed)),
+		mfa_codes AS (DELETE FROM user_mfa_recovery_codes WHERE user_id IN (SELECT id FROM reclaimed)),
+		facebook AS (DELETE FROM user_providers WHERE user_id IN (SELECT id FROM reclaimed)),
+		facebook_friends AS (DELETE FROM user_facebook_friends WHERE user_id IN (SELECT id FROM reclaimed)),
+		chat_links AS (DELETE FROM messaging_links WHERE user_id IN (SELECT id FROM reclaimed)),
+		chat_link_codes AS (DELETE FROM messaging_link_codes WHERE user_id IN (SELECT id FROM reclaimed)),
+		calendars AS (DELETE FROM calendar_connections WHERE user_id IN (SELECT id FROM reclaimed)),
+		calendar_links AS (DELETE FROM calendar_feeds WHERE user_id IN (SELECT id FROM reclaimed)),
+		devices AS (DELETE FROM push_devices WHERE user_id IN (SELECT id FROM reclaimed)),
+		integrations AS (DELETE FROM integration_connections WHERE user_id IN (SELECT id FROM reclaimed)),
+		ai_keys AS (DELETE FROM user_ai_credentials WHERE user_id IN (SELECT id FROM reclaimed))
+		UPDATE api_keys SET revoked_at = NOW()
+		WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM reclaimed)
+	`
+	_, err := r.pgpool.Exec(ctx, query, userID)
+	return err
+}
+
 // CreateOrUpdateOAuthIdentity creates or updates an OAuth identity
 func (r *PostgresAuthRepository) CreateOrUpdateOAuthIdentity(ctx context.Context, providerName, providerUserID string, userID uuid.UUID, accessToken, refreshToken *string) error {
 	query := `

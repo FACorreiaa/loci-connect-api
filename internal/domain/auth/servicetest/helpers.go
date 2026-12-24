@@ -455,3 +455,24 @@ func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
+
+// ReclaimUnverifiedAccount covers what the mock stores: password, sessions,
+// tokens and the staged email.
+func (m *MockAuthRepo) ReclaimUnverifiedAccount(ctx context.Context, userID uuid.UUID) error {
+	for _, user := range m.Users {
+		if user.ID != userID || user.EmailVerifiedAt != nil {
+			continue
+		}
+		now := time.Now()
+		user.HashedPassword = ""
+		user.EmailVerifiedAt = &now
+		delete(m.pendingEmails, userID)
+		for hash, token := range m.Tokens {
+			if token.UserID == userID {
+				delete(m.Tokens, hash)
+			}
+		}
+		return m.DeleteAllUserSessions(ctx, userID)
+	}
+	return nil
+}
