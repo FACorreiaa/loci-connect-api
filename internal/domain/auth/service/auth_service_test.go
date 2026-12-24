@@ -401,3 +401,39 @@ func hashTestToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
+
+// A link confirms the address it was sent to and no other. Otherwise somebody
+// could ask for a change to their own second address, then to a stranger's, and
+// open the first link to put the stranger's address on their account.
+func TestAuthService_ConfirmEmailChange_OnlyTheAddressTheLinkWentTo(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, _, mailer := servicetest.NewTestAuthService()
+	const password = "Str0ng!Pass"
+	user := servicetest.AddUser(repo, t, "me@example.com", true, servicetest.MustHash(t, password))
+	change := func(email string) string {
+		t.Helper()
+		if err := svc.ChangeEmail(ctx, user.ID.String(), password, email); err != nil {
+			t.Fatalf("ChangeEmail(%s): %v", email, err)
+		}
+		_, token := mailer.EmailChangeConfirmation()
+		return token
+	}
+
+	first := change("second@example.com")
+	latest := change("stranger@example.com")
+
+	if err := svc.ConfirmEmailChange(ctx, first); !errors.Is(err, common.ErrInvalidToken) {
+		t.Fatalf("earlier link: expected ErrInvalidToken, got %v", err)
+	}
+	if _, ok := repo.Users["me@example.com"]; !ok {
+		t.Fatal("the earlier link must not move the address")
+	}
+
+	// The pending change is untouched, so its own link still works.
+	if err := svc.ConfirmEmailChange(ctx, latest); err != nil {
+		t.Fatalf("latest link: %v", err)
+	}
+	if _, ok := repo.Users["stranger@example.com"]; !ok {
+		t.Fatal("the latest link should move the address")
+	}
+}
