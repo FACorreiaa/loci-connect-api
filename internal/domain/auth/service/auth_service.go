@@ -493,10 +493,11 @@ func (s *AuthService) ChangeEmail(ctx context.Context, userID, currentPassword, 
 		return err
 	}
 
-	changeToken, err := GeneratePasswordResetToken()
+	secret, err := GeneratePasswordResetToken()
 	if err != nil {
 		return err
 	}
+	changeToken := emailChangeToken(secret, newEmail)
 	if err := s.repo.CreateUserToken(ctx, userUUID, hashToken(changeToken), tokenTypeEmailChange, time.Now().Add(time.Hour)); err != nil {
 		return err
 	}
@@ -511,6 +512,13 @@ func (s *AuthService) ChangeEmail(ctx context.Context, userID, currentPassword, 
 
 	// Sessions stay alive: nothing about the account has changed yet.
 	return nil
+}
+
+// emailChangeToken ties a change token to the address it is sent to, without
+// putting the address in the link. Only the hash of the whole token is stored,
+// so the ending cannot be swapped for another address's.
+func emailChangeToken(secret, email string) string {
+	return secret + "." + hashToken(secret+"."+email)
 }
 
 // ConfirmEmailChange completes a change started by ChangeEmail.
@@ -538,6 +546,14 @@ func (s *AuthService) ConfirmEmailChange(ctx context.Context, changeToken string
 		return common.ErrInvalidToken
 	}
 
+	// A link is good only for the address it was sent to. One from an earlier
+	// request must not confirm whatever address is staged now.
+	secret, _, _ := strings.Cut(changeToken, ".")
+	if changeToken != emailChangeToken(secret, pending) {
+		_ = s.repo.DeleteUserToken(ctx, hashedToken)
+		return common.ErrInvalidToken
+	}
+
 	// Re-check the collision here rather than trusting the check made when the
 	// change was staged: somebody else may have taken the address in between,
 	// and this is the moment it becomes decisive.
@@ -554,8 +570,6 @@ func (s *AuthService) ConfirmEmailChange(ctx context.Context, changeToken string
 	if err := s.repo.UpdateEmail(ctx, userToken.UserID, pending); err != nil {
 		return err
 	}
-	// The address stays unverified. The token is not tied to it: one sent for an
-	// earlier request also confirms whatever address is staged now.
 	if err := s.repo.SetPendingEmail(ctx, userToken.UserID, ""); err != nil {
 		return err
 	}
