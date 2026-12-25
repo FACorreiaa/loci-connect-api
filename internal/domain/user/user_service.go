@@ -2,13 +2,19 @@ package user
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/FACorreiaa/loci-connect-api/internal/types"
 )
+
+// ErrEmailNeedsConfirmation refuses a new email in a profile update. An email
+// moves only through AuthService.ChangeEmail, which proves the new address.
+var ErrEmailNeedsConfirmation = errors.New("change your email from Security settings, so the new address can be confirmed")
 
 // Ensure implementation satisfies the interface
 var _ UserService = (*ServiceUserImpl)(nil)
@@ -68,6 +74,19 @@ func (s *ServiceUserImpl) GetUserProfile(ctx context.Context, userID uuid.UUID) 
 func (s *ServiceUserImpl) UpdateUserProfile(ctx context.Context, userID uuid.UUID, params locitypes.UpdateProfileParams) error {
 	l := s.logger.With(slog.String("method", "UpdateUserProfile"), slog.String("userID", userID.String()))
 	l.DebugContext(ctx, "Updating user profile")
+
+	// Older web pages send the current email with every save, so repeating it is
+	// fine and saves the rest.
+	if params.Email != nil {
+		current, err := s.repo.GetUserByID(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("error reading current email: %w", err)
+		}
+		if !strings.EqualFold(strings.TrimSpace(*params.Email), current.Email) {
+			return ErrEmailNeedsConfirmation
+		}
+		params.Email = nil
+	}
 
 	err := s.repo.UpdateProfile(ctx, userID, params)
 	if err != nil {

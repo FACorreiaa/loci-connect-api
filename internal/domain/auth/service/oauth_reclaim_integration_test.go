@@ -124,7 +124,8 @@ func TestLoginOrRegisterOAuth_ReclaimsUnverifiedAccount_Integration(t *testing.T
 func TestLoginOrRegisterOAuth_ChangedEmailIsUnverified_Integration(t *testing.T) {
 	ctx := context.Background()
 	svc, pool := newReclaimService(t)
-	users := user.NewPostgresUserRepo(pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	profiles := user.NewUserService(user.NewPostgresUserRepo(pool, logger), logger)
 	meta := service.SessionMetadata{}
 
 	intruder, _, err := svc.LoginOrRegisterOAuth(ctx, "google",
@@ -138,9 +139,13 @@ func TestLoginOrRegisterOAuth_ChangedEmailIsUnverified_Integration(t *testing.T)
 	require.True(t, verified())
 
 	same, victim := "intruder@example.com", "victim@example.com"
-	require.NoError(t, users.UpdateProfile(ctx, id, locitypes.UpdateProfileParams{Email: &same}))
+	require.NoError(t, profiles.UpdateUserProfile(ctx, id, locitypes.UpdateProfileParams{Email: &same}))
 	require.True(t, verified(), "saving the same address changes nothing")
-	require.NoError(t, users.UpdateProfile(ctx, id, locitypes.UpdateProfileParams{Email: &victim}))
+	require.ErrorIs(t, profiles.UpdateUserProfile(ctx, id, locitypes.UpdateProfileParams{Email: &victim}),
+		user.ErrEmailNeedsConfirmation)
+	require.True(t, verified(), "a refused address changes nothing")
+
+	require.NoError(t, repository.NewPostgresAuthRepository(pool).UpdateEmail(ctx, id, victim))
 	require.False(t, verified())
 
 	_, _, err = svc.LoginOrRegisterOAuth(ctx, "google", &goth.User{UserID: "g-victim", Email: victim}, meta)

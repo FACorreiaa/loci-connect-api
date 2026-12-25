@@ -9,6 +9,7 @@ import (
 
 	userpb "github.com/FACorreiaa/loci-connect-proto/v5/gen/go/loci/user"
 
+	"github.com/FACorreiaa/loci-connect-api/internal/domain/user"
 	locitypes "github.com/FACorreiaa/loci-connect-api/internal/types"
 	"github.com/FACorreiaa/loci-connect-api/pkg/interceptors"
 )
@@ -152,5 +153,22 @@ func TestNotificationSettingsRequireAToken(t *testing.T) {
 	_, err := h.GetNotificationSettings(context.Background(), connect.NewRequest(&userpb.GetNotificationSettingsRequest{}))
 	if code := connect.CodeOf(err); code != connect.CodeUnauthenticated {
 		t.Errorf("code = %v, want %v", code, connect.CodeUnauthenticated)
+	}
+}
+
+type emailRefusingService struct{ recordingUserService }
+
+func (*emailRefusingService) UpdateUserProfile(context.Context, uuid.UUID, locitypes.UpdateProfileParams) error {
+	return user.ErrEmailNeedsConfirmation
+}
+
+// The person can fix this one, so it must not read as a server fault.
+func TestUpdateUserProfileRefusedEmailIsAFailedPrecondition(t *testing.T) {
+	ctx := context.WithValue(context.Background(), interceptors.UserIDKey, uuid.NewString())
+	email := "stranger@example.com"
+	_, err := NewUserHandler(&emailRefusingService{}).UpdateUserProfile(ctx, connect.NewRequest(
+		&userpb.UpdateUserProfileRequest{Params: &userpb.UpdateProfileParams{Email: &email}}))
+	if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+		t.Fatalf("code = %v, want failed_precondition", got)
 	}
 }

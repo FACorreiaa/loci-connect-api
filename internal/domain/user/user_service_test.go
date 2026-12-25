@@ -284,3 +284,33 @@ func TestServiceUserImpl_ReactivateUser(t *testing.T) {
 		mockRepo.AssertExpectations(t)
 	})
 }
+
+// An email moves only through AuthService.ChangeEmail, which proves the new
+// address first. Older web pages still send the current one with every save, so
+// repeating it has to keep working.
+func TestServiceUserImpl_UpdateUserProfile_Email(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	city := "Lisbon"
+	current := &locitypes.UserProfile{ID: userID, Email: "me@example.com"}
+
+	t.Run("a different address is refused and nothing is saved", func(t *testing.T) {
+		service, repo := setupUserServiceTest()
+		repo.On("GetUserByID", mock.Anything, userID).Return(current, nil).Once()
+		email := "stranger@example.com"
+
+		err := service.UpdateUserProfile(ctx, userID, locitypes.UpdateProfileParams{Email: &email, City: &city})
+		require.ErrorIs(t, err, ErrEmailNeedsConfirmation)
+		repo.AssertNotCalled(t, "UpdateProfile", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("the current address saves the rest", func(t *testing.T) {
+		service, repo := setupUserServiceTest()
+		repo.On("GetUserByID", mock.Anything, userID).Return(current, nil).Once()
+		repo.On("UpdateProfile", mock.Anything, userID, locitypes.UpdateProfileParams{City: &city}).Return(nil).Once()
+		email := " Me@example.com "
+
+		require.NoError(t, service.UpdateUserProfile(ctx, userID, locitypes.UpdateProfileParams{Email: &email, City: &city}))
+		repo.AssertExpectations(t)
+	})
+}
