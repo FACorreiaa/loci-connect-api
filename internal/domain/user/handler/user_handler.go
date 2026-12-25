@@ -118,6 +118,9 @@ func (h *UserHandler) UpdateUserProfile(
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	if err := h.service.UpdateUserProfile(ctx, userID, params); err != nil {
+		if errors.Is(err, user.ErrEmailNeedsConfirmation) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+		}
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 
